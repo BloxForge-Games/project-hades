@@ -12,6 +12,7 @@ local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.V
 local vanishCharacter = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.vanishCharacter)
 local DodgeConfig = require(ReplicatedStorage.Submodules.Core.Shared.Data.DodgeConfig)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
+local RarityColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.RarityColors)
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 local SignalTypes = require(ReplicatedStorage.Submodules.Core.Shared.Types.Signal)
@@ -24,6 +25,7 @@ local LightningStrike = require(script.LightningStrike)
 local Jail = require(script.Jail)
 local Fireworks = require(script.Fireworks)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
+local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 
 local RelicController = {
 	Name = "RelicController",
@@ -125,6 +127,9 @@ end
 
 -- See the TntExplosionEffect handler in Start.
 local TNT_EXPLOSION_VFX_PATH = "BundleOfTNT/Explosion/Explosion"
+local TNT_BLAST_VISUAL_SCALE = 1.15
+-- Studs the blast is drawn below the floor it would sit on.
+local TNT_BLAST_LOWER_STUDS = 1.5
 
 function RelicController.Start(self: typeof(RelicController))
 	-- Registry cache: one player's entry at a time, from either path. Only
@@ -156,6 +161,22 @@ function RelicController.Start(self: typeof(RelicController))
 		if payload.Removed then
 			applyEntry(payload.UserId, nil, nil)
 			return
+		end
+		-- The local player GAINED a relic (a new one, or another copy): their
+		-- body flashes in its rarity's colour (2026-11-29, the pickup flash
+		-- coins and orbs use). The join snapshot is not a gain.
+		if payload.UserId == Players.LocalPlayer.UserId and payload.Registry then
+			local before = self._relicRegistry[payload.UserId] or {}
+			for relicName, count in payload.Registry :: { [string]: number } do
+				if count > (before[relicName] or 0) then
+					local data = (RelicData :: any)[relicName]
+					local highlights: any = Blitz.OptionalController("CharacterHighlightController")
+					if data and highlights then
+						highlights:RequestPickupFlash(RarityColors:GetGlow(data.rarity))
+					end
+					break
+				end
+			end
 		end
 		applyEntry(payload.UserId, payload.Registry, payload.List)
 	end)
@@ -214,6 +235,31 @@ function RelicController.Start(self: typeof(RelicController))
 	-- Explosion part) through the attribute-driven helper, plus every
 	-- Sound authored on it.
 	RelicNetwork.TntExplosionEffect.On(function(position: Vector3)
+		-- The authored blast (GameAssets.VFX.RelicFX.TntBlast, 2026-11-26),
+		-- scaled to the relic's radius, with its own sound (2026-11-28: the
+		-- older prefab's Sounds before); that prefab still plays whole when
+		-- the new one is missing.
+		local gimmickFX: any = Blitz.OptionalController("RelicGimmickFXController")
+		if gimmickFX then
+			local row = RelicData[RelicNames["Bundle of TNT"]]
+			local radius = (row and row.data and row.data.radius) or 10
+			-- Drawn a little past the radius (2026-11-27: at 1:1 it read small
+			-- around the character standing in it; 2026-11-28: 1.35 was too
+			-- big, now 15% smaller and sunk TNT_BLAST_LOWER_STUDS).
+			local played = gimmickFX:PlayPrefab(
+				"TntBlast",
+				position,
+				radius * TNT_BLAST_VISUAL_SCALE,
+				nil,
+				nil,
+				nil,
+				TNT_BLAST_LOWER_STUDS
+			)
+			if played then
+				gimmickFX:PlayRelicSound("TntBlast", position)
+				return
+			end
+		end
 		local blast = emitVFXPart(TNT_EXPLOSION_VFX_PATH, CFrame.new(position))
 		if not blast then
 			return

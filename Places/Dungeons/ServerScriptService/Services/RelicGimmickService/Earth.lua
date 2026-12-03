@@ -34,7 +34,8 @@
 	                        OTHER player within `radius` the same restore
 	                        the owner got. (Its damage shockwave left
 	                        2026-11-08.)
-	  Golem's Hammer        Orbs restore orbMultiplier (DropService). While
+	  Golem's Hammer        An Orb the owner USES sets off a quake at once
+	                        (one per orbQuakeCooldown). While
 	                        in combat (a living mob within `radius`, or
 	                        damage dealt or taken within COMBAT_LINGER) the
 	                        ground quakes every quakeEverySeconds for
@@ -52,6 +53,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
+local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.StatusConditions)
 local DropTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.DropTypes)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
@@ -59,12 +61,11 @@ local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Fu
 local combatProximity = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.combatProximity)
 local RelicNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Relic)
 local helpers = require(script.Parent.Lib.gimmickHelpers)
-local relicTriggers = require(script.Parent.Lib.relicTriggers)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
-local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
-local RelicSwingData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicSwingData)
 
 local GLOVES = RelicNames["Golden Steampunk Gloves"]
+-- The Gloves' shockwave bursts this far in front of the swinger.
+local GLOVES_FORWARD_STUDS = 5
 local ORB_BANK = RelicNames["Earth Protection Orb"]
 -- Stamped on the character each time the bank spends an orb: its letter
 -- (H / M) and a running count, so every spend is a change.
@@ -88,6 +89,10 @@ local TNT_SHIELD_TAG = "BundleOfTnt"
 -- Golem's Hammer: damage dealt or taken keeps the owner "in combat" this
 -- long after the last hit, on top of the living-mob proximity check.
 local COMBAT_LINGER_SECONDS = 4
+-- The authored quake (GameAssets.VFX.RelicFX.GolemQuake) gathers for this
+-- long before the ground breaks: the hit waits for it, where the quake
+-- started (2026-11-26; RelicGimmickFXController QUAKE_WINDUP_SECONDS).
+local QUAKE_WINDUP_SECONDS = 0.7
 
 local Earth = {}
 
@@ -100,6 +105,8 @@ local lastTntBlast: { [Player]: number } = {}
 
 type GolemState = {
 	lastQuake: number,
+	-- The last quake an Orb set off (orbQuakeCooldown).
+	lastOrbQuake: number?,
 	lastCombat: number,
 	-- The character whose Humanoid.HealthChanged is being watched for
 	-- damage taken, and that connection.
@@ -129,15 +136,27 @@ local function isFractured(model: Model): boolean
 	return helpers.statusService():IsStatusActive(model, StatusConditions.Fractured) == true
 end
 
+-- True while `player` is downed or dead (LifeService holds a downed body
+-- at 1 Health, so Health alone never says so). Audit 2026-11-28: the orb
+-- bank kept spending into a downed owner, their Golem kept quaking, and
+-- the Horn healed and Shielded downed allies.
+local function isDown(player: Player): boolean
+	local character = player.Character
+	return character ~= nil and character:GetAttribute(Attributes.Death) == true
+end
+
 --[ Golden Steampunk Gloves ]--
 
-local glovesSwings: { [Player]: number } = {}
+-- Enemies each owner's CURRENT melee swing has hit so far (onMeleeHit
+-- counts them; the swing's own hook, which runs after its hits, reads and
+-- clears it).
+local glovesHits: { [Player]: number } = {}
 
 -- The shockwave out of `center`: every enemy in `radius` takes the
 -- Power-scaled damage and is Fractured. Drawn with the Horn's ring kind,
 -- in a short pulse.
 local function glovesShockwave(player: Player, center: Vector3)
-	local radius = helpers.data(GLOVES, "radius", 8)
+	local radius = helpers.data(GLOVES, "radius", 10)
 	helpers.fx("Shockwave", center - Vector3.new(0, 2.5, 0), nil, radius, 0.4, player)
 	helpers.hitBreakables(player, center, radius)
 	local damage = helpers.levelDamage(player, helpers.data(GLOVES, "damagePerLevel", 30))
@@ -146,50 +165,34 @@ local function glovesShockwave(player: Player, center: Vector3)
 	end)
 end
 
--- Counts one melee SWING (2026-11-01; hits per mob before); the Nth (by
--- weapon weight: swingsDaggers / swingsSword / swingsGreatsword) bursts
--- the shockwave on the ground slam's impact, in front of the player, and
--- starts the count over.
-local function countGlovesSwing(player: Player, origin: Vector3, look: Vector3, weaponType: string?, startedAt: number?)
-	if not helpers.owns(player, GLOVES) then
-		glovesSwings[player] = nil
-		relicTriggers.set(player, GLOVES, false)
+-- A melee swing has resolved: one that hit minEnemies (3) or more enemies
+-- bursts the shockwave in front of the player (2026-11-29). This hook runs
+-- after the swing's hits, which onMeleeHit counted.
+-- (Every 3rd swing, a whiff included, before; "charged when you are hit"
+-- and "the first melee hit on each enemy" were tried on 2026-11-28.)
+local function resolveGlovesSwing(player: Player)
+	local hits = glovesHits[player] or 0
+	glovesHits[player] = nil
+	if hits < helpers.data(GLOVES, "minEnemies", 3) or not helpers.owns(player, GLOVES) then
 		return
 	end
-	local needed = helpers.swingsFor(GLOVES, weaponType)
-	local count = (glovesSwings[player] or 0) + 1
-	if count >= needed then
-		count = 0
-		-- On the ground slam's impact (2026-11-10: the swing plays the slam,
-		-- RelicSwingData), just in front of where the character stands
-		-- then (its lunge carries it on), else where the swing pointed.
-		local fallback = origin + look * 3
-		local character = player.Character
-		local swingSpeed = tonumber(character and character:GetAttribute(Attributes.MeleeSwingSpeed)) or 1
-		local slam = RelicSwingData.Swings[GLOVES]
-		-- Timed from the swing's START (2026-11-10): this hook runs after
-		-- the weapon's hitbox wait (0.2-0.65 s by weapon and combo step),
-		-- which used to be added on top, late and uneven.
-		local elapsed = if startedAt then GameClock.Now() - startedAt else 0
-		local wait = math.max(RelicSwingData.at(slam, "impactSeconds", weaponType, swingSpeed) - elapsed, 0)
-		GameClock.Delay(wait, function()
-			if not player.Parent then
-				return
-			end
-			local root = player.Character and getRoot(player.Character)
-			local center = fallback
-			if root then
-				local flat = root.CFrame.LookVector * Vector3.new(1, 0, 1)
-				local forward = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.zero
-				center = root.Position + forward * slam.impactForwardStuds
-			end
-			glovesShockwave(player, center)
-		end)
+	local root = getRoot.fromPlayer(player)
+	if root then
+		local flat = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+		local forward = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.zero
+		glovesShockwave(player, root.Position + forward * GLOVES_FORWARD_STUDS)
 	end
-	glovesSwings[player] = count
-	relicTriggers.set(player, GLOVES, count == needed - 1)
 end
 
+-- An Orb `player` just USED (picked up and spent, or spent from the bank;
+-- defined with the handlers, below): the Horn's pulse and the Golem's
+-- quake. The bank calls it when a stored orb is spent.
+local orbConsumed: (player: Player, dropType: string) -> ()
+-- Orbs the bank took this frame, per player: the Horn answers an orb when
+-- it is CONSUMED, so a banked pickup does not pulse (2026-11-27).
+local bankedNow: { [Player]: number } = {}
+
+--[ Earth Protection Orb ]--
 --[ Earth Protection Orb ]--
 
 local function stampBank(player: Player, bank: Bank?)
@@ -240,12 +243,18 @@ local function interceptOrb(player: Player, dropType: string): boolean
 	if not ORB_LETTERS[dropType] or not helpers.owns(player, ORB_BANK) then
 		return false
 	end
+	-- Teddy Trap: Health Orbs do not heal its owner. One was banked here and
+	-- then healed through the bank's own restore (audit 2026-11-28); it is
+	-- left to the pickup path, which applies Teddy's rule.
+	if dropType == DropTypes.Health and helpers.owns(player, RelicNames["Teddy Trap"]) then
+		return false
+	end
 	-- Stored only when the bar is at or above storeThreshold (95% since
 	-- 2026-11-01: an orb heals 5%, so a bar it could not fill counts as
 	-- full; 90% before, which banked orbs the player still needed). A
 	-- sliver under still counts so float rounding never blocks it.
 	local fraction = barFraction(player, dropType)
-	if fraction == nil or fraction < helpers.data(ORB_BANK, "storeThreshold", 0.9) - 0.001 then
+	if fraction == nil or fraction < helpers.data(ORB_BANK, "storeThreshold", 1) - 0.001 then
 		return false
 	end
 	local bank = banks[player]
@@ -258,6 +267,7 @@ local function interceptOrb(player: Player, dropType: string): boolean
 	end
 	table.insert(bank.orbs, dropType)
 	stampBank(player, bank)
+	bankedNow[player] = (bankedNow[player] or 0) + 1
 	return true
 end
 
@@ -269,7 +279,12 @@ local function spendFromBank(player: Player, bank: Bank, now: number)
 	if #bank.orbs == 0 or now - bank.lastSpend < helpers.data(ORB_BANK, "spendInterval", 1) then
 		return
 	end
-	local threshold = helpers.data(ORB_BANK, "spendThreshold", 0.9)
+	if isDown(player) then
+		return
+	end
+	-- The same sliver of slack the store uses: a bar it calls full is not
+	-- one this calls low (an orb stored at 99.95% was spent at once).
+	local threshold = helpers.data(ORB_BANK, "spendThreshold", 1) - 0.001
 	for _, dropType in { DropTypes.Health, DropTypes.Mana } do
 		local fraction = barFraction(player, dropType)
 		if fraction == nil or fraction >= threshold then
@@ -288,6 +303,8 @@ local function spendFromBank(player: Player, bank: Bank, now: number)
 		-- everyone, and the owner's client plays the pickup sound and
 		-- sparkle on ORB_SPENT_ATTRIBUTE (EarthOrbBankController).
 		drops:PlayOrbPickupVFX(player, dropType)
+		-- The stored orb is consumed now.
+		orbConsumed(player, dropType)
 		local character = player.Character
 		if character then
 			bank.spends = (bank.spends or 0) + 1
@@ -317,7 +334,7 @@ local function detonateTnt(owner: Player, holder: Player)
 
 	local position = root.Position
 	local radius = helpers.data(TNT, "radius", 10)
-	local damage = helpers.levelDamage(owner, helpers.data(TNT, "damagePerLevel", 30))
+	local damage = helpers.levelDamage(owner, helpers.data(TNT, "damagePerLevel", 25))
 	-- Every client plays GameAssets.VFX.BundleOfTNT.Explosion there
 	-- (RelicController's handler).
 	RelicNetwork.TntExplosionEffect.FireAll(position)
@@ -329,34 +346,40 @@ end
 
 --[ Earth Summoning Horn ]--
 
--- An Orb `player` just collected: the owner's Shield and the share to
--- every other player inside the radius.
+-- An Orb `player` just CONSUMED (picked up and used, or spent from the
+-- Earth Protection Orb's bank; not one that only went into the bank,
+-- 2026-11-27): the owner's Shield, a ring out to the radius (the HornPulse
+-- visual), and for every other player inside it allyShare of the Orb's
+-- restore and the same Shield (2026-11-26: the full restore and no Shield
+-- before).
 local function hornPulse(player: Player, dropType: string)
-	shieldService():GrantShield(
-		player,
-		player,
-		helpers.data(HORN, "shieldPercent", 0.05),
-		helpers.data(HORN, "shieldSeconds", 5)
-	)
+	local shieldPercent = helpers.data(HORN, "shieldPercent", 0.05)
+	local shieldSeconds = helpers.data(HORN, "shieldSeconds", 5)
+	shieldService():GrantShield(player, player, shieldPercent, shieldSeconds)
 	local root = getRoot.fromPlayer(player)
 	if not root then
 		return
 	end
 	local radius = helpers.data(HORN, "radius", 15)
+	helpers.fx("HornPulse", root.Position, nil, radius, nil, player)
 	local drops = dropService()
-	local multiplier = drops:OrbRestoreMultiplier(player)
+	local multiplier = drops:OrbRestoreMultiplier(player) * helpers.data(HORN, "allyShare", 1)
 	for _, other in Players:GetPlayers() do
-		if other ~= player then
+		if other ~= player and not isDown(other) then
 			local otherRoot = getRoot.fromPlayer(other)
 			if otherRoot and (otherRoot.Position - root.Position).Magnitude <= radius then
 				drops:RestoreOrb(other, dropType, multiplier)
+				shieldService():GrantShield(player, other, shieldPercent, shieldSeconds)
 			end
 		end
 	end
 end
 
--- Every Health or Mana Orb a player collects (DropService.OnDropCollected;
--- a banked orb counts too, the pickup happened).
+-- Every Health or Mana Orb a player collects (DropService.OnDropCollected).
+-- The TNT's Shield answers every pickup, a banked orb too; the Horn and
+-- the Golem only an orb that was used (orbConsumed). Whether this one was
+-- banked is known once DropService's own listener has asked the bank, in
+-- either order, so they wait for the end of this resumption.
 local function onOrbCollected(player: Player, dropType: string, _value: number)
 	if not ORB_LETTERS[dropType] then
 		return
@@ -365,14 +388,24 @@ local function onOrbCollected(player: Player, dropType: string, _value: number)
 		shieldService():GrantShield(
 			player,
 			player,
-			helpers.data(TNT, "shieldPercent", 0.1),
+			helpers.data(TNT, "shieldPercent", 0.07),
 			helpers.data(TNT, "shieldSeconds", 5),
 			TNT_SHIELD_TAG
 		)
 	end
-	if helpers.owns(player, HORN) then
-		hornPulse(player, dropType)
-	end
+	task.defer(function()
+		local banked = bankedNow[player] or 0
+		if banked > 1 then
+			bankedNow[player] = banked - 1
+			return
+		elseif banked == 1 then
+			bankedNow[player] = nil
+			return
+		end
+		if player.Parent then
+			orbConsumed(player, dropType)
+		end
+	end)
 end
 
 --[ Golem's Hammer ]--
@@ -433,35 +466,59 @@ end
 
 local function quake(player: Player, root: BasePart)
 	local radius = helpers.data(GOLEM, "radius", 12)
-	local damage = helpers.levelDamage(player, helpers.data(GOLEM, "damagePerLevel", 20))
+	local damage = helpers.levelDamage(player, helpers.data(GOLEM, "damagePerLevel", 25))
 	local fracturedMultiplier = helpers.data(GOLEM, "fracturedMultiplier", 2)
-	helpers.fx("Quake", root.Position, nil, radius, nil, player)
-	helpers.hitBreakables(player, root.Position, radius)
-	forEachEnemyInRadius(root.Position, radius, function(model: Model, humanoid: Humanoid)
-		local dealt = if isFractured(model) then math.round(damage * fracturedMultiplier) else damage
-		fractureHit(player, model, humanoid, dealt)
+	local center = root.Position
+	helpers.fx("Quake", center, nil, radius, nil, player)
+	GameClock.Delay(QUAKE_WINDUP_SECONDS, function()
+		if not player.Parent then
+			return
+		end
+		helpers.hitBreakables(player, center, radius)
+		forEachEnemyInRadius(center, radius, function(model: Model, humanoid: Humanoid)
+			local dealt = if isFractured(model) then math.round(damage * fracturedMultiplier) else damage
+			fractureHit(player, model, humanoid, dealt)
+		end)
 	end)
+end
+
+function orbConsumed(player: Player, dropType: string)
+	if helpers.owns(player, HORN) then
+		hornPulse(player, dropType)
+	end
+	-- Golem's Hammer: a quake at once, apart from the combat rhythm.
+	local state = golems[player]
+	local root = getRoot.fromPlayer(player)
+	local now = GameClock.Now()
+	if
+		state
+		and root
+		and helpers.owns(player, GOLEM)
+		and now - (state.lastOrbQuake or -math.huge) >= helpers.data(GOLEM, "orbQuakeCooldown", 1)
+	then
+		state.lastOrbQuake = now
+		quake(player, root)
+	end
 end
 
 --[ Handlers ]--
 
 function Earth.onMeleeSwing(
 	player: Player,
-	origin: Vector3,
-	look: Vector3,
+	_origin: Vector3,
+	_look: Vector3,
 	_swingDamage: number,
 	_connected: boolean,
-	weaponType: string?,
-	startedAt: number?
+	_weaponType: string?,
+	_startedAt: number?,
+	_comboStep: number?
 )
-	countGlovesSwing(player, origin, look, weaponType, startedAt)
+	resolveGlovesSwing(player)
 end
 
--- The melee weapon was put away: the Gloves count starts over.
-function Earth.onWeaponStowed(player: Player, lane: string)
-	if lane == "Melee" then
-		glovesSwings[player] = nil
-	end
+-- One enemy hit by the swing in progress, for the Gloves.
+function Earth.onMeleeHit(player: Player, _model: Model, _damage: number)
+	glovesHits[player] = (glovesHits[player] or 0) + 1
 end
 
 -- Every weapon or spell hit: damage dealt keeps a Golem owner in combat.
@@ -476,10 +533,10 @@ function Earth.onHeartbeat(now: number)
 	for player, state in golems do
 		local root = getRoot.fromPlayer(player)
 		local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-		if not root or not humanoid or humanoid.Health <= 0 then
+		if not root or not humanoid or humanoid.Health <= 0 or isDown(player) then
 			continue
 		end
-		if now - state.lastQuake >= helpers.data(GOLEM, "quakeEverySeconds", 3) and inCombat(state, root, now) then
+		if now - state.lastQuake >= helpers.data(GOLEM, "quakeEverySeconds", 4) and inCombat(state, root, now) then
 			state.lastQuake = now
 			quake(player, root)
 		end
@@ -509,7 +566,7 @@ function Earth.onTick(player: Player)
 end
 
 function Earth.onPlayerRemoved(player: Player)
-	glovesSwings[player] = nil
+	glovesHits[player] = nil
 	banks[player] = nil
 	lastTntBlast[player] = nil
 	dropGolem(player)

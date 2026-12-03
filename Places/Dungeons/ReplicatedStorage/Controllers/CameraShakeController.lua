@@ -44,17 +44,16 @@
 
 --[ Roblox Services ]--
 
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 --[ Imports ]--
 
+local Lighting = game:GetService("Lighting")
+
 local ClientSettingsController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.ClientSettingsController)
 local Combat = require(ReplicatedStorage.Submodules.Core.Source.Network.Combat)
-local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local CameraShakeData = require(ReplicatedStorage.Submodules.Core.Shared.Data.CameraShakeData)
-local CameraShakePresets = require(ReplicatedStorage.Submodules.Core.Shared.Enums.CameraShakePresets)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 --[ Types ]--
@@ -82,6 +81,35 @@ type ActiveShake = {
 
 local TAU = math.pi * 2
 
+-- THE SPIRIT ORB'S CHARGE (2026-12-03, the Nine Tailed Beast). While
+-- workspace carries SpiritOrbChargeStart and SpiritOrbChargeEnd, numbers
+-- on the game clock (MobService.RunSpiritOrb), the world's CONTRAST is turned inside
+-- out: from 0 to CHARGE_CONTRAST, slowly at first and fastest at the end
+-- (the alpha is raised to CHARGE_EASE_POWER), with the colour drained a
+-- little as it goes; a low rumble (the DomainAmbient preset, re-armed so
+-- it holds) runs under it. When the charge ends the picture SNAPS back
+-- over CHARGE_RELEASE_SECONDS behind a white flash; cut short, it eases
+-- back without the flash. Its own ColorCorrectionEffect, so nothing
+-- else's is touched.
+local CHARGE_START_ATTRIBUTE = "SpiritOrbChargeStart"
+local CHARGE_END_ATTRIBUTE = "SpiritOrbChargeEnd"
+local CHARGE_EFFECT_NAME = "SpiritOrbCharge"
+local CHARGE_CONTRAST = -2
+local CHARGE_SATURATION = -0.35
+-- QUICKER (2026-12-03; over the whole 5 s charge at a power of 2.2 at
+-- first, so most of it came in the last two seconds): it is fully turned
+-- by this share of the charge, and held there until the release.
+local CHARGE_FULL_SHARE = 0.5
+local CHARGE_EASE_POWER = 1.5
+-- (A flash of 0.6 over 0.45 s at first: it hid the blast it was for.)
+local CHARGE_RELEASE_SECONDS = 0.3
+local CHARGE_FLASH_BRIGHTNESS = 0.15
+local CHARGE_RUMBLE_PRESET = "DomainAmbient"
+local CHARGE_RUMBLE_REARM_SECONDS = 0.4
+-- A charge whose end is this far past still counts as having run out
+-- (the attribute is cleared a moment after its end, not before).
+local CHARGE_END_SLOP_SECONDS = 0.25
+
 --[ Module ]--
 
 local CameraShakeController = {
@@ -89,6 +117,18 @@ local CameraShakeController = {
 
 	-- The single active shake, or nil.
 	_active = nil :: ActiveShake?,
+
+	-- The Spirit Orb's charge (see CHARGE_END_ATTRIBUTE): its window, when its
+	-- rumble was last re-armed, and the snap back (when it began, what it
+	-- began from, whether it flashes).
+	_chargeStart = nil :: number?,
+	_chargeEnd = nil :: number?,
+	_chargeRumbleAt = 0,
+	_chargeEffect = nil :: ColorCorrectionEffect?,
+	_releaseStart = nil :: number?,
+	_releaseContrast = 0,
+	_releaseSaturation = 0,
+	_releaseFlash = false,
 }
 
 --[ Private ]--
@@ -190,30 +230,92 @@ function CameraShakeController._update(self: typeof(CameraShakeController))
 	camera.CFrame = camera.CFrame * CFrame.new(x, y, 0) * CFrame.Angles(0, 0, math.rad(roll))
 end
 
+-- The Spirit Orb's charge, each frame (see CHARGE_END_ATTRIBUTE).
+function CameraShakeController._updateCharge(self: typeof(CameraShakeController))
+	local now = GameClock.Now()
+	local chargeStart, chargeEnd = self._chargeStart, self._chargeEnd
+	if chargeStart and chargeEnd then
+		local effect: ColorCorrectionEffect = self._chargeEffect or Instance.new("ColorCorrectionEffect")
+		if not self._chargeEffect then
+			effect.Name = CHARGE_EFFECT_NAME
+			effect.Parent = Lighting
+			self._chargeEffect = effect
+		end
+		local turnSeconds = math.max((chargeEnd - chargeStart) * CHARGE_FULL_SHARE, 0.01)
+		local alpha = math.clamp((now - chargeStart) / turnSeconds, 0, 1)
+		local eased = alpha ^ CHARGE_EASE_POWER
+		effect.Contrast = CHARGE_CONTRAST * eased
+		effect.Saturation = CHARGE_SATURATION * eased
+		effect.Brightness = 0
+		if now - self._chargeRumbleAt >= CHARGE_RUMBLE_REARM_SECONDS then
+			self._chargeRumbleAt = now
+			self:Shake(CHARGE_RUMBLE_PRESET)
+		end
+		return
+	end
+	local releaseStart = self._releaseStart
+	local effect = self._chargeEffect
+	if not releaseStart or not effect then
+		return
+	end
+	local alpha = math.clamp((now - releaseStart) / CHARGE_RELEASE_SECONDS, 0, 1)
+	-- Fast at first, settling: the snap.
+	local left = (1 - alpha) ^ 4
+	effect.Contrast = self._releaseContrast * left
+	effect.Saturation = self._releaseSaturation * left
+	effect.Brightness = if self._releaseFlash then CHARGE_FLASH_BRIGHTNESS * left else 0
+	if alpha >= 1 then
+		self._releaseStart = nil
+		self._chargeEffect = nil
+		effect:Destroy()
+	end
+end
+
+-- The charge's attribute changed: a charge starts, or the one running is
+-- over (run out: the snap with its flash; cut short: the snap alone).
+function CameraShakeController._onChargeChanged(self: typeof(CameraShakeController))
+	local startAt = workspace:GetAttribute(CHARGE_START_ATTRIBUTE)
+	local endAt = workspace:GetAttribute(CHARGE_END_ATTRIBUTE)
+	local now = GameClock.Now()
+	if typeof(startAt) == "number" and typeof(endAt) == "number" and endAt > now then
+		self._chargeStart = startAt
+		self._chargeEnd = endAt
+		self._releaseStart = nil
+		return
+	end
+	local chargeEnd = self._chargeEnd
+	self._chargeStart = nil
+	self._chargeEnd = nil
+	local effect = self._chargeEffect
+	if chargeEnd and effect then
+		self._releaseStart = now
+		self._releaseContrast = effect.Contrast
+		self._releaseSaturation = effect.Saturation
+		self._releaseFlash = now >= chargeEnd - CHARGE_END_SLOP_SECONDS
+	end
+end
+
 --[ Lifecycle ]--
 
 function CameraShakeController.Start(self: typeof(CameraShakeController))
 	-- RenderStepped, not BindToRenderStep: see the header's "same slot as
 	-- the cinematic bob" note.
 	RunService.RenderStepped:Connect(function()
+		self:_updateCharge()
 		self:_update()
 	end)
+	workspace:GetAttributeChangedSignal(CHARGE_END_ATTRIBUTE):Connect(function()
+		self:_onChargeChanged()
+	end)
+	self:_onChargeChanged()
 
 	Combat.CameraShake.On(function(preset: string)
 		self:Shake(preset)
 	end)
 
-	-- THE KILL JOLT (2026-11-19): the local player's own weapon takedown
-	-- (Attributes.KillPunch, "<count>|<size>", written by MobDeath).
-	local player = Players.LocalPlayer
-	player:GetAttributeChangedSignal(Attributes.KillPunch):Connect(function()
-		local value = player:GetAttribute(Attributes.KillPunch)
-		if typeof(value) ~= "string" then
-			return
-		end
-		local big = string.match(value, "|Big$") ~= nil
-		self:Shake(if big then CameraShakePresets.KillPunchBig else CameraShakePresets.KillPunch)
-	end)
+	-- (The kill jolt, a camera punch on the local player's own weapon
+	-- takedown since 2026-11-19, was REMOVED 2026-12-02, the user's call.
+	-- Its presets, KillPunch and KillPunchBig, are left in CameraShakeData.)
 end
 
 return CameraShakeController

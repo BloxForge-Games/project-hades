@@ -7,30 +7,47 @@
 	crit-chance gear makes them crit while their crits never re-trigger
 	the crit gimmicks.
 
-	  Lightning Bolt Sword   CHAIN LIGHTNING (2026-10-31; the Thunder Blade
-	                         and its Stormcharged gate left with the auras):
-	                         a MELEE hit (2026-11-04; any weapon or spell
-	                         hit before) has `chainChance` to arc
-	                         lightning from its target through `jumps` more
-	                         enemies within `jumpRange`, each bolt dealing
-	                         damage and Shocking. One roll per
-	                         CHAIN_FANOUT_SECONDS, so an AoE rolls once.
+	THE MOBILITY TREE (2026-11-28; a mix of dodge, melee and any-hit
+	triggers before). Every relic here answers a DODGE: the dodge itself
+	(the Hoverboard, the Horn) or the next hit after it (the Katana, the
+	Sword).
+
+	  Katana                 PRIMED (the tree's enabler): after ANY dodge the
+	                         owner's next attack, weapon or spell, deals
+	                         `damageBonus` more damage to everything it hits
+	                         (every hit within `spreadSeconds` of the first)
+	                         and Shocks them (DamageService's one-shot arm,
+	                         lane "Any", no forced crit). The prime NEVER
+	                         lapses: it waits for the attack. (A Perfect
+	                         Dodge's guaranteed spell crit, for 5 s, before
+	                         2026-11-28.)
 	  Sparkle Time           LIGHTNING DASH: a dodge damages and Shocks every
 	  Hoverboard             enemy along its line. (Its length, invisibility
 	                         and sound live in DodgeController / DodgeService /
 	                         LightningDashController.)
-	  Katana                 PRIMED (2026-11-01, the tree's enabler): a
-	                         Perfect Dodge primes the owner for
-	                         `primedSeconds`; their next Arcane damage is a
-	                         guaranteed Critical Strike (DamageService's
-	                         one-shot forced crit, Arcane lane) and Shocks
-	                         its target, and the prime is spent.
+	  Lightning Bolt Sword   CHAIN LIGHTNING: ANY dodge (a Perfect Dodge only
+	                         for an hour on 2026-11-28) primes the
+	                         owner, with no time limit (6 s until
+	                         2026-11-28: a relic trigger never times out);
+	                         their next WEAPON
+	                         hit, melee or gun, arcs lightning from its
+	                         target through `jumps` more enemies within
+	                         `jumpRange`, each bolt dealing damage and
+	                         Shocking, and the prime is spent. While primed
+	                         its RelicTrigger glints on both weapons
+	                         (RelicTriggerData lane "Both"). (A `chainChance`
+	                         per melee hit, at any time, before 2026-11-28.)
+	  Lightning Horn of      THUNDER TRAIL: a dodge made in combat (a living
+	  the Heavens            mob within `combatRadius` of it) leaves
+	                         `strikes` Lightning Strikes along its line,
+	                         `strikeGap` apart, start to landing. The strike
+	                         itself is DamageService.LightningHornStrike. (A
+	                         chance per hit, and every Critical Strike,
+	                         before 2026-11-28.)
 
-	Lightning Horn of the Heavens' strike (any damage has a chance, a
-	Critical Strike always) stays in DamageService._postDamage.
-
-	The clients draw the bolts (helpers.fx); the Katana's primed sparks are
-	a StormPrime packet kept up for the prime and ended when it is spent.
+	The clients draw the bolts (helpers.fx). The Katana's Overcharged aura
+	on its owner is a StormPrime packet: re-sent once a second while the
+	prime waits (onTick), ended when the attack spends it.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -39,24 +56,81 @@ local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicN
 local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.StatusConditions)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
 local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.forEachEnemyInRadius)
+local combatProximity = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.combatProximity)
+local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
 local helpers = require(script.Parent.Lib.gimmickHelpers)
+local relicTriggers = require(script.Parent.Lib.relicTriggers)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 local BOLT_SWORD = RelicNames["Lightning Bolt Sword"]
 local HOVERBOARD = RelicNames["Sparkle Time Hoverboard"]
 local KATANA = RelicNames.Katana
+local HORN = RelicNames["Lightning Horn of the Heavens"]
 
 -- Chain Lightning: the beat between jumps (so the chain reads as
 -- travelling, enemy to enemy). Its reach is data.jumpRange.
 -- 0.07 -> 0.14 (2026-11-01): the hop was too quick to follow with the eye.
 local CHAIN_JUMP_SECONDS = 0.14
-local CHAIN_FANOUT_SECONDS = 0.1
 -- Lightning Dash: how close to the dash line an enemy must be.
 local DASH_WIDTH = 3.5
+-- Katana: how long the client keeps the aura past each once-a-second
+-- re-send while the prime waits.
+local PRIME_KEEPALIVE_SECONDS = 2.5
 
 local Storm = {}
 
-local lastChainRoll: { [Player]: number } = {}
+-- Lightning Bolt Sword: until when the owner's next weapon hit chains.
+local swordPrimed: { [Player]: boolean } = {}
+-- Katana: owners whose prime is waiting for its attack, so a second dodge
+-- before it does not pop the shockwave again.
+local katanaPrimed: { [Player]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+-- The shockwave a fresh Katana prime pops around its owner: the Storm
+-- aura's own (AuraService plays the same one when Stormcharged is gained).
+local KATANA_SHOCKWAVE = "StormchargedShockwave"
+local KATANA_SHOCKWAVE_EMIT_COUNT = 2
+-- The Hoverboard's take-off dust: the combat pack's GroundDust, small (the
+-- Black Flame detonation plays it at 1.15 and 1.6 times the particles).
+local HOVERBOARD_DUST = "GroundDust"
+local HOVERBOARD_DUST_SCALE = 0.55
+local HOVERBOARD_DUST_EMIT_SCALE = 0.6
+local HOVERBOARD_DUST_GROUND_SNAP_STUDS = 10
+-- The Katana's Overcharged aura on `player`: up for `seconds` more, or
+-- ended (0 dismisses the client's copy).
+local function showCharge(player: Player, seconds: number)
+	local root = getRoot.fromPlayer(player)
+	if root then
+		helpers.fx("StormPrime", root.Position, nil, nil, seconds, player)
+	end
+end
+
+-- Primes the Katana: `player`'s next weapon or spell attack deals
+-- damageBonus more damage to everything it hits, Shocking them. It waits
+-- for that attack, never lapsing.
+local function primeKatana(player: Player)
+	showCharge(player, PRIME_KEEPALIVE_SECONDS)
+	-- A fresh prime pops the Storm shockwave around the owner (2026-11-29).
+	if not katanaPrimed[player] then
+		katanaPrimed[player] = true
+		-- At once, where the roll begins (2026-12-01). The prime used to
+		-- wait for the dodge to LAND and the shockwave 0.15 to 0.25 s more.
+		local root = getRoot.fromPlayer(player)
+		if root then
+			emitVFXPart(KATANA_SHOCKWAVE, root.CFrame, nil, { DefaultEmitCount = KATANA_SHOCKWAVE_EMIT_COUNT })
+		end
+	end
+	local spent = false
+	local function onHit(target: Model)
+		helpers.statusService():ApplyStatus(player, target, StatusConditions.Shock, false)
+		if not spent then
+			spent = true
+			katanaPrimed[player] = nil
+			showCharge(player, 0)
+		end
+	end
+	local spread = helpers.data(KATANA, "spreadSeconds", 0.6)
+	local bonus = helpers.data(KATANA, "damageBonus", 0.5)
+	helpers.damageService():ForceNextCrit(player, "Any", nil, onHit, spread, bonus, true)
+end
 
 -- One Storm bolt on one enemy: its own crit roll, damage, and a Shock.
 local function boltHit(player: Player, model: Model, humanoid: Humanoid, baseDamage: number)
@@ -76,17 +150,17 @@ local function chainLightning(player: Player, origin: Model)
 	if not originRoot then
 		return
 	end
-	local damage = helpers.levelDamage(player, helpers.data(BOLT_SWORD, "damagePerLevel", 15))
+	local damage = helpers.levelDamage(player, helpers.data(BOLT_SWORD, "damagePerLevel", 18))
 	local hit: { [Model]: boolean } = { [origin] = true }
 	local from = originRoot.Position
-	for jump = 1, helpers.data(BOLT_SWORD, "jumps", 3) do
+	for jump = 1, helpers.data(BOLT_SWORD, "jumps", 6) do
 		if jump > 1 then
 			GameClock.Wait(CHAIN_JUMP_SECONDS)
 		end
 		local nextModel: Model? = nil
 		local nextHumanoid: Humanoid? = nil
 		local nearest = math.huge
-		forEachEnemyInRadius(from, helpers.data(BOLT_SWORD, "jumpRange", 18), function(model: Model, humanoid: Humanoid)
+		forEachEnemyInRadius(from, helpers.data(BOLT_SWORD, "jumpRange", 19), function(model: Model, humanoid: Humanoid)
 			if hit[model] then
 				return
 			end
@@ -109,26 +183,87 @@ local function chainLightning(player: Player, origin: Model)
 	end
 end
 
--- A melee hit by `player` landed on `model` (RelicGimmickService.OnMeleeHit).
-function Storm.onMeleeHit(player: Player, model: Model, _damage: number)
+-- The Sword's prime is over (spent, or its relic is gone): its glint goes.
+local function endSwordPrime(player: Player)
+	swordPrimed[player] = nil
+	relicTriggers.set(player, BOLT_SWORD, false)
+end
+
+-- A weapon or spell hit by `player` landed on `model` (never a relic
+-- burst or a DoT tick): the Sword's primed chain off a WEAPON hit.
+-- Only the player's OWN weapon hit spends it (`fromGimmick`, audit
+-- 2026-11-28: the Flame Wave's hits are typed weapon hits too and used to
+-- spend the prime).
+function Storm.onAttackHit(player: Player, model: Model, isMagic: boolean, fromGimmick: boolean)
+	if isMagic or fromGimmick or not swordPrimed[player] then
+		return
+	end
+	endSwordPrime(player)
 	if not helpers.owns(player, BOLT_SWORD) then
 		return
 	end
-	local now = GameClock.Now()
-	if lastChainRoll[player] and now - lastChainRoll[player] < CHAIN_FANOUT_SECONDS then
-		return
-	end
-	lastChainRoll[player] = now
-	if math.random() < helpers.data(BOLT_SWORD, "chainChance", 0.1) then
-		-- Spawned: the jumps wait between them, and the damage path must
-		-- not yield.
-		task.spawn(chainLightning, player, model)
+	-- Spawned: the jumps wait between them, and the damage path must not
+	-- yield.
+	task.spawn(chainLightning, player, model)
+end
+
+--[ The dodge ]--
+
+-- The Horn's thunder trail along a dodge from `from` to `to`.
+local function thunderTrail(player: Player, from: Vector3, to: Vector3)
+	local strikes = math.max(math.floor(helpers.data(HORN, "strikes", 3)), 1)
+	local gap = helpers.data(HORN, "strikeGap", 0.12)
+	for index = 1, strikes do
+		local alpha = if strikes > 1 then (index - 1) / (strikes - 1) else 1
+		local position = from:Lerp(to, alpha)
+		GameClock.Delay((index - 1) * gap, function()
+			if player.Parent and helpers.owns(player, HORN) then
+				helpers.damageService():LightningHornStrike(player, position)
+			end
+		end)
 	end
 end
 
---[ Lightning Dash ]--
+-- A PERFECT Dodge: the Sword primes (its glint shows on both weapons until
+-- the next weapon hit chains; it never lapses). Any dodge primed it for
+-- part of 2026-11-28.
+function Storm.onPerfectDodge(player: Player)
+	if helpers.owns(player, BOLT_SWORD) then
+		swordPrimed[player] = true
+		relicTriggers.set(player, BOLT_SWORD, true)
+	end
+end
 
+-- A dodge BEGINS: the Katana primes, the moment the roll is pressed
+-- (2026-12-01; it primed as the dodge landed before).
+function Storm.onDodgeStart(player: Player)
+	if helpers.owns(player, KATANA) then
+		primeKatana(player)
+	end
+	-- The Hoverboard kicks a small puff of dust off the floor where the
+	-- dash sets off (2026-12-01), before its strike at the landing.
+	if helpers.owns(player, HOVERBOARD) then
+		local root = getRoot.fromPlayer(player)
+		if root then
+			emitVFXPart(HOVERBOARD_DUST, root.CFrame, nil, {
+				GroundSnapDistance = HOVERBOARD_DUST_GROUND_SNAP_STUDS,
+				Scale = HOVERBOARD_DUST_SCALE,
+				EmitScale = HOVERBOARD_DUST_EMIT_SCALE,
+			})
+		end
+	end
+end
+
+-- A dodge landed: the Horn leaves its trail when in combat, and the
+-- Hoverboard's dash strikes.
 function Storm.onDodge(player: Player, from: Vector3, to: Vector3)
+	if
+		helpers.owns(player, HORN)
+		and combatProximity.isNearLivingMob(from:Lerp(to, 0.5), helpers.data(HORN, "combatRadius", 40))
+	then
+		thunderTrail(player, from, to)
+	end
+
 	if not helpers.owns(player, HOVERBOARD) then
 		return
 	end
@@ -146,42 +281,33 @@ function Storm.onDodge(player: Player, from: Vector3, to: Vector3)
 	end)
 end
 
---[ Katana: Primed ]--
-
--- The primed sparks on `player`: up for `seconds`, or ended (Duration 0
--- dismisses the client's copy) when the prime is spent.
-local function showPrime(player: Player, seconds: number)
-	local root = getRoot.fromPlayer(player)
-	if root then
-		helpers.fx("StormPrime", root.Position, nil, nil, seconds, player)
+-- Once a second: a waiting Katana prime keeps its aura up; one whose relic
+-- is gone is dropped, and so is a Sword prime whose relic is gone.
+function Storm.onTick(player: Player)
+	if swordPrimed[player] and not helpers.owns(player, BOLT_SWORD) then
+		endSwordPrime(player)
+	end
+	local damageService = helpers.damageService()
+	if not damageService:HasForcedCrit(player, "Any") then
+		return
+	end
+	if helpers.owns(player, KATANA) then
+		showCharge(player, PRIME_KEEPALIVE_SECONDS)
+	else
+		damageService:ClearForcedCrit(player, "Any")
+		showCharge(player, 0)
 	end
 end
 
--- A Perfect Dodge (RelicService -> RelicGimmickService.OnPerfectDodge)
--- primes the owner: DamageService's Arcane forced crit for primedSeconds,
--- whose onHit Shocks the target as the crit is spent and ends the sparks.
--- The crit spreads over the whole spell (spreadSeconds, 2026-11-01):
--- every enemy the primed spell hits in that window crits and is Shocked,
--- not only the first. An unspent prime lapses with the arm and the
--- sparks' Duration together; another dodge meanwhile re-primes.
-function Storm.onPerfectDodge(player: Player)
-	if not helpers.owns(player, KATANA) then
-		return
-	end
-	local seconds = helpers.data(KATANA, "primedSeconds", 5)
-	showPrime(player, seconds)
-	local shown = true
-	helpers.damageService():ForceNextCrit(player, "Arcane", seconds, function(target: Model)
-		helpers.statusService():ApplyStatus(player, target, StatusConditions.Shock, false)
-		if shown then
-			shown = false
-			showPrime(player, 0)
-		end
-	end, helpers.data(KATANA, "spreadSeconds", 0.6))
+-- A fresh character (a respawn): the Sword's prime goes with its glint
+-- (audit 2026-11-28: the glint was cleared and the prime was not, so the
+-- next hit chained with nothing shown).
+function Storm.onWeaponStowed(player: Player, _lane: string)
+	swordPrimed[player] = nil
 end
 
 function Storm.onPlayerRemoved(player: Player)
-	lastChainRoll[player] = nil
+	swordPrimed[player] = nil
 end
 
 return Storm

@@ -83,6 +83,11 @@ local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local mobPath = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Mob.mobPath)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
+local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
+
+-- Mobs (their records) whose close-range attacks stand aside for their
+-- next attack (see `closeChance` in _startAttack).
+local skipCloseAttacks: { [any]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 
 --[ Constants ]--
 
@@ -102,7 +107,9 @@ local TRACK_EVERY_FRAME_STUDS = 90
 
 -- Spawn: the mob holds still this long before its first decision (MobBase's
 -- START_GRACE_DELAY), while every client fades its body in.
-local START_GRACE_SECONDS = 1
+-- 2026-12-02: 1.5 s in all, three quarters of a second after the fade-in
+-- (1 s before).
+local START_GRACE_SECONDS = 1.5
 -- How far under a spawn point (attachment + 2 studs) to look for its floor.
 local SPAWN_FLOOR_SEARCH_STUDS = 20
 
@@ -117,7 +124,11 @@ local CLEAR_SEARCH_RINGS = { 2, 4, 6, 8 }
 local CLEAR_SEARCH_DIRECTIONS = 8
 local SPAWN_MOB_SPACING = 0.8
 local UNSTICK_CHECK_SECONDS = 1
-local DESPAWN_SECONDS = 5
+-- How long a corpse lies before it starts to fade and sink (1 s, MobData
+-- despawnFadeSeconds). 5 until 2026-12-02, then 2.5, then 1.5; at 0.75
+-- (2026-12-03) a ragdoll is still settling when it starts to go, and the
+-- Boar's and the Wolf's death animations (about 1.9 s) end inside the fade.
+local DESPAWN_SECONDS = 0.75
 
 -- Knockback: a pushed mob holds where it lands for this many seconds
 -- per stud of push (melee 3 studs = 0.3 s), capped, before it walks on,
@@ -225,6 +236,30 @@ local MAX_SIM_ID = 65535
 local STATE_ROAMING = "roaming"
 local STATE_CHASE = "chase"
 local STATE_ATTACKING = "attacking"
+-- Circling its target between attacks (see _enterStrafe).
+local STATE_STRAFE = "strafe"
+-- It circles at this share of its walk speed.
+local STRAFE_SPEED_FRACTION = 0.45
+-- The band it keeps to, as shares of its attack ranges, and its limits.
+local STRAFE_BAND_NEAR = 0.55
+local STRAFE_BAND_FAR = 0.8
+local STRAFE_RANGE_CAP_STUDS = 25
+-- How far round the target one leg takes it.
+local STRAFE_ARC_MIN_STUDS = 4
+local STRAFE_ARC_MAX_STUDS = 7
+-- A leg is re-aimed once the target has moved this far from where it was
+-- aimed; a new leg turns the other way round this often.
+local STRAFE_REAIM_STUDS = 5
+local STRAFE_FLIP_CHANCE = 0.25
+local STRAFE_BLOCKED_RETRY_SECONDS = 0.4
+-- SOFT SPACING between sim mobs: the clear gap kept between two bodies
+-- when a spot is chosen, and when a standing mob steps out of another.
+local MOB_SPACING_STUDS = 1
+local STEP_APART_OVERLAP_SHARE = 0.7
+local STEP_APART_EXTRA_STUDS = 0.5
+local STEP_APART_CHECK_SECONDS = 0.5
+-- Proxy attribute: the UserId every client turns a circling mob to face.
+local FACE_USER_ATTRIBUTE = "FaceUserId"
 local STATE_DEAD = "dead"
 
 --[ Types ]--
@@ -279,6 +314,15 @@ type Record = {
 	chaseGoal: Vector3?,
 	-- Where the target stood when the current chase leg was aimed.
 	chaseTargetAt: Vector3?,
+	-- The strafe: its band, which way round it goes, the beat it holds
+	-- between legs, and who clients turn it to face.
+	strafeNear: number,
+	strafeFar: number,
+	strafeSign: number,
+	strafePauseUntil: number,
+	faceUserId: number?,
+	-- No step-apart check before this.
+	stepApartCheckAt: number,
 	-- No straight-leg walkability check before this (a failed one backs off).
 	walkCheckAt: number,
 	-- No stuck-in-geometry check before this (see UNSTICK_CHECK_SECONDS).
@@ -637,8 +681,13 @@ local function buildProxy(template: Model, info: TemplateInfo, rootCFrame: CFram
 	local proxyRoot = root :: BasePart
 	proxy.PrimaryPart = proxyRoot
 
+	-- Not Roblox's own (RBX...: an imported mesh's RBX_ReimportId, which
+	-- only core scripts may write; copying it threw, and no Boar or Wolf
+	-- could spawn, 2026-12-02).
 	for name, value in template:GetAttributes() do
-		proxy:SetAttribute(name, value)
+		if string.sub(name, 1, 3) ~= "RBX" then
+			proxy:SetAttribute(name, value)
+		end
 	end
 	for _, tag in template:GetTags() do
 		proxy:AddTag(tag)
@@ -921,12 +970,26 @@ function MobSimService._enterRoaming(self: typeof(MobSimService), record: Record
 	record.chosenAttack = nil
 	record.chaseGoal = nil
 	record.baseSpeed = record.walkSpeed / 2
+	if record.faceUserId then
+		record.faceUserId = nil
+		record.model:SetAttribute(FACE_USER_ATTRIBUTE, nil)
+	end
 	local interval = record.data and record.data.attackInterval
 	if afterAttack and interval and record.attackStartedAt then
 		local roll = interval[1] + math.random() * (interval[2] - interval[1])
 		record.stateEndTime = now + math.max(roll - (now - record.attackStartedAt), 0)
 	else
 		record.stateEndTime = now + math.random(ROAM_DURATION_MIN, ROAM_DURATION_MAX)
+	end
+
+	-- After an attack, with its target still there: it circles it for that
+	-- long instead of wandering off (a support mob keeps fleeing).
+	local targetRoot = record.targetRoot
+	if afterAttack and record.target and targetRoot and targetRoot.Parent and not record.data.support then
+		self:_enterStrafe(record, now, record.stateEndTime)
+		if record.state == STATE_STRAFE then
+			return
+		end
 	end
 
 	local origin = rootPosition(record)
@@ -945,8 +1008,194 @@ function MobSimService._enterRoaming(self: typeof(MobSimService), record: Record
 	self:_stop(record, now)
 end
 
+-- THE STRAFE (2026-12-02). Between attacks a mob with a target no longer
+-- wanders off: it CIRCLES the target at the edge of its own reach, facing
+-- it, drifting in and out, until its rest is up, and then attacks from
+-- where it stands. Every regular mob but a support one (the Healer flees).
+--
+-- The band it keeps to comes from its attacks' ranges (the close-range
+-- ones aside): STRAFE_BAND_NEAR to STRAFE_BAND_FAR of the longest.
+local function strafeBand(record: Record): (number?, number?)
+	local nearest, farthest = math.huge, 0
+	for _, index in record.randomAttackIndices do
+		local range = record.attackPool[index].attackRange
+		if type(range) == "number" then
+			nearest = math.min(nearest, range)
+			farthest = math.max(farthest, range)
+		end
+	end
+	if farthest <= 0 then
+		return nil, nil
+	end
+	-- Round its attack range itself (2026-12-02): a little inside it to a
+	-- few studs past it, so it often has to step in to attack.
+	-- CLOSER (2026-12-02, third pass): well inside its range, ranged mobs
+	-- included (the Wizard, range 50, circles as if it were
+	-- STRAFE_RANGE_CAP_STUDS).
+	local base = math.min(farthest, STRAFE_RANGE_CAP_STUDS)
+	return base * STRAFE_BAND_NEAR, base * STRAFE_BAND_FAR
+end
+
+-- Who every client turns this mob to face while it circles (the proxy's
+-- FaceUserId attribute; MobRenderController). Nil: it faces where it walks.
+local function setFacing(record: Record, userId: number?)
+	if record.faceUserId ~= userId then
+		record.faceUserId = userId
+		record.model:SetAttribute(FACE_USER_ATTRIBUTE, userId)
+	end
+end
+
+-- SOFT SPACING: true when another sim mob stands on `spot` or is on its
+-- way there (its claimed goal). Mobs do not collide with each other; this
+-- is what keeps them from choosing to stand inside one another.
+function MobSimService._spotTaken(self: typeof(MobSimService), record: Record, spot: Vector3): boolean
+	for _, other in self._records do
+		if other ~= record and other.alive then
+			local spacing = record.bodyRadius + other.bodyRadius + MOB_SPACING_STUDS
+			-- Only a spot that brings it NEARER the other counts. Two mobs
+			-- already overlapping found every spot within a step "taken" by
+			-- each other and stood there for good (2026-12-02): a step that
+			-- takes them apart is always free.
+			local gap = flat(other.ground - spot).Magnitude
+			if gap < spacing and gap < flat(other.ground - record.ground).Magnitude then
+				return true
+			end
+			local goal = other.chaseGoal
+			if goal then
+				local goalGap = flat(goal - spot).Magnitude
+				if goalGap < spacing and goalGap < flat(goal - record.ground).Magnitude then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- A mob standing inside another steps out of it (the one made later
+-- moves, or whichever is not mid-attack).
+function MobSimService._stepApart(self: typeof(MobSimService), record: Record, now: number)
+	for _, other in self._records do
+		if other == record or not other.alive then
+			continue
+		end
+		if other.id > record.id and other.state ~= STATE_ATTACKING then
+			continue
+		end
+		local spacing = record.bodyRadius + other.bodyRadius + MOB_SPACING_STUDS
+		local gap = flat(record.ground - other.ground)
+		if gap.Magnitude >= spacing * STEP_APART_OVERLAP_SHARE then
+			continue
+		end
+		local angle = math.random() * math.pi * 2
+		local direction = if gap.Magnitude > 0.05 then gap.Unit else Vector3.new(math.cos(angle), 0, math.sin(angle))
+		local candidate = rootPosition(record) + direction * (spacing - gap.Magnitude + STEP_APART_EXTRA_STUDS)
+		local floor = floorBelow(candidate, record.rootOffset + ROAM_FLOOR_SLOP_STUDS)
+		if floor and canWalkStraight(record, record.ground, floor) then
+			self:_issueMove(record, now, { floor }, "roam")
+		end
+		return
+	end
+end
+
+function MobSimService._enterStrafe(self: typeof(MobSimService), record: Record, now: number, restUntil: number)
+	local near, far = strafeBand(record)
+	if not near or not far then
+		self:_enterRoaming(record, now)
+		return
+	end
+	record.state = STATE_STRAFE
+	record.chosenAttack = nil
+	record.chaseGoal = nil
+	record.chaseTargetAt = nil
+	record.stateEndTime = restUntil
+	record.strafeNear, record.strafeFar = near, far
+	record.strafeSign = if math.random() < 0.5 then 1 else -1
+	record.strafePauseUntil = now
+	record.baseSpeed = record.walkSpeed * STRAFE_SPEED_FRACTION
+end
+
+function MobSimService._strafeStep(self: typeof(MobSimService), record: Record, now: number)
+	if record.model:GetAttribute(Attributes.Jailed) then
+		return
+	end
+	local targetRoot = record.targetRoot :: BasePart
+	local targetPosition = targetRoot.Position
+	local player = if record.target then Players:GetPlayerFromCharacter(record.target) else nil
+	setFacing(record, if player then player.UserId else nil)
+
+	local toTarget = flat(targetPosition - rootPosition(record))
+	local _, _, moving = mobPath.sample(record.move, now)
+	if moving then
+		-- Keep the leg while the target is still about where it was aimed.
+		local aimedAt = record.chaseTargetAt
+		if
+			record.moveKind ~= "strafe"
+			or (aimedAt and flat(targetPosition - aimedAt).Magnitude <= STRAFE_REAIM_STUDS)
+		then
+			return
+		end
+	else
+		-- Standing: the proxy faces the target too (its next leg and its
+		-- attack start from this facing).
+		record.yaw = mobPath.yawFromDirection(toTarget) or record.yaw
+		if record.moveKind == "strafe" then
+			-- A leg just ended: the next starts at once. No mob stands still
+			-- while it circles (they held a beat half the time at first).
+			record.moveKind = "stop"
+			record.chaseGoal = record.ground
+		end
+		if now < record.strafePauseUntil then
+			return
+		end
+	end
+
+	-- The next spot: round the target one way (it turns about now and
+	-- then), at a fresh distance inside its band, so it also walks in and
+	-- backs off. Tried the other way round, then in shorter steps, when the
+	-- first is off the floor, behind a wall or taken by another mob.
+	local away = if toTarget.Magnitude > 0.05 then -toTarget.Unit else Vector3.xAxis
+	local depth = PLAYER_ROOT_HEIGHT + GOAL_FLOOR_SEARCH_STUDS
+	if math.random() < STRAFE_FLIP_CHANCE then
+		record.strafeSign = -record.strafeSign
+	end
+	local radius = record.strafeNear + math.random() * (record.strafeFar - record.strafeNear)
+	local arc = STRAFE_ARC_MIN_STUDS + math.random() * (STRAFE_ARC_MAX_STUDS - STRAFE_ARC_MIN_STUDS)
+	for attempt = 1, 4 do
+		local sign = if attempt % 2 == 1 then record.strafeSign else -record.strafeSign
+		local step = if attempt <= 2 then arc else arc / 2
+		local angle = sign * step / math.max(radius, 1)
+		local point = targetPosition + CFrame.Angles(0, angle, 0):VectorToWorldSpace(away) * radius
+		local floor = floorBelow(point, depth)
+		local walkable = floor ~= nil
+			and flat(floor - record.ground).Magnitude > CHASE_SAME_SPOT_STUDS
+			and canWalkStraight(record, record.ground, floor)
+		-- Every spot crowded: the last walkable one is taken anyway (it
+		-- keeps moving rather than stand inside a pack).
+		if floor and walkable and (attempt == 4 or not self:_spotTaken(record, floor)) then
+			record.strafeSign = sign
+			record.chaseGoal = floor
+			record.chaseTargetAt = targetPosition
+			-- One speed, in or out (it closed at its full walk on a target
+			-- that had got away, which read as faster forwards than back).
+			record.baseSpeed = record.walkSpeed * STRAFE_SPEED_FRACTION
+			self:_issueMove(record, now, { floor }, "strafe")
+			return
+		end
+	end
+	-- Nowhere to go: it holds where it is and looks again shortly.
+	record.strafePauseUntil = now + STRAFE_BLOCKED_RETRY_SECONDS
+	if moving then
+		self:_stop(record, now)
+	end
+end
+
 function MobSimService._enterChase(_self: typeof(MobSimService), record: Record)
 	record.state = STATE_CHASE
+	if record.faceUserId then
+		record.faceUserId = nil
+		record.model:SetAttribute(FACE_USER_ATTRIBUTE, nil)
+	end
 	record.baseSpeed = record.walkSpeed
 	record.chaseGoal = nil
 	record.pathFailures = 0
@@ -983,7 +1232,8 @@ function MobSimService._chaseStep(self: typeof(MobSimService), record: Record, n
 	local overridden = false
 	for _, index in record.closeAttackIndices do
 		local closeAttack = record.attackPool[index]
-		if targetDistance <= closeAttack.closeRange then
+		-- (Passed over this time: see `closeChance`.)
+		if targetDistance <= closeAttack.closeRange and not skipCloseAttacks[record] then
 			record.chosenAttack = closeAttack
 			record.chosenAttackIndex = index
 			overridden = true
@@ -1127,6 +1377,282 @@ function MobSimService._faceTarget(self: typeof(MobSimService), record: Record, 
 	record.written = cframe
 end
 
+-- THE CHARGE (MobData `chargeDistance`, 2026-12-02: the Walker). The mob
+-- stands for the wind-up while a lane flashes down its facing, then RUNS
+-- the lane like a boar: `chargeDistance` studs in `chargeSeconds`, cut
+-- short of a wall or a drop by the walk checks. THE MOB IS THE HITBOX: a
+-- player is hit when its body reaches them (within `chargeHitRadius` of
+-- where the SERVER has it), not for standing in the lane.
+--
+-- Smooth: the run is one timed leg (MobMove), which every client plays on
+-- the shared clock exactly as it plays a walk. Secure: the leg, the
+-- mob's place along it and every hit test are the server's; a client
+-- sends nothing. The proxy root is written as it goes, so spells and
+-- weapons hit the mob where it is.
+local CHARGE_SCALES = { 1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1 }
+-- Server time the charge ends, on the proxy: the renderer runs the mob's
+-- legs and streams wind off it until then (MobRenderController).
+local CHARGING_UNTIL_ATTRIBUTE = "ChargingUntil"
+-- The lane's flash turns white for this long as the charge sets off, then
+-- fades: from there the mob is the warning.
+local CHARGE_TELEGRAPH_HIT_SECONDS = 0.25
+-- How often the proxy is moved along the rest of a run whose hit is over.
+local CHARGE_PROXY_STEP_SECONDS = 0.05
+-- The dust it kicks up as it sets off: the combat pack's GroundDust, small
+-- (the Hoverboard's take-off puff is 0.55 of it).
+local CHARGE_DUST_VFX = "GroundDust"
+local CHARGE_DUST_SCALE = 0.45
+local CHARGE_DUST_EMIT_SCALE = 0.5
+local CHARGE_DUST_GROUND_SNAP_STUDS = 10
+-- The puff where it pulls up: the player's dodge dust (DodgeController
+-- plays the same part, GameAssets.VFX.Dodge.Dodge.Part, at 10 a burst).
+local CHARGE_STOP_VFX = "Dodge/Dodge/Part"
+local CHARGE_STOP_EMIT_COUNT = 10
+
+-- The farthest floor point up to `distance` studs along `heading` from
+-- `from` that the mob can walk straight to, or nil.
+local function chargeGoal(record: Record, from: Vector3, heading: Vector3, distance: number): Vector3?
+	local lift = Vector3.new(0, record.rootOffset, 0)
+	for _, scale in CHARGE_SCALES do
+		local floor = floorBelow(
+			from + heading * distance * scale + lift + Vector3.new(0, WALK_STEP_STUDS, 0),
+			record.rootOffset + WALK_STEP_STUDS * 2
+		)
+		if floor and canWalkStraight(record, from, floor) then
+			return floor
+		end
+	end
+	return nil
+end
+
+function MobSimService._runCharge(self: typeof(MobSimService), record: Record, attack: any, generation: number)
+	local from = record.ground
+	local look = mobPath.rootCFrame(from, record.yaw, record.rootOffset).LookVector
+	local heading = flat(look)
+	heading = if heading.Magnitude > 0.05 then heading.Unit else Vector3.zAxis
+	local goal = chargeGoal(record, from, heading, attack.chargeDistance)
+	if not goal then
+		-- Nowhere to run (its back to a wall): no charge this time.
+		return
+	end
+	local length = flat(goal - from).Magnitude
+	local speed = attack.chargeDistance / math.max(attack.chargeSeconds or 1, 0.1)
+	local seconds = length / speed
+	local reach: number = attack.chargeHitRadius or (record.bodyRadius + 1.5)
+	local width: number = attack.chargeWidth or (reach * 2)
+	-- The lane: from the mob to where it stops, exactly the run (its reach
+	-- past the end was drawn too at first, 3.5 studs the mob never covers).
+	local laneLength = length
+	local centre = from + heading * (laneLength / 2)
+	local model = record.model
+	-- When the run it set off on will be over (set as it sets off).
+	local chargeEndsAt: number? = nil
+	local config: any = {
+		hitbox = { shape = "box", size = Vector3.new(width, 0, laneLength) },
+		cframe = CFrame.lookAt(centre, centre + heading),
+		damage = attack.damage,
+		canRagdoll = attack.canRagdoll,
+		windUpDuration = attack.windUpDuration,
+		hitFrameDuration = seconds,
+		telegraphHitFrameDuration = CHARGE_TELEGRAPH_HIT_SECONDS,
+		soundId = attack.soundId,
+		soundVolume = attack.soundVolume,
+		onHitStart = function()
+			if not record.alive or record.attackGeneration ~= generation then
+				return
+			end
+			-- From where it stands NOW (a knockback in the wind-up moved it),
+			-- as far as it had planned.
+			local now = GameClock.Now()
+			local start = record.root.Position - Vector3.new(0, record.rootOffset, 0)
+			local runTo = chargeGoal(record, start, heading, length)
+			if not runTo then
+				return
+			end
+			record.ground = start
+			-- A small puff of dust under it as it sets off (at the start of
+			-- the wind-up for an hour).
+			emitVFXPart(CHARGE_DUST_VFX, CFrame.new(start + Vector3.new(0, record.rootOffset, 0)), nil, {
+				GroundSnapDistance = CHARGE_DUST_GROUND_SNAP_STUDS,
+				Scale = CHARGE_DUST_SCALE,
+				EmitScale = CHARGE_DUST_EMIT_SCALE,
+			})
+			chargeEndsAt = now + flat(runTo - start).Magnitude / speed
+			model:SetAttribute(CHARGING_UNTIL_ATTRIBUTE, chargeEndsAt)
+			self:_issueMove(record, now, { runTo }, "charge", speed)
+		end,
+		bodyRadius = reach,
+		bodyPosition = function(): Vector3
+			-- Where the leg has it now; the proxy follows, so everything
+			-- else on the server finds the mob there too.
+			local ground = (mobPath.sample(record.move, GameClock.Now()))
+			local cframe = mobPath.rootCFrame(ground, record.yaw, record.rootOffset)
+			if record.alive and record.attackGeneration == generation then
+				record.ground = ground
+				record.root.CFrame = cframe
+				record.written = cframe
+			end
+			return cframe.Position
+		end,
+	}
+	MobService:SpawnHitbox(model, config)
+
+	-- IT RUNS THE WHOLE LANE (2026-12-02). The hit window closes early once
+	-- everyone it could hit has been hit or has dodged, and the run used to
+	-- stop with it: a boar that caught its target in the first few studs
+	-- pulled up there. It now keeps running to the end of its lane, hitting
+	-- nobody else, unless it dies, is Jailed or is interrupted.
+	while
+		chargeEndsAt
+		and GameClock.Now() < chargeEndsAt
+		and record.alive
+		and record.attackGeneration == generation
+		and model.Parent
+		and not model:GetAttribute(Attributes.Jailed)
+		and model:GetAttribute("AttackInterrupted") ~= true
+	do
+		GameClock.Wait(CHARGE_PROXY_STEP_SECONDS)
+		-- The proxy keeps up, so the mob can be hit where it is.
+		config.bodyPosition()
+	end
+
+	-- Over (run out, or cut short by a Jail or an interrupt): it stops
+	-- where it has got to.
+	if model.Parent then
+		model:SetAttribute(CHARGING_UNTIL_ATTRIBUTE, nil)
+	end
+	if record.alive and record.attackGeneration == generation then
+		local now = GameClock.Now()
+		local ground = (mobPath.sample(record.move, now))
+		local cframe = mobPath.rootCFrame(ground, record.yaw, record.rootOffset)
+		record.ground = ground
+		record.root.CFrame = cframe
+		record.written = cframe
+		self:_stop(record, now)
+		-- Where it pulls up: the puff a player's dodge kicks up, under its
+		-- feet (only when it ran its lane out, not when it was cut short).
+		if chargeEndsAt and now >= chargeEndsAt - CHARGE_PROXY_STEP_SECONDS then
+			emitVFXPart(CHARGE_STOP_VFX, CFrame.new(ground + Vector3.new(0, record.rootOffset, 0)), nil, {
+				GroundSnapDistance = CHARGE_DUST_GROUND_SNAP_STUDS,
+				DefaultEmitCount = CHARGE_STOP_EMIT_COUNT,
+			})
+		end
+	end
+end
+
+-- THE POUNCE (MobData `pounceRadius`, 2026-12-02: PotHead, the wolf). A
+-- circle `pounceRadius` wide opens on the floor where the target stands as
+-- the attack starts (pulled in to the nearest spot the mob can reach, at
+-- most `pounceDistance` away) and fills over the wind-up. The mob crouches,
+-- then LEAPS for the wind-up's last `pounceAirSeconds`, landing on the
+-- circle's centre as it fills: everyone in the circle then is bitten.
+--
+-- The leap is one timed leg along the floor (smooth on every client, as a
+-- walk is); the ARC is the renderer's, off the proxy's PounceStart /
+-- PounceEnd / PounceHeight attributes. The circle, the landing and the hit
+-- are the server's.
+local POUNCE_START_ATTRIBUTE = "PounceStart"
+local POUNCE_END_ATTRIBUTE = "PounceEnd"
+local POUNCE_HEIGHT_ATTRIBUTE = "PounceHeight"
+-- The proxy follows the leap this often, so spells find the mob in the air.
+local POUNCE_PROXY_STEP_SECONDS = 0.05
+local POUNCE_LANDING_LIFT_STUDS = 2.25
+
+function MobSimService._runPounce(self: typeof(MobSimService), record: Record, attack: any, generation: number)
+	local targetRoot = record.targetRoot
+	local from = record.ground
+	if not targetRoot or not targetRoot.Parent then
+		return
+	end
+	local toTarget = flat(targetRoot.Position - (from + Vector3.new(0, record.rootOffset, 0)))
+	local distance = math.min(toTarget.Magnitude, attack.pounceDistance or 24)
+	local heading = if toTarget.Magnitude > 0.05
+		then toTarget.Unit
+		else flat(mobPath.rootCFrame(from, record.yaw, record.rootOffset).LookVector).Unit
+	-- Where it lands: on the target, or as near as it can get.
+	local reachable = if distance > 0.5 then chargeGoal(record, from, heading, distance) else nil
+	local landing: Vector3 = reachable or from
+	local windUp: number = attack.windUpDuration
+	local airSeconds = math.clamp(attack.pounceAirSeconds or 0.5, 0.1, windUp)
+	local leap = flat(landing - from).Magnitude
+	local model = record.model
+
+	-- The leap, for the last airSeconds of the wind-up.
+	GameClock.Delay(windUp - airSeconds, function()
+		if
+			not record.alive
+			or record.attackGeneration ~= generation
+			or model:GetAttribute(Attributes.Jailed)
+			or model:GetAttribute("AttackInterrupted") == true
+		then
+			return
+		end
+		local now = GameClock.Now()
+		-- Three NUMBER attributes (doubles). They were one Vector3 at first:
+		-- its floats cannot hold a server time to better than about two
+		-- minutes, so the start and the end came out equal and no client
+		-- ever drew the arc. The start is written last: it is what a client
+		-- acts on.
+		model:SetAttribute(POUNCE_HEIGHT_ATTRIBUTE, attack.pounceHeight or 6)
+		model:SetAttribute(POUNCE_END_ATTRIBUTE, now + airSeconds)
+		model:SetAttribute(POUNCE_START_ATTRIBUTE, now)
+		-- Its sound, as it leaves the ground.
+		if attack.leapSoundId then
+			MobService:PlayWorldSound(attack.leapSoundId, record.root.Position, nil, attack.soundVolume)
+		end
+		if leap > 0.5 then
+			record.ground = record.root.Position - Vector3.new(0, record.rootOffset, 0)
+			self:_issueMove(record, now, { landing }, "pounce", leap / airSeconds)
+		end
+		while GameClock.Now() - now < airSeconds and record.alive and record.attackGeneration == generation do
+			GameClock.Wait(POUNCE_PROXY_STEP_SECONDS)
+			if not record.alive or record.attackGeneration ~= generation then
+				return
+			end
+			local ground = (mobPath.sample(record.move, GameClock.Now()))
+			local cframe = mobPath.rootCFrame(ground, record.yaw, record.rootOffset)
+			record.ground = ground
+			record.root.CFrame = cframe
+			record.written = cframe
+		end
+	end)
+
+	local config: any = {
+		hitbox = { shape = "circle", size = Vector3.new(attack.pounceRadius * 2, 0, attack.pounceRadius * 2) },
+		cframe = CFrame.new(landing),
+		damage = attack.damage,
+		canRagdoll = attack.canRagdoll,
+		windUpDuration = windUp,
+		hitFrameDuration = attack.hitFrameDuration,
+		soundId = attack.soundId,
+		-- It grows from its middle: the mob comes down on it from outside.
+		sweepFrom = landing,
+		-- Its burst where it comes down (authored with the floor
+		-- POUNCE_LANDING_LIFT_STUDS under its pivot).
+		onHitStart = function()
+			if attack.landingVFX and record.alive and record.attackGeneration == generation then
+				emitVFXPart(attack.landingVFX, CFrame.new(landing + Vector3.new(0, POUNCE_LANDING_LIFT_STUDS, 0)))
+			end
+		end,
+	}
+	MobService:SpawnHitbox(model, config)
+
+	-- Down (or cut short): it stands where it has got to.
+	if model.Parent then
+		model:SetAttribute(POUNCE_START_ATTRIBUTE, nil)
+		model:SetAttribute(POUNCE_END_ATTRIBUTE, nil)
+	end
+	if record.alive and record.attackGeneration == generation then
+		local now = GameClock.Now()
+		local ground = (mobPath.sample(record.move, now))
+		local cframe = mobPath.rootCFrame(ground, record.yaw, record.rootOffset)
+		record.ground = ground
+		record.root.CFrame = cframe
+		record.written = cframe
+		self:_stop(record, now)
+	end
+end
+
 -- One generic attack: face the target, stand still, wind up, strike
 -- (MobService's shared melee hitbox, or the ranged cast), recover, roam.
 -- Runs in its own thread; the think loop leaves an attacking mob alone.
@@ -1141,6 +1667,17 @@ function MobSimService._startAttack(self: typeof(MobSimService), record: Record,
 	record.attackStartedAt = GameClock.Now()
 	local generation = record.attackGeneration
 	local attackIndex = record.chosenAttackIndex
+	-- `closeChance` (MobData): rolled here for the NEXT attack, once, so the
+	-- think loop does not re-roll it every pass. On a miss the close attacks
+	-- stand aside and the random pick is used up close as well.
+	local skipNext = false
+	for _, index in record.closeAttackIndices do
+		local chance = record.attackPool[index].closeChance
+		if chance and math.random() > chance then
+			skipNext = true
+		end
+	end
+	skipCloseAttacks[record] = skipNext
 
 	-- Aim BEFORE the wind-up: the swing's hitbox and the ranged shot both
 	-- read the root's facing (MobData hitboxCFrame / muzzleOffset).
@@ -1176,11 +1713,20 @@ function MobSimService._startAttack(self: typeof(MobSimService), record: Record,
 					MobService:FireMobRangedAttack(record.model, player, attack)
 				end
 			end
+		elseif attack.chargeDistance then
+			self:_runCharge(record, attack, generation)
+		elseif attack.pounceRadius then
+			self:_runPounce(record, attack, generation)
 		else
 			-- `strikes` swings in one attack (PotHead's double slash): each
 			-- follow-up re-aims from where the last lunge left the mob, plays
 			-- the swing again and runs its own telegraph + hit frame.
 			local strikes = math.max(attack.strikes or 1, 1)
+			-- `strikesMin`: the count is rolled for this attack (the Runic
+			-- Executioner's Cleave, 1 to 3).
+			if attack.strikesMin then
+				strikes = math.random(math.clamp(math.floor(attack.strikesMin), 1, strikes), strikes)
+			end
 			for strike = 1, strikes do
 				if strike > 1 then
 					if
@@ -1201,7 +1747,8 @@ function MobSimService._startAttack(self: typeof(MobSimService), record: Record,
 				MobService:ExecuteMobAttack(
 					record.model,
 					attack,
-					if strike > 1 then attack.followUpWindUpDuration else nil
+					if strike > 1 then attack.followUpWindUpDuration else nil,
+					strike
 				)
 			end
 		end
@@ -1606,8 +2153,27 @@ function MobSimService._think(self: typeof(MobSimService), record: Record, now: 
 
 	self:_findTarget(record)
 
+	if record.state == STATE_STRAFE then
+		local targetRoot = record.targetRoot
+		if not record.target or not targetRoot or not targetRoot.Parent then
+			self:_enterRoaming(record, now)
+		elseif now >= record.stateEndTime then
+			-- Rested: it attacks from where it stands (or closes in first).
+			self:_enterChase(record)
+			self:_chaseStep(record, now)
+		else
+			self:_strafeStep(record, now)
+		end
+		return
+	end
+
 	if record.state == STATE_ROAMING then
 		if now < record.stateEndTime then
+			-- Standing inside another mob: step out of it.
+			if not moving and now >= record.stepApartCheckAt then
+				record.stepApartCheckAt = now + STEP_APART_CHECK_SECONDS
+				self:_stepApart(record, now)
+			end
 			return
 		end
 		if record.target then
@@ -1800,12 +2366,15 @@ function MobSimService._die(self: typeof(MobSimService), record: Record)
 		if not model.Parent then
 			return
 		end
+		-- Its own fade length where MobData names one (despawnFadeSeconds:
+		-- every sim mob today, which also sink as they go).
+		local fadeSeconds: number = (record.data :: any).despawnFadeSeconds or MobFadeData.DespawnFadeSeconds
 		CombatNetwork.MobFade.FireAll({
 			Mob = model,
 			Phase = "Out",
-			Duration = MobFadeData.DespawnFadeSeconds,
+			Duration = fadeSeconds,
 		})
-		GameClock.Wait(MobFadeData.DespawnFadeSeconds)
+		GameClock.Wait(fadeSeconds)
 		model:Destroy()
 	end)
 end
@@ -1939,6 +2508,12 @@ function MobSimService.Spawn(
 		written = rootCFrame,
 		chaseGoal = nil,
 		chaseTargetAt = nil,
+		strafeNear = 0,
+		strafeFar = 0,
+		strafeSign = 1,
+		strafePauseUntil = 0,
+		faceUserId = nil,
+		stepApartCheckAt = now + START_GRACE_SECONDS,
 		walkCheckAt = 0,
 		unstickCheckAt = 0,
 		pushPending = Vector3.zero,
@@ -2022,13 +2597,30 @@ function MobSimService.ApplyKnockback(
 	if not record or not record.alive or distance < KNOCKBACK_MIN_STUDS then
 		return
 	end
-	-- Super armor (the Robombie's poise) does NOT stop a push: it only
-	-- means no flinch. Encounter enemies are kept out by DamageService.
-	if model:GetAttribute(Attributes.Jailed) then
+	-- SUPER ARMOR STOPS EVERY PUSH (2026-12-02, the user's rule: a mob with
+	-- super armor is not knocked back or crowd-controlled in any way). A mob
+	-- carries it for the whole of an attack, wind-up to recovery
+	-- (_setAttacking). Jail, Hold, Stun and Carry already refused a mob
+	-- mid-attack; a push only meant "no flinch" until now, and slid a mob
+	-- off its own telegraph. Encounter enemies are kept out by DamageService.
+	if model:GetAttribute(Attributes.Jailed) or model:GetAttribute(Attributes.SuperArmor) == true then
 		return
 	end
 	-- A lunge's own PivotTo lands mid hit-frame and would undo the push.
-	if record.state == STATE_ATTACKING and record.chosenAttack and (record.chosenAttack.lungeDistance or 0) > 0 then
+	-- (Nor a charge or a pounce: the push would stop it dead.)
+	if
+		record.state == STATE_ATTACKING
+		and record.chosenAttack
+		and (
+			(record.chosenAttack.lungeDistance or 0) > 0
+			or record.chosenAttack.chargeDistance ~= nil
+			or record.chosenAttack.pounceRadius ~= nil
+			-- ROOTED (MobData): planted for the whole attack. Its hitbox was
+			-- placed where it stood as the wind-up began, so a push would
+			-- slide it off its own telegraph.
+			or record.chosenAttack.rooted == true
+		)
+	then
 		return
 	end
 

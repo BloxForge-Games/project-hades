@@ -81,7 +81,11 @@ return function(player: Player, preload: boolean, _: CFrame)
 		local divergentFistExplosion =
 			ReplicatedStorage.GameAssets.VFX[ArcaneNames["Divergent Fist"]].ExplosionFX:Clone()
 		divergentFistExplosion.Parent = workspace.IgnoreInstances.ArcaneSpells
-		divergentFistExplosion:PivotTo(getRootPart(character).CFrame + getRootPart(character).CFrame.LookVector * 5)
+		-- ON the hitbox (2026-11-30). It re-read the root here, 0.1 s after
+		-- the hit and a stud further out: 1 to 5 studs off the damage.
+		divergentFistExplosion:PivotTo(
+			impactCFrame or (getRootPart(character).CFrame + getRootPart(character).CFrame.LookVector * 5)
+		)
 
 		if not preload then
 			divergentFistExplosion.PrimaryPart.Explosion:Play()

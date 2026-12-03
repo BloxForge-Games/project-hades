@@ -11,9 +11,6 @@
 	  Frostburst    +50% Magic Damage while up (AuraData).
 	  Blizzard      +15% MORE Magic Damage while Frostburst (relic callback).
 	  Wand
-	  Golden        +20% while any Barrier is up (relic callback).
-	  Steampunk
-	  Gloves
 	  Stonebound    +damage payload from the marker attributes (base 25% +
 	                the owner's Leland and Spartan riders), weapon AND arcane.
 	  Granite       +25% on MELEE hits while Stonebound (relic callback,
@@ -21,6 +18,16 @@
 
 	Returns BONUS damage (damage x summed fractions + flats) for the
 	orchestrator's additive pool.
+
+	REMOVED 2026-11-27, two riders whose relics were reworked but whose
+	callbacks were still summed here as fractions:
+	  Golden Steampunk Gloves  "+20% while any Barrier is up". Its callback
+	                 is the shockwave's damage per level (30) now, so a
+	                 Shield meant +3000% damage on every hit.
+	  Korblox Mage Staff  "Ice Glyph, Arcane while Frostburst". Its callback
+	                 is its casts per free cast (3) now, so Frostburst meant
+	                 +300% Arcane damage.
+	A relic's callback is only a fraction here if its card says so.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -32,9 +39,6 @@ local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicN
 local AuraNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.AuraNames)
 local AuraData = require(ReplicatedStorage.Submodules.Core.Shared.Data.AuraData)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
-
--- ShieldService's live Barrier total on the character.
-local SHIELD_ATTRIBUTE = "ShieldValue"
 
 type RelicSnapshot = DamageService.RelicSnapshot
 
@@ -66,21 +70,6 @@ return function(player: Player, snapshot: RelicSnapshot, damage: number, isMagic
 		if DamageService.RelicCount(snapshot, RelicNames["Frostbrand"]) > 0 then
 			fraction += DamageService.RelicEffect(snapshot, RelicNames["Frostbrand"]) or 0
 		end
-
-		-- Korblox Mage Staff's Ice Glyph (2026-10-30): its callback's
-		-- fraction, Arcane only, on the same Frostburst window.
-		if DamageService.RelicCount(snapshot, RelicNames["Korblox Mage Staff"]) > 0 then
-			fraction += DamageService.RelicEffect(snapshot, RelicNames["Korblox Mage Staff"]) or 0
-		end
-	end
-
-	-- Golden Steampunk Gloves (2026-10-29, back from its Shockwave Fist):
-	-- its callback's fraction while any Barrier is up, weapon and arcane.
-	if
-		(character:GetAttribute(SHIELD_ATTRIBUTE) or 0) > 0
-		and DamageService.RelicCount(snapshot, RelicNames["Golden Steampunk Gloves"]) > 0
-	then
-		fraction += DamageService.RelicEffect(snapshot, RelicNames["Golden Steampunk Gloves"]) or 0
 	end
 
 	-- Stonebound: damage payload straight off the marker (owner riders

@@ -10,20 +10,23 @@
 	                    the hit again on top, on the relic lane, and
 	                    Poisons. The prime lapses after PRIME_SECONDS (a
 	                    miss).
-	  Zombie Bomb       ROT EYE (2026-11-10; Toxic Spit's goop bubble
-	                    before): every Poison or Death Venom the owner
-	                    applies opens an eye over that enemy (unless it has
-	                    one, or closed one within `reopenCooldown`, or the
-	                    owner has `maxEyes` up). It fires a laser every
-	                    `laserInterval` for `eyeSeconds` at the nearest
-	                    OTHER enemy (the one it is on when alone), damaging
-	                    and Poisoning it, so the Poison spreads and the next
-	                    eye opens there. RelicData's row has the numbers.
+	  Zombie Bomb       ROT EYE (2026-11-27, third shape: an eye over each
+	                    Poisoned enemy that fired lasers, then one that
+	                    ripened and burst, before): Venom's payoff, on the
+	                    tree's own lane. One eye floats at the owner's
+	                    shoulder. A gun shot of theirs that hits a
+	                    POISONED enemy makes it fire a laser at that enemy
+	                    and at the nearest other Poisoned enemies within
+	                    `laserRange` of it, up to `laserTargets` lasers,
+	                    each enemy at most once per `laserCooldown`:
+	                    damage, `stackBonus` more per Death Venom stack
+	                    past the first, and Poison on every enemy within
+	                    `splashRadius` of it. RelicData's row has the
+	                    numbers.
 	                    (Foul Poison Fowl's takedown cloud is in MobDeath.)
 
-	The eye and its lasers are drawn by the clients (helpers.fx RotEye /
-	RotLaser); the server owns the timing, the targets and the hits.
-	PROTOTYPE visuals until the artist's eye asset is in.
+	The eye and its laser are drawn by the clients (helpers.fx RotEye, a
+	keep-alive once a second, and RotLaser); the server owns the hits.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -39,19 +42,19 @@ local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local ZOMBIE_BOMB = RelicNames["Zombie Bomb"]
 local EVIL_EYE = RelicNames["Korblox Evil Eye"]
 
--- Rot Eye: how far above the enemy's top the eye floats (the client
--- draws it there too, RelicGimmickFXController ROT_EYE_HEIGHT).
-local ROT_EYE_HEIGHT = 2.5
+-- Rot Eye: about where it floats, in its owner's frame (the client hovers
+-- it on an arc around here, RelicGimmickFXController ROT_EYE_HEIGHT), and
+-- how long the client keeps it past each once-a-second re-send.
+local ROT_EYE_OFFSET = Vector3.new(0, 4.8, 2.6)
+local ROT_EYE_KEEPALIVE_SECONDS = 2
 -- Evil Eye: how long a primed shot waits for its hit.
 local PRIME_SECONDS = 1.5
 
 local Venom = {}
 
--- Rot Eye: the owner's open eyes; [player][model] = when that enemy may
--- open another.
-type Eye = { host: Model, closesAt: number, nextShotAt: number }
-local eyesOf: { [Player]: { Eye } } = {}
-local reopenAt: { [Player]: { [Model]: number } } = {}
+-- Rot Eye: when each owner's eye last fired at each enemy (weak: an
+-- enemy's entry goes with it).
+local lastLaserAt: { [Player]: { [Model]: number } } = {}
 -- Evil Eye: gun shots since the last primed one, and when the primed
 -- shot lapses.
 local eyeShots: { [Player]: number } = {}
@@ -68,76 +71,75 @@ local function isAlive(model: Model): boolean
 	return humanoid ~= nil and humanoid.Health > 0
 end
 
--- Where the eye floats: above the enemy's top.
-local function eyePosition(model: Model): Vector3?
-	local root = getRoot(model)
-	if not root then
-		return nil
-	end
-	local box, size = model:GetBoundingBox()
-	return Vector3.new(root.Position.X, box.Position.Y + size.Y / 2 + ROT_EYE_HEIGHT, root.Position.Z)
+local function isPoisoned(model: Model): boolean
+	local statusService = helpers.statusService()
+	return statusService:IsStatusActive(model, StatusConditions.Poison)
+		or statusService:IsStatusActive(model, StatusConditions.NoxiousVenom)
 end
 
-local function hasEyeOn(player: Player, model: Model): boolean
-	local eyes: { Eye } = eyesOf[player] or {}
-	for _, eye in eyes do
-		if eye.host == model then
-			return true
-		end
-	end
-	return false
+-- True when `player`'s eye may fire at `target` now (each enemy once per
+-- laserCooldown).
+local function laserReady(player: Player, target: Model): boolean
+	local fired = lastLaserAt[player]
+	local last = fired and fired[target]
+	return last == nil or GameClock.Now() - last >= helpers.data(ZOMBIE_BOMB, "laserCooldown", 1)
 end
 
-local function openEye(player: Player, host: Model): boolean
-	local eyes = eyesOf[player] or {}
-	eyesOf[player] = eyes
-	if #eyes >= helpers.data(ZOMBIE_BOMB, "maxEyes", 3) then
-		return false
-	end
-	local position = eyePosition(host)
-	if not position then
-		return false
-	end
-	local now = GameClock.Now()
-	local windup = helpers.data(ZOMBIE_BOMB, "eyeWindup", 0.4)
-	local life = helpers.data(ZOMBIE_BOMB, "eyeSeconds", 3)
-	table.insert(eyes, { host = host, closesAt = now + windup + life, nextShotAt = now + windup })
-	helpers.fx("RotEye", position, position, 0, windup + life, player, host)
-	return true
-end
-
--- One laser from `host`'s eye: the nearest other living enemy in range,
--- else the host itself.
-local function fireLaser(player: Player, host: Model)
-	local from = eyePosition(host)
-	if not from then
+-- `player`'s eye fires one laser at `target`.
+local function fireLaser(player: Player, target: Model)
+	local root = getRoot.fromPlayer(player)
+	local targetRoot = getRoot(target)
+	local humanoid = target:FindFirstChildOfClass("Humanoid")
+	if not root or not targetRoot or not humanoid or not isAlive(target) then
 		return
 	end
-	local target: Model? = nil
-	local best = math.huge
-	forEachEnemyInRadius(from, helpers.data(ZOMBIE_BOMB, "laserRange", 15), function(model: Model)
-		if model == host then
-			return
-		end
-		local root = getRoot(model)
-		local distance = if root then (root.Position - from).Magnitude else math.huge
-		if distance < best then
-			best = distance
-			target = model
-		end
-	end)
-	local chosen: Model = target or host
-	local targetRoot = getRoot(chosen)
-	local humanoid = chosen:FindFirstChildOfClass("Humanoid")
-	if not targetRoot or not humanoid or humanoid.Health <= 0 then
-		return
+	local fired = lastLaserAt[player]
+	if not fired then
+		fired = setmetatable({}, { __mode = "k" }) :: any
+		lastLaserAt[player] = fired
 	end
-	helpers.fx("RotLaser", from, targetRoot.Position, 0, 0, player, chosen)
-	helpers.hitBreakables(player, targetRoot.Position, helpers.POINT_BREAK_RADIUS)
-	local damage = helpers.levelDamage(player, helpers.data(ZOMBIE_BOMB, "damagePerLevel", 20))
+	fired[target] = GameClock.Now()
+
+	local from = (root.CFrame * CFrame.new(ROT_EYE_OFFSET)).Position
+	local center = targetRoot.Position
+	local radius = helpers.data(ZOMBIE_BOMB, "splashRadius", 6)
+	local statusService = helpers.statusService()
+	local stacks = statusService:GetStackCount(target, StatusConditions.NoxiousVenom, player)
+	local damage = helpers.levelDamage(player, helpers.data(ZOMBIE_BOMB, "damagePerLevel", 35))
+		* (1 + helpers.data(ZOMBIE_BOMB, "stackBonus", 0.5) * math.max(stacks - 1, 0))
+	helpers.fx("RotLaser", from, center, radius, 0, player, target)
+	helpers.hitBreakables(player, center, helpers.POINT_BREAK_RADIUS)
 	-- Untyped relic lane, like every relic burst.
 	helpers.takeDamage(player, humanoid, damage, false, false, nil, true)
-	helpers.statusService():ApplyStatus(player, chosen, StatusConditions.Poison)
+	forEachEnemyInRadius(center, radius, function(model: Model)
+		statusService:ApplyStatus(player, model, StatusConditions.Poison)
+	end)
+end
+
+-- The owner's gun shot hit Poisoned `target`: their eye fires at it and at
+-- the nearest other Poisoned enemies within laserRange of it, up to
+-- laserTargets lasers in all, skipping any enemy it fired at within
+-- laserCooldown.
+local function fireLasers(player: Player, target: Model)
+	-- The body's pivot when its root is gone (a killing shot).
+	local targetRoot = getRoot(target)
+	local center = if targetRoot then targetRoot.Position else target:GetPivot().Position
+	local picks: { { model: Model, distance: number } } = {}
+	if isAlive(target) and laserReady(player, target) then
+		table.insert(picks, { model = target, distance = -1 })
+	end
+	forEachEnemyInRadius(center, helpers.data(ZOMBIE_BOMB, "laserRange", 30), function(model: Model)
+		local root = getRoot(model)
+		if model ~= target and root and isAlive(model) and isPoisoned(model) and laserReady(player, model) then
+			table.insert(picks, { model = model, distance = (root.Position - center).Magnitude })
+		end
+	end)
+	table.sort(picks, function(a, b)
+		return a.distance < b.distance
+	end)
+	for index = 1, math.min(#picks, helpers.data(ZOMBIE_BOMB, "laserTargets", 3)) do
+		fireLaser(player, picks[index].model)
+	end
 end
 
 --[ Handlers ]--
@@ -146,6 +148,10 @@ end
 -- primed.
 function Venom.onRangedFire(player: Player, _origin: Vector3, _direction: Vector3, _weaponName: string)
 	eyeShotIsPoison[player] = nil
+	-- A primed shot that missed is over once the NEXT shot leaves (audit
+	-- 2026-11-28): its 1.5 s wait outlasted a bow's 0.65 s between shots,
+	-- so the plain 4th shot could take the 3rd's bonus and Poison.
+	eyePrimedUntil[player] = nil
 	if not helpers.owns(player, EVIL_EYE) then
 		eyeShots[player] = nil
 		relicTriggers.set(player, EVIL_EYE, false)
@@ -170,7 +176,7 @@ function Venom.shotTint(player: Player): string?
 end
 
 -- A gun shot landed: a primed one deals its bonus and Poisons.
-function Venom.onRangedHit(player: Player, model: Model, dealt: number, _wasCrit: boolean)
+local function evilEyeHit(player: Player, model: Model, dealt: number)
 	local primedUntil = eyePrimedUntil[player]
 	if not primedUntil then
 		return
@@ -185,9 +191,26 @@ function Venom.onRangedHit(player: Player, model: Model, dealt: number, _wasCrit
 	end
 	local bonus = dealt * helpers.data(EVIL_EYE, "bonusDamage", 0.5)
 	if bonus > 0 then
-		helpers.takeDamage(player, humanoid, bonus, false, false, nil, true)
+		-- The RAW path (audit 2026-11-28; the relic lane before): `dealt` is
+		-- a finished hit, and the relic lane rolled variance and applied
+		-- vulnerability and the shrine multiplier to its share a second
+		-- time, so "+50%" came out higher.
+		helpers.takeDamage(player, humanoid, bonus, false, true)
 	end
 	helpers.statusService():ApplyStatus(player, model, StatusConditions.Poison, false)
+end
+
+-- A gun shot landed: Evil Eye's primed shot first (its Poison counts for
+-- the Rot Eye on the same shot), then the Rot Eye's lasers off a Poisoned
+-- enemy.
+function Venom.onRangedHit(player: Player, model: Model, dealt: number, _wasCrit: boolean)
+	evilEyeHit(player, model, dealt)
+	-- A shot that KILLS still calls the lasers, at the other Poisoned
+	-- enemies around the body (audit 2026-11-28: a killing shot fired
+	-- none; whether the dead enemy was Poisoned can no longer be read).
+	if helpers.owns(player, ZOMBIE_BOMB) and (not isAlive(model) or isPoisoned(model)) then
+		fireLasers(player, model)
+	end
 end
 
 -- The gun was put away (a respawn): the count starts over.
@@ -199,69 +222,17 @@ function Venom.onWeaponStowed(player: Player, lane: string)
 	end
 end
 
--- A status the owner applied (StatusConditionService): their Poison or
--- Death Venom opens an eye over that enemy.
-function Venom.onStatusApplied(player: Player, model: Model, status: string)
-	if status ~= StatusConditions.Poison and status ~= StatusConditions.NoxiousVenom then
-		return
-	end
-	if not helpers.owns(player, ZOMBIE_BOMB) or hasEyeOn(player, model) or not isAlive(model) then
-		return
-	end
-	local waits = reopenAt[player]
-	if waits and waits[model] and GameClock.Now() < waits[model] then
-		return
-	end
-	openEye(player, model)
-end
-
--- Every frame: each open eye fires on its rhythm, and closes when its
--- time is up or its enemy dies.
-function Venom.onHeartbeat(now: number)
-	for player, eyes in eyesOf do
-		local owns = player.Parent ~= nil and helpers.owns(player, ZOMBIE_BOMB)
-		for index = #eyes, 1, -1 do
-			local eye = eyes[index]
-			local alive = isAlive(eye.host)
-			if owns and alive then
-				while eye.nextShotAt <= now and eye.nextShotAt < eye.closesAt do
-					eye.nextShotAt += helpers.data(ZOMBIE_BOMB, "laserInterval", 1)
-					fireLaser(player, eye.host)
-				end
-			end
-			if not owns or not alive or now >= eye.closesAt then
-				table.remove(eyes, index)
-				if alive then
-					local waits = reopenAt[player] or {}
-					reopenAt[player] = waits
-					waits[eye.host] = now + helpers.data(ZOMBIE_BOMB, "reopenCooldown", 5)
-				end
-			end
-		end
-		if #eyes == 0 then
-			eyesOf[player] = nil
-		end
-	end
-end
-
-local function forgetGone(byModel: { [Model]: any }?)
-	if byModel then
-		for model in byModel do
-			if not model.Parent then
-				byModel[model] = nil
-			end
-		end
-	end
-end
-
--- Once a second: forget the waits of enemies that are gone.
+-- Once a second: the owner's eye is kept up at their shoulder.
 function Venom.onTick(player: Player)
-	forgetGone(reopenAt[player])
+	local root = getRoot.fromPlayer(player)
+	if root and helpers.owns(player, ZOMBIE_BOMB) then
+		local position = (root.CFrame * CFrame.new(ROT_EYE_OFFSET)).Position
+		helpers.fx("RotEye", position, nil, 0, ROT_EYE_KEEPALIVE_SECONDS, player)
+	end
 end
 
 function Venom.onPlayerRemoved(player: Player)
-	eyesOf[player] = nil
-	reopenAt[player] = nil
+	lastLaserAt[player] = nil
 	eyeShots[player] = nil
 	eyePrimedUntil[player] = nil
 	eyeShotIsPoison[player] = nil

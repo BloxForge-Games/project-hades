@@ -63,6 +63,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
 --[ Imports ]--
@@ -72,6 +73,9 @@ local DungeonNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.
 local Combat = require(ReplicatedStorage.Submodules.Core.Source.Network.Combat)
 local MobNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Mob)
 local MobTelegraphVisibilityController = require(script.Parent.MobTelegraphVisibilityController)
+local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneData)
+local ArcaneNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ArcaneNames)
+local playWaterDragon = require(ReplicatedStorage.Controllers.VFXController.WaterDragon)
 local mobHitbox = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Mob.mobHitbox)
 local attachCorruptVFX = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Mob.attachCorruptVFX)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
@@ -97,9 +101,6 @@ local HITBOX_DEATH_FADE_DURATION = 0.5
 -- Lunge tween duration. Cosmetic only — server already PivotTo'd the
 -- mob mid-hitframe; this just smooths the visual jump.
 local LUNGE_TWEEN_DURATION = 0.4
-
--- Hitbox flash visual color
-local FLASH_WHITE = Color3.new(1, 1, 1)
 
 -- Max Y jitter applied to each cloned hitbox to prevent z-fighting when
 -- multiple mobs swing simultaneously (15+ mobs on the same floor
@@ -215,311 +216,424 @@ local function isLocalDeathCinematicPlaying(): boolean
 	return (os.clock() - localDeathStartedAt) < DEATH_CINEMATIC_SUPPRESS_SECONDS
 end
 
---[ Hitbox flash helpers (module-scope to avoid per-event allocations) ]--
+-- THE MOBS' WORLD SOUNDS, LOADED AHEAD (2026-12-01). The server plays
+-- these by id (MobService playSoundAt: the Runic Executioner's landing and
+-- cleaves), and a sound this client has never fetched starts late, well
+-- after the hit it belongs to. ADD EVERY NEW ID HERE.
+-- (His jump, three together; his landing; his cleave.)
+local MOB_WORLD_SOUND_IDS = {
+	137594339683318,
+	100130858076942,
+	74818885604525,
+	74149238738530,
+	129132458685715,
+	-- The Walker's charge.
+	1251738497,
+	-- PotHead's pounce: the leap, and the bite.
+	133566103090841,
+	88967797911082,
+	-- The Nine Tailed Beast: his claw, a Tail Barrage blast, the Spirit
+	-- Orb's charge.
+	71234116852411,
+	86580255667832,
+	83680922290300,
+	-- His Orb Spiral's wind, and the orb sound (the Wizard's cast too).
+	138164652526396,
+	130293516985070,
+	-- The Wizard's cast burst.
+	182765513,
+	-- His Closing Rings: two together as each band goes off.
+	140726534248280,
+	116960797667774,
+}
+task.spawn(function()
+	-- As Sound instances: a bare id is fetched as an image and fails.
+	local sounds: { Instance } = {}
+	for _, soundId in MOB_WORLD_SOUND_IDS do
+		local sound = Instance.new("Sound")
+		sound.SoundId = "rbxassetid://" .. tostring(soundId)
+		table.insert(sounds, sound)
+	end
+	pcall(function()
+		game:GetService("ContentProvider"):PreloadAsync(sounds)
+	end)
+end)
 
--- Set of in-flight hitbox-flash states, so a boss phase change / outro
--- cutscene can abort every active telegraph at once (abortAllHitboxFlashes).
--- States add themselves on spawn and remove on fade/completion.
+--[ Hitbox telegraphs ]--
+
+-- A mob attack's warning on the floor, from the moment its wind-up starts
+-- until its hit has landed. What it LOOKS like is mobHitbox's (THE LOOK in
+-- Shared/Functions/Mob/mobHitbox: a faint base, a fill that grows to the
+-- edge, a thin outline); this owns WHEN, posing it every frame on the game
+-- clock (2026-11-30; it was a chain of tweens on flat parts before):
+--   wind-up    the outline and base fade in over HITBOX_APPEAR_SECONDS and
+--              the fill grows at a steady pace from the mob (or from the
+--              centre of an area) to the edge: full fill = the hit.
+--   hit frame  it turns white and the fill comes up to full strength.
+--   after      it fades out over one more hit-frame's length.
+-- A kill, a stun, a carry or a boss phase change (the mob's
+-- AttackInterrupted) fades it from wherever it is instead, over
+-- HITBOX_DEATH_FADE_DURATION.
+-- A FOLLOWING telegraph (2026-12-01, the Mist Ambush's drop; Mob.blink
+-- Follow): the whole warning, fill and all, rides over `target` until
+-- `lockSeconds` before the wind-up ends, then glides to where the server
+-- locked it (the mob's TelegraphLockAt attribute) and holds there. `lift`
+-- is how far the telegraph sits above the floor point it was sent at.
+type FlashFollow = {
+	target: Model,
+	mob: Model?,
+	lockSeconds: number,
+	lift: number,
+	lastRootY: number?,
+}
+local TELEGRAPH_LOCK_ATTRIBUTE = "TelegraphLockAt"
+-- How fast it closes on where it is going (per second, exponential): the
+-- target while it follows, then the locked spot. 9 puts it about 2 studs
+-- behind a running player and settles it within a third of a second.
+-- (It sat exactly on the target, then closed on the lock at 25, at
+-- first: a rigid follow and a snap to a stop.)
+local FOLLOW_EASE_RATE = 9
+
 type FlashState = {
-	model: Model,
-	parts: { BasePart },
+	telegraph: mobHitbox.Telegraph,
+	startedAt: number,
+	windUp: number,
+	hitFrame: number,
+	-- What it was last posed at, for a fade that starts mid-way.
+	grow: number,
+	alpha: number,
+	white: number,
+	punch: number,
 	aborted: boolean,
+	abortedAt: number?,
+	abortFrom: number,
 	diedConn: RBXScriptConnection?,
-	-- Every tween this flash started, so an abort can stop them all (the
-	-- white hit flash used to run on under the fade).
-	tweens: { any },
-	-- The FILL copies (makeFill), one per part, growing over the windup.
-	fills: { BasePart },
 	-- The mob's AttackInterrupted watch (stun, carry, death, phase change).
 	interruptConn: RBXScriptConnection?,
-	-- Where the attacking mob stood when the telegraph spawned (nil when
-	-- this client has no copy of it): picks where each fill grows from.
-	origin: Vector3?,
+	frameConn: RBXScriptConnection?,
+	-- A telegraph that follows a character (see FlashFollow).
+	follow: FlashFollow?,
+	lastStepAt: number,
 }
 
--- The windup FILL (2026-11-07): a copy of each telegraph part that grows
--- from nothing to the part's full size over the windup, so the attack
--- lands the moment the fill reaches the edge -- players read the timing
--- instead of guessing it. Where it grows from (makeFill):
---   * a DIRECTIONAL attack (the mob at or just off one end of the part: a
---     slash, a lunge box, the Walker's swing) sweeps from the end nearest
---     the mob to the far end, at full width;
---   * an AREA attack (a circle, a part the mob stands in the middle of, or
---     a zone cast away from the mob, like the Healer's heal square) grows
---     from the centre across both wide axes.
--- The part's thinnest axis is its thickness and never grows.
-local FILL_TRANSPARENCY = 0.45
--- Studs the fill sits above its part, so the two never z-fight.
-local FILL_LIFT = 0.03
--- The collapsed size of a growing axis (Roblox clamps true zero).
-local FILL_START = 0.05
--- A part counts as DIRECTIONAL when the mob stands toward one end of it:
--- at least FILL_SWEEP_SHARE of the half-length out from the centre along
--- that axis (the Walker's swing box starts just BEHIND the mob, so the mob
--- stands inside it, near its back edge), and no farther than
--- FILL_EDGE_REACH studs beyond that edge. A mob near the middle (a spin)
--- or a zone cast away from the mob (the Healer's square) is an area.
-local FILL_SWEEP_SHARE = 0.5
-local FILL_EDGE_REACH = 5
+-- WHERE THE SAFE ZONES ARE (2026-12-03, the Nine Tailed Beast's Spirit
+-- Orb). Every SAFE telegraph (Mob.blink Safe) carries a LOCATION MARKER
+-- for as long as it is up: the same marker the next gate and the lobby
+-- exit use (LocationMarkerSystem draws any Attachment named "Indicator"),
+-- in its usual orange (green for an hour) and PULSING softly (a slow,
+-- faint ring: PulseScale / PulseSeconds / PulseOpacity), on the zone
+-- itself, with its arrow at the edge of
+-- the screen when the zone is out of view. (For a few hours the guide
+-- path, the golden wisp, ran to the nearest zone instead: the user's
+-- call, the marker says it at a glance.)
+local SAFE_MARKER_FOLDER = "MapMarkers"
+local SAFE_MARKER_IMAGE = "rbxassetid://8239524757"
+local SAFE_MARKER_COLOR = Color3.fromRGB(255, 170, 0)
+local SAFE_MARKER_PULSE_SCALE = 1.22
+local SAFE_MARKER_PULSE_SECONDS = 2.2
+local SAFE_MARKER_PULSE_OPACITY = 0.45
+local SAFE_MARKER_SIZE = 0.06
+local SAFE_MARKER_HEIGHT_STUDS = 4
 
+local function markSafeZone(position: Vector3, seconds: number)
+	local ignore = workspace:FindFirstChild("IgnoreInstances")
+	local folder = (ignore and ignore:FindFirstChild(SAFE_MARKER_FOLDER)) or HITBOX_PARENT
+	local anchor = Instance.new("Part")
+	anchor.Name = "SafeZoneMarker"
+	anchor.Size = Vector3.one
+	anchor.Transparency = 1
+	anchor.Anchored = true
+	anchor.CanCollide = false
+	anchor.CanQuery = false
+	anchor.CanTouch = false
+	anchor.CastShadow = false
+	anchor.CFrame = CFrame.new(position + Vector3.new(0, SAFE_MARKER_HEIGHT_STUDS, 0))
+	-- Everything is on the attachment before it reaches the world: the
+	-- marker system reads it as it arrives.
+	local indicator = Instance.new("Attachment")
+	indicator.Name = "Indicator"
+	indicator:SetAttribute("Image", SAFE_MARKER_IMAGE)
+	indicator:SetAttribute("Color", SAFE_MARKER_COLOR)
+	indicator:SetAttribute("IndicatorSize", SAFE_MARKER_SIZE)
+	indicator:SetAttribute("PulseScale", SAFE_MARKER_PULSE_SCALE)
+	indicator:SetAttribute("PulseSeconds", SAFE_MARKER_PULSE_SECONDS)
+	indicator:SetAttribute("PulseOpacity", SAFE_MARKER_PULSE_OPACITY)
+	indicator:SetAttribute("Pulse", true)
+	indicator:SetAttribute("Enabled", true)
+	indicator.Parent = anchor
+	anchor.Parent = folder
+	GameClock.Debris(anchor, math.max(seconds, 0.1))
+end
+
+-- How long the outline and the base take to appear.
+local HITBOX_APPEAR_SECONDS = 0.12
+-- How far a SAFE telegraph (Mob.blink Safe) floats over a hit's.
+local SAFE_TELEGRAPH_LIFT = 0.2
+-- How far a leaping server mob tips: nose up as it leaves, down as it lands.
+local LEAP_PITCH_DEGREES = 20
+-- The fade after the hit is one hit frame long, but no longer than this
+-- (2026-12-01: a travelling hitbox has a hit frame of a second or more).
+local HITBOX_FADE_MAX_SECONDS = 0.3
+
+-- Set of in-flight telegraphs, so a boss phase change / outro cutscene can
+-- abort every one at once (abortAllHitboxFlashes).
 local activeFlashes: { [any]: boolean } = {}
 
--- Starts a tween owned by `state`, so fadeOutHitbox can cancel it.
-local function playTracked(state: FlashState, instance: Instance, info: TweenInfo, goals: { [string]: any })
-	local tween = GameClock.Tween(instance, info, goals)
-	table.insert(state.tweens, tween)
-	tween:Play()
+-- Drops a telegraph for good.
+local function endFlash(state: FlashState)
+	activeFlashes[state] = nil
+	if state.frameConn then
+		state.frameConn:Disconnect()
+		state.frameConn = nil
+	end
+	if state.diedConn then
+		state.diedConn:Disconnect()
+		state.diedConn = nil
+	end
+	if state.interruptConn then
+		state.interruptConn:Disconnect()
+		state.interruptConn = nil
+	end
+	state.telegraph.model:Destroy()
 end
 
--- The fill for `part` (the rules are in the FILL notes above): a bare
--- copy (no outline) in the telegraph's colour, collapsed where it grows
--- from. Returns it with the size and CFrame it grows to. `origin` is the
--- attacking mob's position, nil when unknown (grows from the centre).
-local function makeFill(part: BasePart, origin: Vector3?): (BasePart, Vector3, CFrame)
-	local fill = part:Clone()
-	fill:ClearAllChildren()
-	fill.Name = "Fill"
-	fill.Anchored = true
-	fill.CanCollide = false
-	fill.CanQuery = false
-	fill.CanTouch = false
-	fill.CastShadow = false
-	-- A template's visible red is its outline box's surface, not the part.
-	local outline = part:FindFirstChildOfClass("SelectionBox")
-	fill.Color = if outline and outline.SurfaceTransparency < 1 then outline.SurfaceColor3 else part.Color
-	fill.Transparency = FILL_TRANSPARENCY
-	local full = part.Size
-	local fullCFrame = part.CFrame + Vector3.new(0, FILL_LIFT, 0)
-	local thinnest = math.min(full.X, full.Y, full.Z)
-	local axes = { Vector3.xAxis, Vector3.yAxis, Vector3.zAxis }
-	local sizes = { full.X, full.Y, full.Z }
-	local thinIndex = if full.X == thinnest then 1 elseif full.Y == thinnest then 2 else 3
-
-	-- Directional? The growing axis the mob lies farthest out along
-	-- (relative to that axis's half size), if it is just off that edge and
-	-- within the part's span on the other wide axis.
-	local sweepIndex: number? = nil
-	local sweepSign = 1
-	local isCircle = part:IsA("Part") and part.Shape == Enum.PartType.Cylinder
-	if origin and not isCircle then
-		local localOrigin = part.CFrame:PointToObjectSpace(origin)
-		local coords = { localOrigin.X, localOrigin.Y, localOrigin.Z }
-		local best, bestRatio = nil, FILL_SWEEP_SHARE
-		for index = 1, 3 do
-			if index ~= thinIndex then
-				local ratio = math.abs(coords[index]) / math.max(sizes[index] / 2, 0.01)
-				if ratio > bestRatio then
-					best, bestRatio = index, ratio
-				end
-			end
-		end
-		if best then
-			local other = 6 - thinIndex - best
-			local beyondEdge = math.abs(coords[best]) - sizes[best] / 2
-			local besideSpan = math.abs(coords[other]) <= sizes[other] / 2 + FILL_EDGE_REACH
-			if beyondEdge <= FILL_EDGE_REACH and besideSpan then
-				sweepIndex = best
-				sweepSign = if coords[best] >= 0 then 1 else -1
-			end
-		end
-	end
-
-	local startSizes = table.clone(sizes)
-	local startCFrame = fullCFrame
-	if sweepIndex then
-		-- A bar at the near edge, full width, sweeping to the far edge.
-		startSizes[sweepIndex] = FILL_START
-		startCFrame = fullCFrame * CFrame.new(axes[sweepIndex] * sweepSign * (sizes[sweepIndex] - FILL_START) / 2)
-	else
-		for index = 1, 3 do
-			if index ~= thinIndex then
-				startSizes[index] = FILL_START
-			end
-		end
-	end
-	fill.Size = Vector3.new(startSizes[1], startSizes[2], startSizes[3])
-	fill.CFrame = startCFrame
-	fill.Parent = part.Parent
-	return fill, full, fullCFrame
-end
-
--- Cancels the in-flight flash and fades every part on the hitbox to
--- transparency 1. Idempotent. Called either from the death listener
--- (mob killed mid-attack) or from the initial check below if the
--- mob was already dead when the attack event arrived.
+-- Starts fading a telegraph out from however it looks now. Idempotent.
+-- Called from the death listener (mob killed mid-attack), the interrupt
+-- watch, or at once when the mob was already dead as the attack arrived.
 local function fadeOutHitbox(state: FlashState)
 	if state.aborted then
 		return
 	end
 	state.aborted = true
-	activeFlashes[state] = nil
-
-	if state.diedConn then
-		state.diedConn:Disconnect()
-		state.diedConn = nil
-	end
-	if state.interruptConn then
-		state.interruptConn:Disconnect()
-		state.interruptConn = nil
-	end
-	-- Stop every tween where it is (the fill's growth, the white hit
-	-- flash), so the telegraph only fades from its current look.
-	for _, tween in state.tweens do
-		tween:Cancel()
-	end
-	table.clear(state.tweens)
-
-	if not state.model.Parent then
-		return
-	end
-
-	local fadeInfo = TweenInfo.new(HITBOX_DEATH_FADE_DURATION, Enum.EasingStyle.Cubic)
-	for _, part in state.parts do
-		GameClock.Tween(part, fadeInfo, { Transparency = 1 }):Play()
-		local selectionBox = part:FindFirstChildOfClass("SelectionBox")
-		if selectionBox then
-			GameClock.Tween(selectionBox, fadeInfo, { Transparency = 1, SurfaceTransparency = 1 }):Play()
-		end
-	end
-	for _, fill in state.fills do
-		GameClock.Tween(fill, fadeInfo, { Transparency = 1 }):Play()
-	end
-
-	GameClock.Debris(state.model, HITBOX_DEATH_FADE_DURATION + 0.1)
+	state.abortedAt = GameClock.Now()
+	state.abortFrom = state.alpha
 end
 
--- Drives the telegraph → fade chain. Two phases:
---   Phase 1 (windup): Transparency 1 → 0.75 over windUpDuration, and the
---                     FILL grows from the centre to the full outline over
---                     the same time (makeFill): full fill = the hit.
---   Flash (hit-frame start): Color tweens to white over hitFrameDuration,
---                     and half-way through Transparency 0.75 → 0.
---   Phase 2 (hit-frame): Transparency 0 → 1 over hitFrameDuration.
---                        Visual peaks inside the hit-frame (damage is
---                        applying server-side) and fades as the damage
---                        window closes.
---
--- Multi-part Hitbox Models flash all parts in parallel by creating one
--- tween per part. They all share the same tween duration so they
--- complete simultaneously (no need to track individual Completed signals).
---
--- state.aborted is checked at every yield point so a mid-flash death
--- cleanly hands off to fadeOutHitbox.
-local function runHitboxFlash(state: FlashState, windUpDuration: number, hitFrameDuration: number)
-	if state.aborted or not state.model.Parent then
+local function poseFlash(state: FlashState, grow: number, alpha: number, white: number, punch: number)
+	state.grow = grow
+	state.alpha = alpha
+	state.white = white
+	state.punch = punch
+	mobHitbox.pose(state.telegraph, grow, alpha, white, punch)
+end
+
+-- One frame of a telegraph's life (see the notes above).
+local function stepFlash(state: FlashState)
+	if not state.telegraph.model.Parent then
+		endFlash(state)
 		return
 	end
-
-	-- Phase 1: ramp UP (windup telegraph).
-	-- Start hitbox parts at fully transparent (template Models are
-	-- authored opaque, so override here on spawn).
-	for _, part in state.parts do
-		part.Transparency = 1
-	end
-
-	local rampInfo = TweenInfo.new(windUpDuration, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out)
-	-- Linear, so the fill's edge moves at a steady, readable pace and
-	-- touches the outline exactly as the hit frame starts.
-	local fillInfo = TweenInfo.new(windUpDuration, Enum.EasingStyle.Linear)
-
-	for _, part in state.parts do
-		playTracked(state, part, rampInfo, { Transparency = 0.75 })
-
-		local selectionBox = part:FindFirstChildOfClass("SelectionBox")
-
-		if selectionBox then
-			playTracked(state, selectionBox, rampInfo, { Transparency = 0 })
+	local now = GameClock.Now()
+	local abortedAt = state.abortedAt
+	if abortedAt then
+		local share = (now - abortedAt) / HITBOX_DEATH_FADE_DURATION
+		if share >= 1 then
+			endFlash(state)
+			return
 		end
-
-		local fill, fullSize, fullCFrame = makeFill(part, state.origin)
-		table.insert(state.fills, fill)
-		playTracked(state, fill, fillInfo, { Size = fullSize, CFrame = fullCFrame })
-	end
-
-	GameClock.Wait(windUpDuration)
-
-	-- Hit-frame snap. Both the underlying hitbox Part AND its
-	-- SelectionBox swap to white over hitFrameDuration so the flash
-	-- reads consistently from either rendering layer. The original
-	-- code only tweened `part.Color`, but the SelectionBox sits over
-	-- the part with its own opaque red SurfaceColor3 — that red fill
-	-- masked the part's color change and the flash never appeared.
-	-- Tweening `Color3` (outline) and `SurfaceColor3` (fill) on the
-	-- SelectionBox itself fixes that. Also: the SelectionBox tween
-	-- previously reused `rampInfo` (windup duration) instead of a
-	-- hit-frame-scoped TweenInfo, so its timing didn't match the
-	-- part's hit-frame tween — corrected here.
-	local flashInfo = TweenInfo.new(hitFrameDuration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-
-	if state.aborted or not state.model.Parent then
+		mobHitbox.pose(state.telegraph, state.grow, state.abortFrom * (1 - share) ^ 3, state.white, state.punch)
 		return
 	end
 
-	for _, part in state.parts do
-		playTracked(state, part, flashInfo, { Color = FLASH_WHITE })
-
-		GameClock.Delay(hitFrameDuration / 2, function()
-			if not state.aborted then
-				playTracked(state, part, flashInfo, { Transparency = 0 })
+	local elapsed = now - state.startedAt
+	local windUp, hitFrame = state.windUp, state.hitFrame
+	local frameSeconds = now - state.lastStepAt
+	state.lastStepAt = now
+	local follow = state.follow
+	if follow then
+		local model = state.telegraph.model
+		local pivot = model:GetPivot()
+		local locked = follow.mob and follow.mob:GetAttribute(TELEGRAPH_LOCK_ATTRIBUTE)
+		-- It EASES after its goal at one rate the whole time, never set onto
+		-- it: trailing the target a little as they run, and settling onto
+		-- the locked spot (where the target stood as it locked) instead of
+		-- stopping dead.
+		local share = 1 - math.exp(-FOLLOW_EASE_RATE * math.max(frameSeconds, 0))
+		if typeof(locked) == "Vector3" then
+			local goal = locked + Vector3.new(0, follow.lift, 0)
+			model:PivotTo(CFrame.new(pivot.Position:Lerp(goal, share)) * pivot.Rotation)
+		elseif elapsed < windUp - follow.lockSeconds then
+			local root = follow.target:FindFirstChild("HumanoidRootPart")
+			if root and root:IsA("BasePart") then
+				-- Level with the floor it was sent on, rising and falling
+				-- with the target (a step, a ramp).
+				local rootY = root.Position.Y
+				local y = pivot.Position.Y + (rootY - (follow.lastRootY or rootY))
+				follow.lastRootY = rootY
+				local goal = Vector3.new(root.Position.X, y, root.Position.Z)
+				local eased = pivot.Position:Lerp(goal, share)
+				model:PivotTo(CFrame.new(eased.X, y, eased.Z) * pivot.Rotation)
 			end
+		end
+	end
+	if elapsed < windUp then
+		-- A steady pace, so the fill's front touches the edge exactly as the
+		-- hit frame starts.
+		local appear = math.min(HITBOX_APPEAR_SECONDS, windUp)
+		poseFlash(state, elapsed / windUp, math.min(elapsed / appear, 1), 0, 0)
+	elseif elapsed < windUp + hitFrame then
+		local share = (elapsed - windUp) / hitFrame
+		poseFlash(state, 1, 1, 1 - (1 - share) ^ 2, math.min(share * 2, 1))
+	elseif elapsed < windUp + hitFrame + math.min(hitFrame, HITBOX_FADE_MAX_SECONDS) then
+		local share = (elapsed - windUp - hitFrame) / math.min(hitFrame, HITBOX_FADE_MAX_SECONDS)
+		poseFlash(state, 1, (1 - share) ^ 3, 1, 1)
+	else
+		endFlash(state)
+	end
+end
+
+-- THE NINE TAILED BEAST'S ORB SPIRAL (2026-12-03): the Wizard's orb
+-- (GameAssets.VFX.WizardFireball.Projectile), flown down a box telegraph
+-- from the end its fill sweeps from, at the speed the server sweeps its
+-- hit at (EffectSpeed), let go as the wind-up ends. Only a picture: the
+-- server decides who it hit (MobService.RunOrbSpiral).
+local WIZARD_ORB_EFFECT = "WizardOrb"
+local WIZARD_ORB_VFX = "WizardFireball"
+local WIZARD_ORB_HEIGHT_STUDS = 3
+local WIZARD_ORB_DEFAULT_SPEED = 15
+local WIZARD_ORB_LINGER_SECONDS = 1
+
+local function flyStripOrb(
+	mobModel: Model?,
+	stripCFrame: CFrame,
+	size: Vector3,
+	sweepFrom: Vector3?,
+	windUp: number,
+	serverSpeed: number?
+)
+	local look = stripCFrame.LookVector
+	local from = sweepFrom or (if mobModel then mobModel:GetPivot().Position else nil)
+	if from and (from - stripCFrame.Position):Dot(look) > 0 then
+		look = -look
+	end
+	local length = size.Z
+	local start = stripCFrame.Position - look * length / 2 + Vector3.new(0, WIZARD_ORB_HEIGHT_STUDS, 0)
+	local speed = math.max(serverSpeed or WIZARD_ORB_DEFAULT_SPEED, 1)
+	GameClock.Delay(math.max(windUp, 0), function()
+		if mobModel then
+			local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+			if
+				not mobModel.Parent
+				or mobModel:GetAttribute("AttackInterrupted") == true
+				or (humanoid and humanoid.Health <= 0)
+			then
+				return
+			end
+		end
+		if isLocalDeathCinematicPlaying() then
+			return
+		end
+		local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
+		local vfx = gameAssets and gameAssets:FindFirstChild("VFX")
+		local folder = vfx and vfx:FindFirstChild(WIZARD_ORB_VFX)
+		local template = folder and folder:FindFirstChild("Projectile")
+		if not template or not template:IsA("Model") then
+			return
+		end
+		local orb = template:Clone()
+		for _, descendant in orb:GetDescendants() do
+			if descendant:IsA("BasePart") then
+				descendant.Anchored = true
+				descendant.CanCollide = false
+				descendant.CanQuery = false
+				descendant.CanTouch = false
+			elseif descendant:IsA("ParticleEmitter") or descendant:IsA("Trail") or descendant:IsA("Beam") then
+				descendant.Enabled = true
+			end
+		end
+		local facing = CFrame.lookAt(start, start + look).Rotation
+		orb:PivotTo(CFrame.new(start) * facing)
+		orb.Parent = HITBOX_PARENT
+		local startedAt = GameClock.Now()
+		local connection: RBXScriptConnection
+		connection = RunService.Heartbeat:Connect(function()
+			local travelled = (GameClock.Now() - startedAt) * speed
+			if not orb.Parent or travelled >= length then
+				connection:Disconnect()
+				-- Its trail dies out where it stopped, then it goes.
+				for _, descendant in orb:GetDescendants() do
+					if descendant:IsA("ParticleEmitter") or descendant:IsA("Trail") or descendant:IsA("Beam") then
+						descendant.Enabled = false
+					elseif descendant:IsA("BasePart") then
+						descendant.Transparency = 1
+					end
+				end
+				GameClock.Debris(orb, WIZARD_ORB_LINGER_SECONDS)
+				return
+			end
+			orb:PivotTo(CFrame.new(start + look * travelled) * facing)
 		end)
+	end)
+end
 
-		local selectionBox = part:FindFirstChildOfClass("SelectionBox")
+-- THE MINIBOSS'S RED WATER DRAGON (2026-12-01): the player spell's dragon
+-- (VFXController/WaterDragon, its strip mode), red, flown down a box
+-- telegraph from the end its fill sweeps from to the other. THE DRAGON IS
+-- THE HIT, and a projectile: it is let go as the hit frame starts and runs
+-- the strip at the server's speed, hitting each player as its head reaches
+-- them (MobService's travelling hitbox), while the telegraph flashes and
+-- fades as for any attack and the mob moves on. Not let go by a mob that
+-- is dead or interrupted by then.
+local WATER_DRAGON_EFFECT = "WaterDragon"
+local STRIP_DRAGON_WATER = Color3.fromRGB(190, 25, 30)
+local STRIP_DRAGON_FOAM = Color3.fromRGB(255, 140, 130)
+local STRIP_DRAGON_EYE = Color3.fromRGB(255, 45, 45)
+local STRIP_DRAGON_BLAST_STUDS = 6
+-- The player's dragon roars from the cast, 0.75 s (the rise) before it
+-- comes down the lane, so the roar has swelled by the time it flies. His
+-- gets the same head start, during his wind-up (0.15 s at first: the roar
+-- was still coming up with the dragon half way across, and read as late).
+local STRIP_DRAGON_ROAR_LEAD_SECONDS = 0.75
 
-		if selectionBox then
-			playTracked(state, selectionBox, flashInfo, {
-				Color3 = FLASH_WHITE,
-				SurfaceColor3 = FLASH_WHITE,
-			})
+local function flyStripDragon(
+	mobModel: Model?,
+	stripCFrame: CFrame,
+	size: Vector3,
+	sweepFrom: Vector3?,
+	windUp: number,
+	serverSpeed: number?
+)
+	local look = stripCFrame.LookVector
+	-- From the end the fill sweeps from (the mob's end when not told).
+	local from = sweepFrom or (if mobModel then mobModel:GetPivot().Position else nil)
+	if from and (from - stripCFrame.Position):Dot(look) > 0 then
+		look = -look
+	end
+	local length = size.Z
+	local start = stripCFrame.Position - look * length / 2
+	-- The server's speed for it: sent (EffectSpeed; the Tidal lanes each
+	-- have their own), else worked out as MobService waterDragonSpeed does.
+	local spell = ArcaneData[ArcaneNames["Water Dragon"]]
+	local speed = serverSpeed
+		or math.max(((spell and spell.dragonSpeed) or 35) * ((spell and spell.mobDragonSpeedScale) or 1), 1)
+	-- Its roar leads it: the module is called that much early and holds
+	-- the dragon itself back (WaterDragon Strip.roarLead).
+	local roarLead = math.clamp(STRIP_DRAGON_ROAR_LEAD_SECONDS, 0, math.max(windUp, 0))
+	GameClock.Delay(math.max(windUp, 0) - roarLead, function()
+		if mobModel then
+			local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+			if
+				not mobModel.Parent
+				or mobModel:GetAttribute("AttackInterrupted") == true
+				or (humanoid and humanoid.Health <= 0)
+			then
+				return
+			end
 		end
-	end
-	-- The full fill flashes with the outline: the attack has landed.
-	for _, fill in state.fills do
-		playTracked(state, fill, flashInfo, { Color = FLASH_WHITE, Transparency = 0.2 })
-	end
-
-	if state.aborted or not state.model.Parent then
-		return
-	end
-
-	GameClock.Wait(hitFrameDuration)
-
-	if state.aborted or not state.model.Parent then
-		return
-	end
-
-	-- Phase 2: fade DOWN (hit-frame).
-	local fadeInfo = TweenInfo.new(hitFrameDuration, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out)
-
-	for _, part in state.parts do
-		playTracked(state, part, fadeInfo, { Transparency = 1 })
-
-		local selectionBox = part:FindFirstChildOfClass("SelectionBox")
-
-		if selectionBox then
-			playTracked(state, selectionBox, fadeInfo, { Transparency = 1, SurfaceTransparency = 1 })
+		if isLocalDeathCinematicPlaying() then
+			return
 		end
-	end
-	for _, fill in state.fills do
-		playTracked(state, fill, fadeInfo, { Transparency = 1 })
-	end
-
-	if state.aborted then
-		return
-	end
-
-	-- Normal completion: drop the death / interrupt listeners + Debris-clean.
-	if state.diedConn then
-		state.diedConn:Disconnect()
-		state.diedConn = nil
-	end
-	if state.interruptConn then
-		state.interruptConn:Disconnect()
-		state.interruptConn = nil
-	end
-	activeFlashes[state] = nil
-
-	GameClock.Debris(state.model, 1)
+		playWaterDragon(Players.LocalPlayer, false, nil, {
+			cframe = CFrame.lookAt(start, start + look),
+			length = length,
+			seconds = length / speed,
+			water = STRIP_DRAGON_WATER,
+			foam = STRIP_DRAGON_FOAM,
+			eye = STRIP_DRAGON_EYE,
+			blastRadius = STRIP_DRAGON_BLAST_STUDS,
+			roarLead = roarLead,
+		})
+	end)
 end
 
 -- Fades out every in-flight hitbox telegraph immediately. Called when a boss
@@ -544,9 +658,10 @@ local function jittered(hitboxCFrame: CFrame): CFrame
 	return hitboxCFrame + Vector3.new(0, math.random() * HITBOX_Y_JITTER_MAX, 0)
 end
 
--- The telegraph Model for a TEMPLATE hitbox (Combat.MobAttack): the
--- GameAssets.Hitboxes Model the server names, placed where it computed.
-local function cloneHitboxTemplate(hitboxName: string, hitboxCFrame: CFrame): Model?
+-- The telegraph for a TEMPLATE hitbox (Combat.MobAttack): drawn from the
+-- GameAssets.Hitboxes Model the server names, where it computed. The
+-- template is only read (it was cloned into the world before 2026-11-30).
+local function templateTelegraph(hitboxName: string, hitboxCFrame: CFrame, origin: Vector3?): mobHitbox.Telegraph?
 	local hitboxesFolder = ReplicatedStorage.GameAssets:FindFirstChild("Hitboxes")
 	if not hitboxesFolder then
 		warn("[MobController] Missing ReplicatedStorage.GameAssets.Hitboxes folder")
@@ -557,16 +672,13 @@ local function cloneHitboxTemplate(hitboxName: string, hitboxCFrame: CFrame): Mo
 		warn(("[MobController] Hitbox template '%s' missing or not a Model"):format(hitboxName))
 		return nil
 	end
-	local clonedHitbox = template:Clone()
-	clonedHitbox:PivotTo(jittered(hitboxCFrame))
-	return clonedHitbox
+	return mobHitbox.fromTemplate(template, jittered(hitboxCFrame), origin)
 end
 
--- Per-event entry point. Takes the telegraph Model -- a template clone
--- (Combat.MobAttack) or a data hitbox built locally (Mob.MobTelegraph,
--- Shared/Functions/Mob/mobHitbox) -- already placed, and runs the
--- telegraph→fade chain over (windUpDuration + hitFrameDuration). Aborts
--- cleanly if the local player dies during the flash window.
+-- Per-event entry point. `buildHitbox` makes the telegraph (a template's,
+-- Combat.MobAttack, or a data hitbox's, Mob.MobTelegraph) given where the
+-- attack comes from, already placed; this runs it over
+-- (windUpDuration + hitFrameDuration) and its fade.
 -- `mobModel` is nil when this client has no copy of the mob (streamed
 -- out, or not replicated yet): the flash still draws at the CFrame the
 -- server sent (2026-11-01; it used to be skipped, which is one way a
@@ -574,10 +686,11 @@ end
 -- mob-death fade hook is skipped.
 local function spawnHitboxFlash(
 	mobModel: Model?,
-	buildHitbox: () -> Model?,
+	buildHitbox: (origin: Vector3?) -> mobHitbox.Telegraph?,
 	windUpDuration: number,
 	hitFrameDuration: number,
-	sweepFrom: Vector3?
+	sweepFrom: Vector3?,
+	follow: FlashFollow?
 )
 	-- Race gate #1: server fired this RIGHT as the local player died.
 	-- Suppressed only while the death CINEMATIC owns the screen —
@@ -586,37 +699,40 @@ local function spawnHitboxFlash(
 		return
 	end
 
-	local clonedHitbox = buildHitbox()
-	if not clonedHitbox then
+	-- Where the fill sweeps from: the server's SweepFrom (an attack cast
+	-- from mid-telegraph, the Tidal Requiem's lanes), else the mob.
+	local telegraph = buildHitbox(sweepFrom or (if mobModel then mobModel:GetPivot().Position else nil))
+	if not telegraph then
 		return
 	end
 	-- Tagged so a cutscene can hide telegraphs among the spell effects
 	-- (CutsceneIsolationController).
-	clonedHitbox:SetAttribute(Attributes.MobTelegraph, true)
-	clonedHitbox.Parent = HITBOX_PARENT
-
-	-- Collect every BasePart upfront so the flash + death-fade loops
-	-- don't re-walk descendants per tween.
-	local parts: { BasePart } = {}
-	for _, descendant in clonedHitbox:GetDescendants() do
-		if descendant:IsA("BasePart") then
-			table.insert(parts, descendant)
-		end
-	end
+	telegraph.model:SetAttribute(Attributes.MobTelegraph, true)
+	telegraph.model.Parent = HITBOX_PARENT
 
 	local state: FlashState = {
-		model = clonedHitbox,
-		parts = parts,
+		telegraph = telegraph,
+		startedAt = GameClock.Now(),
+		windUp = math.max(windUpDuration, 0),
+		hitFrame = math.max(hitFrameDuration, 0.01),
+		grow = 0,
+		alpha = 0,
+		white = 0,
+		punch = 0,
 		aborted = false,
+		abortedAt = nil,
+		abortFrom = 0,
 		diedConn = nil,
-		tweens = {},
-		fills = {},
 		interruptConn = nil,
-		-- Where the fill sweeps from: the server's SweepFrom (an attack
-		-- cast from mid-telegraph, the Tidal Requiem's lanes), else the mob.
-		origin = sweepFrom or (if mobModel then mobModel:GetPivot().Position else nil),
+		frameConn = nil,
+		follow = follow,
+		lastStepAt = GameClock.Now(),
 	}
 	activeFlashes[state] = true
+	poseFlash(state, 0, 0, 0, 0)
+	state.frameConn = RunService.RenderStepped:Connect(function()
+		stepFlash(state)
+	end)
 
 	-- Any interrupt the server stamps on the mob (a stun, a carry, a boss
 	-- phase change; MobService AttackInterrupted) cancels its damage, so
@@ -635,9 +751,8 @@ local function spawnHitboxFlash(
 	local humanoid = if mobModel then mobModel:FindFirstChildOfClass("Humanoid") else nil
 	if humanoid then
 		if humanoid.Health <= 0 then
-			-- Already dead when the attack event arrived — skip the
-			-- flash, jump straight to the fade-out.
-			fadeOutHitbox(state)
+			-- Already dead when the attack event arrived: nothing to show.
+			endFlash(state)
 			return
 		end
 		-- HealthChanged instead of Died:Once. Died has subtle timing
@@ -645,24 +760,13 @@ local function spawnHitboxFlash(
 		-- or destroyed on the same frame Health hits 0 — MobBase's
 		-- _relocateToDeadFolder reparents to DeadMobs in the same
 		-- death tick, which can race the Died event). HealthChanged
-		-- fires on every health write, so we just check `<= 0` inside
-		-- and abort the flash. Connection (not :Once) so we keep the
-		-- listener alive — fadeOutHitbox sets aborted=true which
-		-- prevents double-fade if HealthChanged fires twice.
+		-- fires on every health write, so we just check `<= 0` inside.
 		state.diedConn = humanoid.HealthChanged:Connect(function(newHealth: number)
 			if newHealth <= 0 then
 				fadeOutHitbox(state)
 			end
 		end)
 	end
-
-	-- Race gate #2: player died DURING the flash. The runHitboxFlash
-	-- coroutine checks state.aborted at every yield, so we don't need
-	-- a pre-flash death recheck — the inline check inside the flash
-	-- function handles it.
-	task.spawn(function()
-		runHitboxFlash(state, windUpDuration, hitFrameDuration)
-	end)
 end
 
 --[ Mob body fades ]--
@@ -1030,8 +1134,8 @@ function MobController.Start(self: typeof(MobController))
 		if hiddenBySetting(payload.Ranged) then
 			return
 		end
-		spawnHitboxFlash(payload.Mob, function()
-			return cloneHitboxTemplate(payload.HitboxName, payload.CFrame)
+		spawnHitboxFlash(payload.Mob, function(origin: Vector3?)
+			return templateTelegraph(payload.HitboxName, payload.CFrame, origin)
 		end, payload.WindUpDuration, payload.HitFrameDuration)
 	end)
 
@@ -1042,8 +1146,9 @@ function MobController.Start(self: typeof(MobController))
 			return
 		end
 		local spec: mobHitbox.Spec = {
-			shape = if payload.Shape == "Circle" then "circle" else "box",
+			shape = if payload.Shape == "Circle" then "circle" elseif payload.Shape == "Cone" then "cone" else "box",
 			size = payload.Size,
+			clip = if payload.Clip then Vector2.new(payload.Clip.X, payload.Clip.Z) else nil,
 		}
 		-- On the server's clock: the wind-up started when the server sent
 		-- this, so the flash gives up however late it arrived and peaks when
@@ -1055,12 +1160,43 @@ function MobController.Start(self: typeof(MobController))
 			hitFrame += windUp
 			windUp = 0
 		end
+		-- AN ORB HAS NO LANE (2026-12-03, the user's call; a thin red strip
+		-- for 0.4 s at first): the Orb Spiral's orbs are read off the orbs
+		-- themselves, as the Wizard's are. Only the orb is flown.
+		if payload.Effect == WIZARD_ORB_EFFECT then
+			flyStripOrb(payload.Mob, payload.CFrame, payload.Size, payload.SweepFrom, windUp, payload.EffectSpeed)
+			return
+		end
 		if hitFrame <= 0 then
 			return
 		end
-		spawnHitboxFlash(payload.Mob, function()
-			return mobHitbox.build(jittered(payload.CFrame), spec)
-		end, windUp, hitFrame, payload.SweepFrom)
+		local placed = jittered(payload.CFrame)
+		-- A safe zone sits just over the hit it shelters from, so it shows
+		-- through a floor-wide warning.
+		local safe = payload.Safe == true
+		if safe then
+			placed += Vector3.new(0, SAFE_TELEGRAPH_LIFT, 0)
+		end
+		local followed = payload.Follow
+		local follow: FlashFollow? = if followed
+			then {
+				target = followed,
+				mob = payload.Mob,
+				lockSeconds = payload.FollowLock or 0,
+				lift = placed.Position.Y - payload.CFrame.Position.Y,
+				lastRootY = nil,
+			}
+			else nil
+		spawnHitboxFlash(payload.Mob, function(origin: Vector3?)
+			return mobHitbox.build(placed, spec, origin, safe)
+		end, windUp, hitFrame, payload.SweepFrom, follow)
+		if safe then
+			markSafeZone(payload.CFrame.Position, windUp)
+		end
+		-- The attack's own visual down its hitbox (Mob.blink Effect).
+		if payload.Effect == WATER_DRAGON_EFFECT then
+			flyStripDragon(payload.Mob, payload.CFrame, payload.Size, payload.SweepFrom, windUp, payload.EffectSpeed)
+		end
 	end)
 
 	-- Abort any lingering hitbox telegraphs when a boss phase change / outro
@@ -1096,6 +1232,48 @@ function MobController.Start(self: typeof(MobController))
 
 		GameClock.Tween(root, TweenInfo.new(LUNGE_TWEEN_DURATION, Enum.EasingStyle.Cubic), { CFrame = goalCFrame })
 			:Play()
+	end)
+
+	-- A server mob's LEAP (Combat.MobLeap: the Nine Tailed Beast's Pounce
+	-- Stomp), drawn here every frame on the shared clock: a quadratic
+	-- Bezier from From to To with its control point Height * 2 over the
+	-- midpoint (so it tops out at Height), the nose following the curve.
+	-- The server holds the root anchored meanwhile and writes it at To when
+	-- the leap is over, which is where this leaves it.
+	Combat.MobLeap.On(function(payload)
+		local mobModel = payload.Mob
+		local root = mobModel and getRoot(mobModel)
+		if not mobModel or not root then
+			return
+		end
+		local from, to = payload.From, payload.To
+		local level = Vector3.new(to.X, from.Y, to.Z)
+		local facing = if (level - from).Magnitude > 0.05
+			then CFrame.lookAt(from, level).Rotation
+			else root.CFrame.Rotation
+		local duration = math.max(payload.Duration, 0.05)
+		local connection: RBXScriptConnection
+		connection = RunService.RenderStepped:Connect(function()
+			if not root.Parent then
+				connection:Disconnect()
+				return
+			end
+			local t = math.clamp((GameClock.Now() - payload.StartTime) / duration, 0, 1)
+			if payload.Fall then
+				-- Straight down, gathering speed.
+				root.CFrame = CFrame.new(from:Lerp(to, t * t)) * facing
+			else
+				local lift = 2 * t * (1 - t) * (payload.Height * 2)
+				local pitch = math.rad(LEAP_PITCH_DEGREES) * (1 - 2 * t)
+				root.CFrame = CFrame.new(from:Lerp(to, t) + Vector3.new(0, lift, 0))
+					* facing
+					* CFrame.Angles(pitch, 0, 0)
+			end
+			if t >= 1 then
+				connection:Disconnect()
+				root.CFrame = CFrame.new(to) * facing
+			end
+		end)
 	end)
 
 	-- Body fades: see the module header and runMobFade. Not gated on the
@@ -1140,6 +1318,7 @@ function MobController.Start(self: typeof(MobController))
 			lifetime = payload.Lifetime,
 			hitRadius = payload.HitRadius,
 			explosionRadius = payload.ExplosionRadius,
+			reflected = payload.Reflected == true,
 		}
 		if isLocalDeathCinematicPlaying() then
 			return

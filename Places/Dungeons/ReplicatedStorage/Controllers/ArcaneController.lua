@@ -23,9 +23,6 @@ local RemoteProperty = require(ReplicatedStorage.Submodules.Core.Shared.Function
 local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneData)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
-local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
-local AuraNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.AuraNames)
-local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 -- How fast the weapon's idle fades back in as a spell's cutscene ends.
@@ -107,8 +104,7 @@ local ArcaneController = {
 -- mobile) read this, so the grey-out can never disagree with the cast
 -- gate. MUST mirror VFXService:OnVFXRequested's server-side multiplier
 -- chain, or the local precheck drifts from what the server charges:
---   * Wizard Orb (2026-10-30): data.frostburstManaDiscount off while
---     Frostburst.
+--   (Wizard Orb's Frostburst discount left 2026-11-30.)
 function ArcaneController.GetEffectiveManaCost(_self: typeof(ArcaneController), vfxName: string): number
 	local arcaneIndexData = ArcaneData[vfxName]
 	if not arcaneIndexData then
@@ -116,18 +112,6 @@ function ArcaneController.GetEffectiveManaCost(_self: typeof(ArcaneController), 
 	end
 
 	local manaCostMultiplier = 1
-	local ownedRelics = RelicController:GetRelicsFromUserId(Players.LocalPlayer.UserId)
-	local character = Players.LocalPlayer.Character
-	local root = character and character:FindFirstChild("HumanoidRootPart")
-	if
-		ownedRelics
-		and (ownedRelics[RelicNames["Wizard Orb"]] or 0) > 0
-		and root
-		and root:FindFirstChild(AuraNames.Frostburst)
-	then
-		local orb = RelicData[RelicNames["Wizard Orb"]]
-		manaCostMultiplier *= 1 - ((orb and orb.data and orb.data.frostburstManaDiscount) or 0.20)
-	end
 
 	-- Mana Cost Reduction gear lines (ManaCostReductionPercent, stamped by
 	-- PlayerStatsService), mirroring VFXService's server chain.

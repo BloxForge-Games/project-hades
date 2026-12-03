@@ -17,8 +17,10 @@
 	  VolleyballShot  Volleyball: the relic's own ball model, with the
 	                  GameAssets.VFX.Volleyball Release at the muzzle and
 	                  Impact where it lands.
-	  BrewShot        Witches Brew: a green potion (the burst and puddle
-	                  where it lands are the server's own effects).
+	  BrewShot        Witches Brew: the relic's own bottle, THROWN (Throw,
+	                  not Launch): a high lob From -> To over Duration,
+	                  tumbling end over end (the burst and puddle where it
+	                  lands are the server's own effects).
 	  RelicShotEnd    where a shot landed: it stops there and plays its end.
 
 	A launch and its end share an id (the payload's Radius) per caster. A
@@ -42,6 +44,7 @@ local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicN
 local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
 local getRelicModelTemplate = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Relic.getRelicModelTemplate)
 local RelicTriggerData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicTriggerData)
+local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local WeaponData = require(ReplicatedStorage.Submodules.Core.Shared.Data.WeaponData)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
@@ -65,6 +68,24 @@ local CLEANUP_SECONDS = 1
 local DOUBLE_SHOT_ANIMATION_INDEX = 1
 local DOUBLE_SHOT_SPEED = 1.4
 local DOUBLE_SHOT_FADE_SECONDS = 0.08
+-- Sounds (2026-11-28): the Ice Arrow landing, and Witches Brew's bottle in
+-- the air (faded in and out over BREW_SOUND_FADE_SECONDS).
+local ICE_ARROW_IMPACT_SOUND_ID = "rbxassetid://80067573243829"
+local ICE_ARROW_IMPACT_VOLUME = 0.5
+-- The recording opens with about this much silence, which made the
+-- impact sound late: it starts this far in.
+local ICE_ARROW_IMPACT_SKIP_SECONDS = 0.2
+-- Magenta Paintball Gun: the paintball leaving, and landing.
+local PAINTBALL_SHOT_SOUND_ID = "rbxassetid://114994994288241"
+local PAINTBALL_IMPACT_SOUND_ID = "rbxassetid://9113573976"
+local PAINTBALL_VOLUME = 0.5
+local BREW_TOSS_SOUND_ID = "rbxassetid://131413100923405"
+local BREW_TOSS_VOLUME = 0.5
+local BREW_SOUND_FADE_SECONDS = 0.15
+-- Witches Brew's trail (2026-11-28): a smooth green ribbon behind the
+-- bottle, this wide, each point of it living this long.
+local BREW_TRAIL_WIDTH = 0.9
+local BREW_TRAIL_SECONDS = 0.45
 
 -- One loaded track per animation, per Animator.
 local doubleShotTracks: { [Animator]: { [string]: AnimationTrack } } = setmetatable({}, { __mode = "k" }) :: any
@@ -150,6 +171,17 @@ local function quiet(part: BasePart)
 	part.CanTouch = false
 end
 
+local function positionalSound(soundId: string, volume: number, parent: Instance): Sound
+	local sound = Instance.new("Sound")
+	sound.SoundId = soundId
+	sound.Volume = volume
+	sound.RollOffMode = Enum.RollOffMode.Linear
+	sound.RollOffMinDistance = 20
+	sound.RollOffMaxDistance = 140
+	sound.Parent = parent
+	return sound
+end
+
 -- The Ice Arrow's in-flight part, ready to fly.
 local function makeArrow(): BasePart?
 	local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
@@ -173,11 +205,12 @@ local function makeArrow(): BasePart?
 	return arrow
 end
 
--- The Volleyball relic's model, its pickup sparkle removed.
-local function makeBall(): Model?
-	local template = getRelicModelTemplate(RelicNames.Volleyball)
+-- A relic's own model, its pickup sparkle removed (the Volleyball, the
+-- Witches Brew bottle).
+local function makeRelicModel(relicName: string): Model?
+	local template = getRelicModelTemplate(relicName)
 	if not (template and template:IsA("Model")) then
-		warn("[RelicShotVFXController] No model for Volleyball under GameAssets.Relics")
+		warn("[RelicShotVFXController] No model for " .. relicName .. " under GameAssets.Relics")
 		return nil
 	end
 	local ball = template:Clone()
@@ -231,6 +264,13 @@ local function finish(shot: Shot, position: Vector3)
 	local facing = CFrame.lookAt(position, position + shot.direction)
 	shot.place(facing)
 	if (shot.kind == "IceArrowShot" or shot.kind == "PaintballShot") and visual:IsA("BasePart") then
+		if shot.kind == "IceArrowShot" then
+			local impact = positionalSound(ICE_ARROW_IMPACT_SOUND_ID, ICE_ARROW_IMPACT_VOLUME, visual)
+			impact.TimePosition = ICE_ARROW_IMPACT_SKIP_SECONDS
+			impact:Play()
+		else
+			positionalSound(PAINTBALL_IMPACT_SOUND_ID, PAINTBALL_VOLUME, visual):Play()
+		end
 		emitVFXPart(
 			ICE_IMPACT_VFX,
 			facing,
@@ -344,6 +384,9 @@ function RelicShotVFXController.Launch(_self: typeof(RelicShotVFXController), pa
 			end
 			arrow.CFrame = facing
 			arrow.Parent = effectParent()
+			if painted then
+				positionalSound(PAINTBALL_SHOT_SOUND_ID, PAINTBALL_VOLUME, arrow):Play()
+			end
 			for _, descendant in arrow:GetDescendants() do
 				if descendant:IsA("ParticleEmitter") then
 					local count = descendant:GetAttribute("EmitCount")
@@ -360,7 +403,7 @@ function RelicShotVFXController.Launch(_self: typeof(RelicShotVFXController), pa
 			end
 		end
 	elseif payload.Kind == "VolleyballShot" then
-		local ball = makeBall()
+		local ball = makeRelicModel(RelicNames.Volleyball)
 		if ball then
 			emitVFXPart(VOLLEYBALL_RELEASE_VFX, facing)
 			ball:PivotTo(facing)
@@ -373,14 +416,6 @@ function RelicShotVFXController.Launch(_self: typeof(RelicShotVFXController), pa
 			place = function(cframe: CFrame)
 				ball:PivotTo(cframe)
 			end
-		end
-	elseif payload.Kind == "BrewShot" then
-		local potion = makePotion(payload.Caster)
-		potion.CFrame = facing
-		potion.Parent = effectParent()
-		visual = potion
-		place = function(cframe: CFrame)
-			potion.CFrame = cframe
 		end
 	end
 	if not visual or not place then
@@ -433,6 +468,100 @@ function RelicShotVFXController.Launch(_self: typeof(RelicShotVFXController), pa
 		if shots[key] == shot then
 			shots[key] = nil
 		end
+	end)
+end
+
+-- Witches Brew's throw: the relic's bottle lobbed From -> To over Duration
+-- on a high arc (the relic's data: arcHeight + arcPerStud a stud, up to
+-- arcMaxHeight), tumbling forward end over end at spinTurnsPerSecond. It
+-- is gone when it lands; the server's burst and puddle take over there.
+function RelicShotVFXController.Throw(_self: typeof(RelicShotVFXController), payload: Payload)
+	local from, to = payload.From, payload.To
+	local seconds = payload.Duration
+	if seconds <= 0 then
+		return
+	end
+	local brew: any = RelicData[RelicNames["Witches Brew"]].data or {}
+	local distance = (to - from).Magnitude
+	local arc = math.min((brew.arcHeight or 5) + (brew.arcPerStud or 0.2) * distance, brew.arcMaxHeight or 11)
+	local spin = (brew.spinTurnsPerSecond or 1.6) * 2 * math.pi
+	local heading = flat(to - from)
+	heading = if heading.Magnitude > 1e-3 then heading.Unit else Vector3.new(0, 0, -1)
+
+	local visual: Instance
+	local place: (CFrame) -> ()
+	local bottle = makeRelicModel(RelicNames["Witches Brew"])
+	if bottle then
+		visual = bottle
+		place = function(cframe: CFrame)
+			bottle:PivotTo(cframe)
+		end
+	else
+		local potion = makePotion(payload.Caster)
+		visual = potion
+		place = function(cframe: CFrame)
+			potion.CFrame = cframe
+		end
+	end
+	place(CFrame.lookAt(from, from + heading))
+	visual.Parent = effectParent()
+
+	-- The trail and the toss sound ride a carrier that follows the bottle
+	-- WITHOUT its tumble, so the ribbon stays smooth.
+	local carrier = Instance.new("Part")
+	carrier.Name = "BrewTrail"
+	carrier.Size = Vector3.one * 0.2
+	carrier.Transparency = 1
+	quiet(carrier)
+	carrier.CFrame = CFrame.new(from)
+	local top = Instance.new("Attachment")
+	top.Position = Vector3.new(0, BREW_TRAIL_WIDTH / 2, 0)
+	top.Parent = carrier
+	local bottom = Instance.new("Attachment")
+	bottom.Position = Vector3.new(0, -BREW_TRAIL_WIDTH / 2, 0)
+	bottom.Parent = carrier
+	local trail = Instance.new("Trail")
+	trail.Attachment0 = top
+	trail.Attachment1 = bottom
+	trail.FaceCamera = true
+	trail.Lifetime = BREW_TRAIL_SECONDS
+	trail.MinLength = 0.05
+	trail.LightEmission = 0.6
+	trail.LightInfluence = 0
+	trail.Color = ColorSequence.new(relicProcColors.POISON)
+	trail.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.25),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	trail.WidthScale = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	trail.Parent = carrier
+	carrier.Parent = effectParent()
+	local toss = positionalSound(BREW_TOSS_SOUND_ID, 0, carrier)
+	toss:Play()
+	GameClock.Tween(toss, TweenInfo.new(BREW_SOUND_FADE_SECONDS), { Volume = BREW_TOSS_VOLUME }):Play()
+
+	local began = payload.StartTime
+	task.spawn(function()
+		while visual.Parent do
+			local elapsed = math.max(GameClock.Now() - began, 0)
+			local alpha = math.min(elapsed / seconds, 1)
+			if alpha >= 1 then
+				break
+			end
+			local point = from:Lerp(to, alpha) + Vector3.new(0, 4 * arc * alpha * (1 - alpha), 0)
+			-- Upright in the hand, then tipping forward over and over.
+			place(CFrame.lookAt(point, point + heading) * CFrame.Angles(-spin * elapsed, 0, 0))
+			carrier.CFrame = CFrame.new(point)
+			RunService.RenderStepped:Wait()
+		end
+		visual:Destroy()
+		-- The ribbon runs out and the sound fades where the bottle broke.
+		trail.Enabled = false
+		GameClock.Tween(toss, TweenInfo.new(BREW_SOUND_FADE_SECONDS), { Volume = 0 }):Play()
+		GameClock.Debris(carrier, math.max(BREW_TRAIL_SECONDS, BREW_SOUND_FADE_SECONDS) + 0.1)
 	end)
 end
 

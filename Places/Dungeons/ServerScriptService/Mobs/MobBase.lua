@@ -96,12 +96,18 @@ local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 --[ Constants ]--
 
 local UPDATE_DELAY = 0.1
+-- A committed attack pick that has not fired in this long is dropped and
+-- left out of the roll for a moment (MobBase._selectAttack).
+local INTENT_TIMEOUT_SECONDS = 2.5
+local INTENT_BENCH_SECONDS = 3
 local DESPAWN_TIMER = 5
 local BOSS_DESPAWN_TIMER = 30
 local DEFAULT_KNOCKBACK = 2.5
 local MODEL_LOAD_DURATION = 0.25
 local START_GRACE_DELAY = 1
 local MINIBOSS_ATTRIBUTE = Attributes.IsMiniBoss
+local DEATH_SOUND_PITCH_MIN = 0.9
+local DEATH_SOUND_PITCH_MAX = 1.12
 local BOSS_ATTRIBUTE = Attributes.IsBoss
 local ROAM_DURATION_MIN = 2
 local ROAM_DURATION_MAX = 4
@@ -235,12 +241,23 @@ type AttackPoolEntry = {
 	minRange: number?,
 	cooldown: number?,
 	readyAt: number,
+	-- Dropped as a pick it could not land: out of the roll until readyAt.
+	benched: boolean?,
 	-- Relative odds in the random pick (MobData `weight`, default 1).
 	weight: number,
 	-- AUTOMATIC attacks (MobData `autoEvery` = { min, max }, 2026-10-30):
 	-- never in the pick; fired on their own clock (nextAutoAt) while the
 	-- mob is in a fight, at the farthest player when `targetFarthest`.
 	autoEvery: { number }?,
+	-- MobData autoQuickChance / autoQuickEvery: now and then the next
+	-- firing comes this soon instead.
+	autoQuickChance: number?,
+	autoQuickEvery: { number }?,
+	-- MobData `autoAtHealth` = { fractions, high to low } (2026-12-02): an
+	-- automatic attack on HEALTH, not a clock. It fires once as the mob's
+	-- health first falls to each fraction; `healthIndex` is the next one.
+	autoAtHealth: { number }?,
+	healthIndex: number,
 	-- MobData `autoFirst` = { min, max } (2026-11-02): the FIRST firing,
 	-- counted from the moment the fight starts (the first auto check with
 	-- a target), instead of autoEvery from spawn.
@@ -269,6 +286,10 @@ local function poolEntry(kind: string, attack: any, genericIndex: number?): Atta
 		readyAt = GameClock.Now() + (attack.cooldown or 0) * 0.5,
 		weight = attack.weight or 1,
 		autoEvery = attack.autoEvery,
+		autoQuickChance = attack.autoQuickChance,
+		autoQuickEvery = attack.autoQuickEvery,
+		autoAtHealth = attack.autoAtHealth,
+		healthIndex = 1,
 		autoFirst = attack.autoFirst,
 		firstArmed = false,
 		targetFarthest = attack.targetFarthest,
@@ -282,7 +303,11 @@ local function poolEntry(kind: string, attack: any, genericIndex: number?): Atta
 end
 
 local function hasSelectionRule(entry: AttackPoolEntry): boolean
-	return entry.closeRange ~= nil or entry.minRange ~= nil or entry.cooldown ~= nil or entry.autoEvery ~= nil
+	return entry.closeRange ~= nil
+		or entry.minRange ~= nil
+		or entry.cooldown ~= nil
+		or entry.autoEvery ~= nil
+		or entry.autoAtHealth ~= nil
 end
 
 -- One MobData entry: the table MobData[name] resolves to.
@@ -339,6 +364,15 @@ type Fields = {
 	_plainAttack: AttackPoolEntry?,
 	-- The ruled pool's current random pick, held until it fires.
 	_attackIntent: AttackPoolEntry?,
+	-- When that pick was made (see INTENT_TIMEOUT_SECONDS).
+	_intentSince: number,
+	-- The picked attack it threw last (not an automatic one): the next roll
+	-- leaves it out when anything else can be thrown (_selectAttack).
+	_lastAttack: AttackPoolEntry?,
+	-- A CHASE SPELL (MobData `chaseChance`, 2026-12-02): until this time the
+	-- mob throws nothing from range (no `minRange` attack) and walks its
+	-- target down instead. Rolled after each attack (_afterAttack).
+	_chaseUntil: number,
 	_attackGeneration: number,
 
 	-- Pathfinding state
@@ -377,6 +411,7 @@ function MobBase.new(model: Model): MobBase
 	local data = MobData[model.Name]
 	assert(data, "[MobBase] No data entry for mob: " .. model.Name)
 	self._data = data
+	self._chaseUntil = 0
 
 	-- Cached config (flat for speed). A mob spawned in the BOSS role that
 	-- normally serves elsewhere (MobData bossHealth: a miniboss doubling as
@@ -440,6 +475,8 @@ function MobBase.new(model: Model): MobBase
 	self._chosenAttack = nil
 	self._plainAttack = nil
 	self._attackIntent = nil
+	self._intentSince = 0
+	self._lastAttack = nil
 
 	self._attackGeneration = 0
 
@@ -472,6 +509,21 @@ local function attackAllowed(attack, runRank: number): boolean
 	return runRank >= (DifficultyData.Rank(minDifficulty) or 1)
 end
 
+-- An attack as this run plays it: on Nightmare, its `nightmare` table
+-- (MobData) is laid over it (2026-12-02: Nightmare adds no move, it makes
+-- the miniboss's own harder). Any other tier gets the attack as written.
+local function attackForRun(attack, runRank: number)
+	local harder = attack.nightmare
+	if harder == nil or runRank < (DifficultyData.Rank(Difficulty.Nightmare) or math.huge) then
+		return attack
+	end
+	local merged = table.clone(attack)
+	for key, value in harder do
+		merged[key] = value
+	end
+	return merged
+end
+
 local function runDifficultyRank(): number
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	local run = dungeonService and dungeonService:GetRun()
@@ -490,7 +542,7 @@ function MobBase._buildAttackPool(_self: MobBase, data)
 	for i, attack in ipairs(data.genericAttacks or {}) do
 		-- genericIndex is for the animation lookup.
 		if attackAllowed(attack, runRank) then
-			table.insert(pool, poolEntry("generic", attack, i))
+			table.insert(pool, poolEntry("generic", attackForRun(attack, runRank), i))
 		end
 	end
 
@@ -1123,12 +1175,16 @@ end
 -- Whether a ruled attack may be chosen right now: off cooldown, the target
 -- inside its closeRange (if it has one) and beyond its minRange (if it has
 -- one).
-local function eligible(entry: AttackPoolEntry, distance: number, now: number): boolean
-	-- Automatic attacks fire on their own clock (MobBase._tryAutoAttack).
-	if entry.autoEvery then
+local function eligible(entry: AttackPoolEntry, distance: number, now: number, chasing: boolean): boolean
+	-- Chasing: nothing thrown from range, so it closes in for a melee.
+	if chasing and entry.minRange then
 		return false
 	end
-	if entry.cooldown and now < entry.readyAt then
+	-- Automatic attacks fire on their own clock (MobBase._tryAutoAttack).
+	if entry.autoEvery or entry.autoAtHealth then
+		return false
+	end
+	if (entry.cooldown or entry.benched) and now < entry.readyAt then
 		return false
 	end
 	if entry.closeRange and distance > entry.closeRange then
@@ -1151,15 +1207,28 @@ end
 -- pick for the whole chase.
 function MobBase._selectAttack(self: MobBase, distance: number): AttackPoolEntry?
 	local now = GameClock.Now()
+	local chasing = now < self._chaseUntil
 	local intent = self._attackIntent
-	if intent and eligible(intent, distance, now) then
+	-- A PICK IT CANNOT LAND IS DROPPED (2026-12-02). A committed pick was
+	-- kept for as long as it stayed eligible, so a melee pick whose
+	-- attackRange the mob could not close to (the target just outside it,
+	-- but still inside its closeRange) was held for good: the boss followed
+	-- its target and never attacked again. Past the timeout the pick is
+	-- benched for a moment and the roll is made again without it.
+	if intent and now - self._intentSince > INTENT_TIMEOUT_SECONDS then
+		intent.readyAt = math.max(intent.readyAt, now + INTENT_BENCH_SECONDS)
+		intent.benched = true
+		self._attackIntent = nil
+		intent = nil
+	end
+	if intent and eligible(intent, distance, now, chasing) then
 		return intent
 	end
 
 	local candidates: { AttackPoolEntry } = {}
 	local totalWeight = 0
 	for _, entry in self._attackPool do
-		if eligible(entry, distance, now) then
+		if eligible(entry, distance, now, chasing) then
 			table.insert(candidates, entry)
 			totalWeight += entry.weight
 		end
@@ -1168,16 +1237,33 @@ function MobBase._selectAttack(self: MobBase, distance: number): AttackPoolEntry
 		self._attackIntent = nil
 		return self._plainAttack
 	end
+	-- NOT THE SAME MOVE TWICE RUNNING (2026-12-03: a player standing close
+	-- got the melee again and again, its weight being the highest of what
+	-- could be thrown there). The attack thrown last is left out of the
+	-- roll whenever something else can be thrown; with nothing else, it
+	-- goes again.
+	local last = self._lastAttack
+	if last and #candidates > 1 then
+		for index, entry in candidates do
+			if entry == last then
+				table.remove(candidates, index)
+				totalWeight -= entry.weight
+				break
+			end
+		end
+	end
 
 	local roll = math.random() * totalWeight
 	for _, entry in candidates do
 		roll -= entry.weight
 		if roll <= 0 then
 			self._attackIntent = entry
+			self._intentSince = now
 			return entry
 		end
 	end
 	self._attackIntent = candidates[#candidates]
+	self._intentSince = now
 	return self._attackIntent
 end
 
@@ -1246,6 +1332,10 @@ function MobBase._runAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 		chosenAttack.readyAt = GameClock.Now() + chosenAttack.cooldown
 	end
 	self._attackIntent = nil
+	self._intentSince = 0
+	if not chosenAttack.autoEvery and not chosenAttack.autoAtHealth then
+		self._lastAttack = chosenAttack
+	end
 
 	local generation = self._attackGeneration
 
@@ -1339,6 +1429,11 @@ function MobBase._runGenericAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 	-- fields): each follow-up re-faces the target from where the lunge left
 	-- the mob, replays the swing and runs its own telegraph + hit frame.
 	local strikes = math.max(entry.strikes or 1, 1)
+	-- `strikesMin`: the count is rolled for this attack (the Runic
+	-- Executioner's Cleave, 1 to 3).
+	if entry.strikesMin then
+		strikes = math.random(math.clamp(math.floor(entry.strikesMin), 1, strikes), strikes)
+	end
 	for strike = 1, strikes do
 		if strike > 1 then
 			if
@@ -1360,7 +1455,12 @@ function MobBase._runGenericAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 				animTrack:Play()
 			end
 		end
-		MobService:ExecuteMobAttack(self._model, entry, if strike > 1 then entry.followUpWindUpDuration else nil)
+		MobService:ExecuteMobAttack(
+			self._model,
+			entry,
+			if strike > 1 then entry.followUpWindUpDuration else nil,
+			strike
+		)
 	end
 end
 
@@ -1441,6 +1541,23 @@ function MobBase._tryAutoAttack(self: MobBase): boolean
 			local first = entry.autoFirst :: { number }
 			entry.nextAutoAt = now + first[1] + math.random() * (first[2] - first[1])
 		end
+		-- ON HEALTH (autoAtHealth): due when the mob's health has fallen to
+		-- its next fraction. One firing answers every fraction already
+		-- passed, so a burst through two of them is one attack, not two
+		-- back to back.
+		local fractions = entry.autoAtHealth
+		if fractions then
+			local nextFraction = fractions[entry.healthIndex]
+			local health = self._humanoid.Health / math.max(self._humanoid.MaxHealth, 1)
+			if not nextFraction or health > nextFraction or health <= 0 or not self._currentTarget then
+				continue
+			end
+			while fractions[entry.healthIndex] and health <= fractions[entry.healthIndex] do
+				entry.healthIndex += 1
+			end
+			self:_runAttack(entry)
+			return true
+		end
 		if not entry.autoEvery or now < entry.nextAutoAt then
 			continue
 		end
@@ -1462,6 +1579,12 @@ function MobBase._tryAutoAttack(self: MobBase): boolean
 			return false
 		end
 		local every = entry.autoEvery :: { number }
+		-- `autoQuickChance`: now and then the next one comes much sooner
+		-- (`autoQuickEvery`), so the move is not on a steady beat.
+		local quick = entry.autoQuickEvery
+		if quick and math.random() < (entry.autoQuickChance or 0) then
+			every = quick
+		end
 		entry.nextAutoAt = now + every[1] + math.random() * (every[2] - every[1])
 		self:_runAttack(entry)
 		return true
@@ -1470,6 +1593,14 @@ function MobBase._tryAutoAttack(self: MobBase): boolean
 end
 
 function MobBase._afterAttack(self: MobBase)
+	-- Sometimes it does not throw another move at once but comes after its
+	-- target for a while (MobData chaseChance / chaseSeconds).
+	local data = self._data :: any
+	local chance = data.chaseChance
+	if chance and math.random() < chance then
+		local seconds = data.chaseSeconds or { 2, 3 }
+		self._chaseUntil = GameClock.Now() + seconds[1] + math.random() * (seconds[2] - seconds[1])
+	end
 	self:_enterRoaming()
 end
 
@@ -1635,6 +1766,10 @@ function MobBase._isEncounterMob(self: MobBase): boolean
 end
 
 function MobBase._playDeathSound(self: MobBase)
+	-- At a pitch of its own (2026-12-02: every mob sound is; the range is
+	-- MobService's MOB_SOUND_PITCH_MIN / MAX).
+	self._deathSound.PlaybackSpeed = DEATH_SOUND_PITCH_MIN
+		+ math.random() * (DEATH_SOUND_PITCH_MAX - DEATH_SOUND_PITCH_MIN)
 	self._deathSound:Play()
 end
 

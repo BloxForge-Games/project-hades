@@ -148,7 +148,11 @@ return function(player: Player, preload: boolean, cframe: CFrame)
 				GameClock.Debris(hollowPurpleBlast2Sound, 5)
 			end
 
-			GameClock.Delay(1, function()
+			-- The orb's particles run for its WHOLE flight (2026-11-30; they
+			-- stopped at a flat 1 s, about 60 of its 100 studs, while the
+			-- damage went on to the end).
+			local flightSeconds = TRAVEL_DISTANCE / (STEP_LENGTH * 60)
+			GameClock.Delay(flightSeconds, function()
 				for _, particleEmitter in projectile:GetDescendants() do
 					if particleEmitter:IsA("ParticleEmitter") then
 						particleEmitter.Enabled = false
@@ -158,14 +162,20 @@ return function(player: Player, preload: boolean, cframe: CFrame)
 				GameClock.Debris(projectile, 1)
 			end)
 
-			-- 2026-11-05: a step per 60 fps frame (a slow frame takes several,
-			-- so the orb flies as fast on a phone), and a fracture every
-			-- FRACTURE_EVERY_STEPS steps rather than a 1-in-3 roll per frame.
+			-- BY THE CLOCK (2026-11-30): the orb is STEP_LENGTH * 60 studs a
+			-- second of game time down the line, whatever the frame rate, and
+			-- the server's damage front runs on the same clock (VFXService
+			-- _onSweepHitboxRequested). It took a whole number of steps per
+			-- frame before, which came to 45 to 90 studs/s by frame rate, so
+			-- the damage ran well ahead of or behind the orb.
+			-- A fracture every FRACTURE_EVERY_STEPS steps.
 			local FRACTURE_EVERY_STEPS = 3
+			local flightStarted = GameClock.Now()
 			local distance = 0
 			local nextFracture = 0
-			while distance <= TRAVEL_DISTANCE do
-				local frameSeconds = GameClock.Wait(0.01) * GameClock.Scale()
+			while distance < TRAVEL_DISTANCE do
+				GameClock.Wait(0.01)
+				distance = math.min((GameClock.Now() - flightStarted) * STEP_LENGTH * 60, TRAVEL_DISTANCE)
 
 				local position = origin.Position + direction * distance
 
@@ -181,8 +191,6 @@ return function(player: Player, preload: boolean, cframe: CFrame)
 						ArcaneData[ArcaneNames["Hollow Purple"]].hitboxSize.Z
 					)
 				end
-
-				distance += STEP_LENGTH * math.clamp(math.floor(frameSeconds * 60 + 0.5), 1, 4)
 			end
 		end)
 	end)

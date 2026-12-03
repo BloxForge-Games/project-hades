@@ -1445,6 +1445,14 @@ function EncounterService.DebugStartEncounter(self: typeof(EncounterService), ki
 	if self._activeLobby then
 		self:_cleanupLobby()
 	end
+	-- Nobody walked here, so no gate behind them was crossed: the gate
+	-- cycles still running would park them out of every mob's sight
+	-- (GateService.AbandonGateCycles; it requires this service, so it is
+	-- looked up at call time).
+	local gateService = Blitz.OptionalService("GateService")
+	if gateService then
+		gateService:AbandonGateCycles()
+	end
 	for _, player in Players:GetPlayers() do
 		DungeonService:SetPlayerRoom(player, room.id)
 	end

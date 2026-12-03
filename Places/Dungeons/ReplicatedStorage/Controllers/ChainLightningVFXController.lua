@@ -53,9 +53,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
-local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
-local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
 local StatusConditionData = require(ReplicatedStorage.Submodules.Core.Shared.Data.StatusConditionData)
 local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.StatusConditions)
 local MobRenderController = require(script.Parent.MobRenderController)
@@ -101,7 +99,6 @@ local EMITTER_SIZE_SCALE: { [string]: number } = {
 	SpikesStart = 0.6,
 }
 
-local COIL_GUN = RelicNames["Deluxe Coil Gun"]
 local SHOCK_COLOR: Color3 = StatusConditionData[StatusConditions.Shock].color
 -- A colour this saturated or more is the pack's yellow (the smoke is grey
 -- and the under-beam black: both stay).
@@ -195,15 +192,10 @@ local function prepareEffects(root: Instance, scale: number, color: Color3?)
 	end
 end
 
--- Shock's purple, or nil (the pack's yellow) for a Deluxe Coil Gun owner.
-local function colorFor(caster: Player?): Color3?
-	if caster then
-		local RelicController = Blitz.OptionalController("RelicController")
-		local relics = RelicController and RelicController:GetRelicsFromUserId(caster.UserId)
-		if relics and (relics[COIL_GUN] or 0) > 0 then
-			return nil
-		end
-	end
+-- Shock's purple for everyone (2026-11-28; a Deluxe Coil Gun owner's kept
+-- the pack's yellow before: relic effects no longer change colour with
+-- what else the caster owns, relicProcColors).
+local function colorFor(_caster: Player?): Color3?
 	return SHOCK_COLOR
 end
 

@@ -444,10 +444,19 @@ return function(player: Player, preload: boolean, cframe: CFrame)
 				end
 			end
 
-			Arcane.PersistentHitboxRequested.Fire({
-				ArcaneName = ArcaneNames["Domain Expansion"],
-				CFrame = shrineModel.PrimaryPart.CFrame,
-			})
+			-- The hits start WITH the slashes (the Delay(1.5) above), not
+			-- half a second before them (2026-11-30).
+			GameClock.Wait(0.5)
+
+			-- Only the caster's own client asks (2026-11-30). Every viewer
+			-- fired this before, each as themselves: a second caster's own
+			-- domain could be spent on the first one's shrine.
+			if player == Players.LocalPlayer then
+				Arcane.PersistentHitboxRequested.Fire({
+					ArcaneName = ArcaneNames["Domain Expansion"],
+					CFrame = shrineModel.PrimaryPart.CFrame,
+				})
+			end
 
 			GameClock.Delay(ArcaneData[ArcaneNames["Domain Expansion"]].hitboxDuration, function()
 				-- Wait few extra seconds to account for delay from cutscenes and dialogues

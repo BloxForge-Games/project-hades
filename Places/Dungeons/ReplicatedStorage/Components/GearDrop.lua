@@ -28,6 +28,7 @@ local WeaponData = require(ReplicatedStorage.Submodules.Core.Shared.Data.WeaponD
 local ArmorPieceData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArmorPieceData)
 local GearTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.GearTypes)
 local RarityColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.RarityColors)
+local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local getGearIdleScale = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Gear.getGearIdleScale)
 local lootSound = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.lootSound)
 local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
@@ -576,6 +577,13 @@ function GearDrop:Start()
 			DungeonNetwork.GearDropCollected.Fire(self.Instance)
 
 			ReplicatedStorage.GameAssets.Sounds.GearCollected:Play()
+			-- The body flashes in the gear's rarity colour (2026-11-29, the
+			-- pickup flash coins and orbs use).
+			local highlights: any = Blitz.OptionalController("CharacterHighlightController")
+			local rarity = self.Instance:GetAttribute(ATTR_RARITY)
+			if highlights and type(rarity) == "string" then
+				highlights:RequestPickupFlash(RarityColors:GetGlow(rarity))
+			end
 
 			-- Still here a second later means the server REFUSED the pickup
 			-- (run inventory full): the prompt comes back so the player can

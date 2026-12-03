@@ -68,6 +68,13 @@ local DROP_FOLDER_NAME = "EnchantmentScrollDrops"
 -- to nil to roll the real chance in Studio too.
 local STUDIO_DEBUG_CHANCE: number? = 1
 
+-- SCROLL DROPS ARE OFF (2026-11-28, "for now"): no chest rolls a scroll,
+-- in Studio or live. Everything else stays: scrolls already owned, the
+-- pickup of one already on the floor, and the /scroll test command
+-- (DropScroll). Set to true to bring the drops back at their chances
+-- (EnchantmentScrollData.ChanceByEnemyType).
+local SCROLL_DROPS_ENABLED = false
+
 -- The block.
 local BLOCK_SIZE = Vector3.new(1.5, 1.5, 1.5)
 local BLOCK_NAME = "Block"
@@ -241,6 +248,9 @@ function EnchantmentScrollService.RollChestScroll(
 	origin: Vector3,
 	enemyType: string?
 ): Model?
+	if not SCROLL_DROPS_ENABLED then
+		return nil
+	end
 	local chance = EnchantmentScrollData.Chance(enemyType)
 	if chance > 0 and STUDIO_DEBUG_CHANCE and RunService:IsStudio() then
 		chance = STUDIO_DEBUG_CHANCE

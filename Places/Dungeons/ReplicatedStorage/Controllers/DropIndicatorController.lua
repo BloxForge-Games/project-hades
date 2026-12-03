@@ -7,6 +7,7 @@ local SoundService = game:GetService("SoundService")
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 local DropData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DropData)
 local DropTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.DropTypes)
+local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 
 -- local INDICATOR_LIFETIME = 5
 -- local TRANSPARENCY_TWEEN_INFO_PROPS = TweenInfo.new(3, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut, 0, false, 0)
@@ -17,17 +18,29 @@ local DropTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.DropTyp
 -- local SHOW_DELAY = 0.5
 -- local INDICATOR_ENABLED = true
 
--- THE PITCH LADDER (2026-11-19). Each currency pickup that follows the
--- last within LADDER_RESET_SECONDS plays one step higher up a major scale
--- (semitones above the sound's own pitch), holding at the top: a stream of
--- coins is a rising run of ticks, and it starts over once the stream stops.
+-- THE CURRENCY TICKS. Coins, Gems and Arcane Crystals arrive in streams,
+-- so each pickup plays its own CLONE of the sound and the ticks overlap
+-- (the shared sound cut itself short). Always at the sound's own pitch:
+-- the pitch ladder (2026-11-19, each pickup in a stream a step higher, up
+-- to an octave) was lowered three times and then removed on 2026-11-28.
 -- Orbs keep their one flat cue.
-local LADDER_SEMITONES = { 0, 2, 4, 5, 7, 9, 11, 12 }
-local LADDER_RESET_SECONDS = 1
-local LADDER_TYPES: { [string]: boolean } = {
+local OVERLAPPING_TYPES: { [string]: boolean } = {
 	[DropTypes.Coins] = true,
 	[DropTypes.Gems] = true,
 	[DropTypes.ArcaneCrystals] = true,
+}
+-- The body's pickup flash by what was gained (2026-11-28,
+-- CharacterHighlightController.RequestPickupFlash): gold for Coins, green
+-- for a heal, blue for Mana. Other pickups do not flash.
+local PICKUP_FLASH_COLORS: { [string]: Color3 } = {
+	-- A brighter, purer gold since 2026-11-29 (255, 205, 80 before).
+	[DropTypes.Coins] = Color3.fromRGB(255, 226, 40),
+	[DropTypes.Health] = Color3.fromRGB(85, 255, 127),
+	[DropTypes.Mana] = Color3.fromRGB(108, 196, 255),
+	[DropTypes.SuperMana] = Color3.fromRGB(108, 196, 255),
+	-- The crystals, in their own drop colours (DropData).
+	[DropTypes.Gems] = Color3.fromRGB(115, 255, 102),
+	[DropTypes.ArcaneCrystals] = Color3.fromRGB(133, 229, 255),
 }
 -- Slack on a cloned sound's cleanup, and its lifetime while the asset has
 -- not loaded yet (TimeLength reads 0 until it has).
@@ -36,24 +49,12 @@ local SOUND_UNKNOWN_LENGTH = 3
 
 local DropIndicatorController = {
 	Name = "DropIndicatorController",
-
-	_ladderStep = 0,
-	_ladderAt = -math.huge,
 }
 
--- The pickup sound, one step up the ladder. A CLONE each time: the shared
--- GameAssets sound cannot overlap itself, so a stream of coins used to cut
--- its own ticks short.
-function DropIndicatorController._playLadder(self: typeof(DropIndicatorController), template: Sound)
-	local now = os.clock()
-	if now - self._ladderAt > LADDER_RESET_SECONDS then
-		self._ladderStep = 0
-	end
-	self._ladderAt = now
-	self._ladderStep = math.min(self._ladderStep + 1, #LADDER_SEMITONES)
-
+-- The pickup sound as a CLONE, so a stream of pickups overlaps: the shared
+-- GameAssets sound cannot overlap itself.
+function DropIndicatorController._playOverlapping(_self: typeof(DropIndicatorController), template: Sound)
 	local sound = template:Clone()
-	sound.PlaybackSpeed = template.PlaybackSpeed * 2 ^ (LADDER_SEMITONES[self._ladderStep] / 12)
 	sound.Parent = SoundService
 	sound:Play()
 	local length = if sound.TimeLength > 0 then sound.TimeLength else SOUND_UNKNOWN_LENGTH
@@ -64,10 +65,16 @@ DropIndicatorController.OnDropIndicatorRequested = Signal.new()
 
 function DropIndicatorController.Start(self: typeof(DropIndicatorController))
 	self.OnDropIndicatorRequested:Connect(function(_: Model, dropType: string, _: number)
-		if LADDER_TYPES[dropType] then
-			self:_playLadder(DropData[dropType].sound)
+		if OVERLAPPING_TYPES[dropType] then
+			self:_playOverlapping(DropData[dropType].sound)
 		else
 			DropData[dropType].sound:Play()
+		end
+
+		local flashColor = PICKUP_FLASH_COLORS[dropType]
+		local highlights: any = if flashColor then Blitz.OptionalController("CharacterHighlightController") else nil
+		if highlights then
+			highlights:RequestPickupFlash(flashColor)
 		end
 
 		-- The cue can arrive after the character is gone (a coin still in

@@ -76,7 +76,10 @@ return function(player: Player, preload: boolean?)
 	GameClock.Delay(0.85, function()
 		local windbombExplosionVFX = ReplicatedStorage.GameAssets.VFX[ArcaneNames["Wind Bomb"]].ExplosionFX:Clone()
 		windbombExplosionVFX.Parent = workspace.IgnoreInstances.ArcaneSpells
-		windbombExplosionVFX.CFrame = getRootPart(character).CFrame + getRootPart(character).CFrame.LookVector * 5
+		-- ON the hitbox (2026-11-30). It re-read the root here, 0.1 s after
+		-- the hit and possibly mid-dash: up to 3 studs ahead of the damage.
+		windbombExplosionVFX.CFrame = impactCFrame
+			or (getRootPart(character).CFrame + getRootPart(character).CFrame.LookVector * 5)
 
 		if not preload then
 			windbombExplosionVFX.Explosion:Play()

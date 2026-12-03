@@ -105,6 +105,10 @@ local function targetAlive(root: BasePart): boolean
 	return root.Parent ~= nil and humanoid ~= nil and humanoid.Health > 0
 end
 
+-- The living mob an aim points at, for a relic that throws at a spot
+-- instead of flying the aim (Witches Brew).
+relicShots.aimTarget = aimTarget
+
 local nextId = 0
 
 function relicShots.fire(

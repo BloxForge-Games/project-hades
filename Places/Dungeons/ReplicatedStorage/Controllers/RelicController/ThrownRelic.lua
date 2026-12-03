@@ -59,6 +59,13 @@ local MAX_HOLD_SECONDS = 5
 -- the rest go off silently. A chain of bombs was dozens of overlapping
 -- explosions, all at the same low volume anyway.
 local MAX_AUDIBLE_EXPLOSIONS = 4
+-- A relic's own burst sound, by relic name (2026-11-28: Trick Or Trap's
+-- pumpkin; Fuse Bomb keeps the shared explosion), and how long one counts
+-- as sounding.
+local BURST_SOUND_IDS: { [string]: string } = {
+	["Trick Or Trap"] = "rbxassetid://134526200875251",
+}
+local OWN_SOUND_SECONDS = 2
 -- Idle entries kept per pool; extras are destroyed on release.
 local MAX_IDLE_PER_POOL = 12
 
@@ -89,6 +96,8 @@ type BlastEntry = {
 
 type Flight = {
 	entry: ModelEntry,
+	-- Whose bomb it is: a pumpkin bursts with its own sound.
+	relicName: string,
 	startTime: number,
 	duration: number,
 	origin: Vector3,
@@ -295,9 +304,24 @@ end
 
 -- Plays the blast's two-layer sound when fewer than MAX_AUDIBLE_EXPLOSIONS
 -- are already sounding. Returns how long the sound runs (0 when skipped).
-local function playExplosionSound(entry: BlastEntry): number
+local function playExplosionSound(entry: BlastEntry, soundId: string?): number
 	if audibleExplosions >= MAX_AUDIBLE_EXPLOSIONS then
 		return 0
+	end
+	if soundId then
+		-- A relic's own burst sound, in place of the shared two layers.
+		local own = Instance.new("Sound")
+		own.SoundId = soundId
+		own.Volume = EXPLOSION_VOLUME
+		own.Parent = entry.part
+		own:Play()
+		local ownSeconds = math.min(OWN_SOUND_SECONDS, MAX_HOLD_SECONDS)
+		audibleExplosions += 1
+		GameClock.Delay(ownSeconds, function()
+			audibleExplosions -= 1
+			own:Destroy()
+		end)
+		return ownSeconds
 	end
 	local seconds = 0
 	local explosion = entry.explosion
@@ -326,7 +350,7 @@ local function playExplosionSound(entry: BlastEntry): number
 	return seconds
 end
 
-local function playBlast(position: Vector3)
+local function playBlast(position: Vector3, relicName: string)
 	local entry = acquireBlast()
 	if not entry then
 		return
@@ -337,7 +361,7 @@ local function playBlast(position: Vector3)
 	end
 	entry.part.Parent = spellsFolder()
 
-	local soundSeconds = playExplosionSound(entry)
+	local soundSeconds = playExplosionSound(entry, BURST_SOUND_IDS[relicName])
 	for _, emitter in entry.emitters do
 		emitter:Emit(BLAST_EMIT_COUNT)
 	end
@@ -356,7 +380,7 @@ local function land(flight: Flight)
 	end
 
 	GameClock.Delay(LAND_TO_BLAST_SECONDS, function()
-		playBlast(flight.target)
+		playBlast(flight.target, flight.relicName)
 
 		local handle = entry.handle
 		if handle then
@@ -434,6 +458,7 @@ function ThrownRelic:PlayEffect()
 	local targetPosition = self.targetPosition
 	table.insert(flights, {
 		entry = entry,
+		relicName = self.relicName,
 		startTime = self.startTime,
 		duration = self.duration,
 		origin = originPosition,

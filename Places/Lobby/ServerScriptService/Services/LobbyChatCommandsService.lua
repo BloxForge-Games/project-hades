@@ -1134,7 +1134,42 @@ end
 
 --[ Lifecycle ]--
 
+-- THE ADMIN PANEL (2026-12-03, AdminPanelInterfaceController): the
+-- registry, published to the clients as JSON on this ReplicatedStorage
+-- attribute, one row per command: { name, usage, description, presets }.
+-- `presets` are ready-made arguments, each a button in the panel that
+-- runs the command at once (PANEL_PRESETS). The panel only SAYS the
+-- command in chat; the gate below still decides who may run it.
+local PANEL_CATALOGUE_ATTRIBUTE = "AdminCommandCatalogue"
+local PANEL_PRESETS: { [string]: { string } } = {
+	pet = { "on", "off" },
+	cosmetics = { "grantall", "clear" },
+	guide = { "off" },
+	gold = { "1000", "10000" },
+	crystals = { "100", "1000" },
+	level = { "1", "10", "25", "50" },
+	gear = { "weapon", "melee", "bow", "sword", "greatsword", "daggers", "armor" },
+	allspells = { "all" },
+	allgear = { "all" },
+	bonusstat = { "roll", "clear" },
+	enchant = { "random", "clear" },
+}
+
+local function publishCatalogue()
+	local rows = {}
+	for name, command in COMMANDS do
+		table.insert(rows, {
+			name = name,
+			usage = command.usage,
+			description = command.description,
+			presets = PANEL_PRESETS[name],
+		})
+	end
+	ReplicatedStorage:SetAttribute(PANEL_CATALOGUE_ATTRIBUTE, HttpService:JSONEncode(rows))
+end
+
 function LobbyChatCommandsService.Start(self: typeof(LobbyChatCommandsService))
+	publishCatalogue()
 	local function bind(player: Player)
 		player.Chatted:Connect(function(message: string)
 			self:HandleMessage(player, message)

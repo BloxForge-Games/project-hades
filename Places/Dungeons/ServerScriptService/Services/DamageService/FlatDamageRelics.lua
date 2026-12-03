@@ -1,8 +1,8 @@
 --!strict
 -- The flat, always-on damage sticks whose ONLY gate is which side of the
 -- damage split the hit is on:
---   Linked Sword          +20% Weapon Damage (Blaze since 2026-10-30)
---   Wizard Orb            +25% Arcane Damage (Frost since 2026-10-30)
+--   Linked Sword          +20% Weapon Damage (Neutral; back 2026-11-30)
+--   Wizard Orb            +30% Arcane Damage (Neutral; back 2026-11-30)
 -- (Newtrat's Tuskinator moved to RangedRelics, ranged only, 2026-10-30.)
 -- Each callback returns the FRACTION; this module converts the summed
 -- fractions to the flat bonus the orchestrator's additive amplifier sum

@@ -79,6 +79,24 @@ function relicTriggers.clearLane(player: Player, lane: RelicTriggerData.Lane)
 	end
 end
 
+-- Drops every ready relic `owns` says the player no longer holds.
+function relicTriggers.pruneUnowned(player: Player, owns: (relicName: string) -> boolean)
+	local set = ready[player]
+	if not set then
+		return
+	end
+	local changed = false
+	for relicName in set do
+		if not owns(relicName) then
+			set[relicName] = nil
+			changed = true
+		end
+	end
+	if changed then
+		publish(player)
+	end
+end
+
 function relicTriggers.clear(player: Player)
 	ready[player] = nil
 	publish(player)

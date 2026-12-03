@@ -297,8 +297,7 @@ function SpiritCompanionBarkController.Start(_self: typeof(SpiritCompanionBarkCo
 	player.CharacterAdded:Connect(watchCharacter)
 	watchMachines()
 
-	-- Relics: the gained count rises on every pickup (no relic cap, so the
-	-- bag is never full; 2026-11-12).
+	-- Relics: the gained count rises on every pickup.
 	lastRelicsGained = tonumber(player:GetAttribute(Attributes.RelicsGained))
 	player:GetAttributeChangedSignal(Attributes.RelicsGained):Connect(function()
 		local gained = tonumber(player:GetAttribute(Attributes.RelicsGained)) or 0

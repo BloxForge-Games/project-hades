@@ -19,10 +19,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
-
--- The dash's current, whoever dashes (never the relic Shock colours).
-local CURRENT_COLOR = Color3.fromRGB(140, 210, 255)
+local relicProcColors = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.relicProcColors)
 local vfxBudget = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.vfxBudget)
 
 local SEGMENT_FADE_SECONDS = 0.3
@@ -33,14 +32,22 @@ local JITTER = 1.1
 -- SEGMENT_STUDS (2026-11-05; every frame before, two parts a frame).
 local PIECES_PER_FRAME = 2
 local SEGMENT_STUDS = 1.5
-local DASH_SOUND_ID = "rbxassetid://109264260607772"
+-- (109264260607772 until 2026-11-28.)
+local DASH_SOUND_ID = "rbxassetid://121164775085900"
 local DASH_SOUND_VOLUME = 1.5
+-- The current is the dasher's Shock colour pushed this far toward white
+-- (2026-11-28: the plain status purple read dull as a bolt), with a
+-- stronger light on the dasher (brightness 3 before).
+local DASH_COLOR_WHITEN = 0.3
+local DASH_LIGHT_BRIGHTNESS = 5
 
 local LightningDashController = {
 	Name = "LightningDashController",
 }
 
-type Dash = { connection: RBXScriptConnection, light: PointLight, restore: { [Instance]: number } }
+-- `restore`: what hide() changed and its value before (a transparency, or
+-- an effect's Enabled).
+type Dash = { connection: RBXScriptConnection, light: PointLight, restore: { [Instance]: any } }
 local active: { [Model]: Dash } = {}
 
 local function effectsFolder(): Instance
@@ -88,8 +95,13 @@ local function drawCurrent(from: Vector3, to: Vector3, color: Color3)
 	end
 end
 
-local function hide(character: Model): { [Instance]: number }
-	local restore: { [Instance]: number } = {}
+-- Hides the whole character: its parts and decals, and (2026-11-28)
+-- everything drawn ON it too -- particles, trails, beams, lights and
+-- highlights (a weapon's trail, an aura, a status) -- so the dasher is
+-- completely unseen. (The relic trigger glow sits outside the character:
+-- RelicTriggerController hides it on the same attribute.)
+local function hide(character: Model): { [Instance]: any }
+	local restore: { [Instance]: any } = {}
 	for _, descendant in character:GetDescendants() do
 		if descendant:IsA("BasePart") then
 			restore[descendant] = descendant.LocalTransparencyModifier
@@ -97,6 +109,21 @@ local function hide(character: Model): { [Instance]: number }
 		elseif descendant:IsA("Decal") then
 			restore[descendant] = descendant.Transparency
 			descendant.Transparency = 1
+		elseif
+			descendant:IsA("ParticleEmitter")
+			or descendant:IsA("Trail")
+			or descendant:IsA("Beam")
+			or descendant:IsA("Light")
+			or descendant:IsA("Highlight")
+		then
+			local effect = descendant :: any
+			if effect.Enabled then
+				restore[descendant] = true
+				effect.Enabled = false
+				if descendant:IsA("ParticleEmitter") then
+					descendant:Clear()
+				end
+			end
 		end
 	end
 	return restore
@@ -116,6 +143,8 @@ local function stop(character: Model)
 				instance.LocalTransparencyModifier = value
 			elseif instance:IsA("Decal") then
 				instance.Transparency = value
+			else
+				(instance :: any).Enabled = true
 			end
 		end
 	end
@@ -134,12 +163,19 @@ local function start(character: Model)
 	sound:Play()
 	GameClock.Debris(sound, 5)
 
-	-- Always the pale blue (2026-11-05: back from the Shock purple /
-	-- Coil Shocked yellow it took for a day).
-	local color = CURRENT_COLOR
+	-- The dasher's Shock colour (2026-11-28): purple, or Coil Shocked's
+	-- yellow for a Deluxe Coil Gun owner. (A pale blue for everyone from
+	-- 2026-11-05 until then.)
+	local dasher = Players:GetPlayerFromCharacter(character)
+	local relicController: any = Blitz.OptionalController("RelicController")
+	local relics = dasher and relicController and relicController:GetRelicsFromUserId(dasher.UserId)
+	local color = relicProcColors.shock(relics):Lerp(Color3.new(1, 1, 1), DASH_COLOR_WHITEN)
+	-- Hidden BEFORE the dash's own light goes on the root, or hide() would
+	-- switch that off with everything else.
+	local restore = hide(character)
 	local light = Instance.new("PointLight")
 	light.Color = color
-	light.Brightness = 3
+	light.Brightness = DASH_LIGHT_BRIGHTNESS
 	light.Range = 12
 	light.Parent = root
 	local last = root.Position
@@ -150,7 +186,7 @@ local function start(character: Model)
 			last = now
 		end
 	end)
-	active[character] = { connection = connection, light = light, restore = hide(character) }
+	active[character] = { connection = connection, light = light, restore = restore }
 end
 
 local function watch(character: Model)

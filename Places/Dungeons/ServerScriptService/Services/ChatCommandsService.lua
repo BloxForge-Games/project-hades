@@ -100,9 +100,11 @@ local CurrencyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Cur
 local InventoryType = require(ReplicatedStorage.Submodules.Core.Shared.Enums.InventoryType)
 local CoffinEventService = require(ServerScriptService.Services.CoffinEventService)
 local EnemyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.EnemyTypes)
+local MobData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MobData)
 local Constants = require(ReplicatedStorage.Submodules.Core.Shared.Data.Constants)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
+local ElementTrees = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ElementTrees)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local Difficulty = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Difficulty)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
@@ -138,9 +140,9 @@ local SPELL_GRANTS: { [string]: { name: string, slot: number } } = {
 	clones = { name = ArcaneNames["Shadow Clone Barrage"], slot = 3 },
 	clone = { name = ArcaneNames["Shadow Clone Barrage"], slot = 3 },
 	chidori = { name = ArcaneNames.Chidori, slot = 3 },
-	sand = { name = ArcaneNames["Sand Armor"], slot = 4 },
-	sandarmor = { name = ArcaneNames["Sand Armor"], slot = 4 },
-	stone = { name = ArcaneNames["Sand Armor"], slot = 4 },
+	rotation = { name = ArcaneNames["Eight Trigrams Rotation"], slot = 4 },
+	rotate = { name = ArcaneNames["Eight Trigrams Rotation"], slot = 4 },
+	trigrams = { name = ArcaneNames["Eight Trigrams Rotation"], slot = 4 },
 	water = { name = ArcaneNames["Water Dragon"], slot = 4 },
 	dragon = { name = ArcaneNames["Water Dragon"], slot = 4 },
 	rasen = { name = ArcaneNames.Rasenshuriken, slot = 4 },
@@ -151,9 +153,6 @@ local SPELL_GRANTS: { [string]: { name: string, slot: number } } = {
 	heal = { name = ArcaneNames["Mystical Palm"], slot = 4 },
 	healing = { name = ArcaneNames["Mystical Palm"], slot = 4 },
 	palm = { name = ArcaneNames["Mystical Palm"], slot = 4 },
-	gates = { name = ArcaneNames["Eight Inner Gates"], slot = 3 },
-	gate = { name = ArcaneNames["Eight Inner Gates"], slot = 3 },
-	eightgates = { name = ArcaneNames["Eight Inner Gates"], slot = 3 },
 }
 
 -- RunFlowService's Studio-only difficulty pick; /difficulty writes it so a
@@ -467,8 +466,195 @@ type Command = {
 	handler: (player: Player, args: { string }) -> string?,
 }
 
+-- /blaze, /frost, /venom, /storm, /earth (2026-11-26): the tree's live
+-- relics (every row of that tree not retired), replacing whatever the
+-- player holds, with the slots opened to fit them.
+local function grantTree(player: Player, tree: string): string
+	local relicService = getRelicService()
+	local names: { string } = {}
+	for name, row in RelicData :: { [string]: any } do
+		if row.tree == tree and row.retired ~= true then
+			table.insert(names, name)
+		end
+	end
+	table.sort(names)
+	if #names == 0 then
+		return ("No live %s relics."):format(tree)
+	end
+	for name, count in relicService:GetRelicsRegistry(player) do
+		if count > 0 then
+			relicService:RemoveRelicsRegistry(player, name, count)
+		end
+	end
+	if relicService:GetRelicSlots(player) < #names then
+		relicService:SetRelicSlots(player, #names)
+	end
+	local granted: { string } = {}
+	for _, name in names do
+		if relicService:AddRelicsRegistry(player, name, 1) then
+			table.insert(granted, name)
+		end
+	end
+	return ("%s: granted %d of %d (%s)."):format(tree, #granted, #names, table.concat(granted, ", "))
+end
+
+local function treeCommand(tree: string): Command
+	return {
+		usage = "/" .. string.lower(tree),
+		description = ("Replaces your relics with the %s tree's live relics."):format(tree),
+		handler = function(player: Player, _args: { string }): string?
+			return grantTree(player, tree)
+		end,
+	}
+end
+
+-- /mob: the REGULAR mobs (MobData rows that are not a miniboss or a boss),
+-- by the name typed for them: lowercased, spaces dropped.
+local MAX_MOB_SPAWN_COUNT = 20
+-- Spawned mobs stand in a ring this far from the caller.
+local MOB_SPAWN_RING_STUDS = 8
+
+local function regularMobNames(): { string }
+	local names = {}
+	for mobName, data in MobData :: { [string]: any } do
+		if
+			type(data) == "table"
+			and data.enemyType ~= EnemyTypes.Miniboss
+			and data.enemyType ~= EnemyTypes.Boss
+			and data.genericAttacks ~= nil
+		then
+			table.insert(names, mobName)
+		end
+	end
+	table.sort(names)
+	return names
+end
+
+local function mobKey(name: string): string
+	return (string.lower(name):gsub("%s+", ""))
+end
+
+-- The room of the active floor `position` is in (its model's bounding box,
+-- flat), else the nearest one.
+local function roomAt(dungeon: any, position: Vector3): any?
+	local nearest, nearestDistance = nil, math.huge
+	for _, room in dungeon.rooms do
+		local model = room.model
+		if model then
+			local boxCFrame, boxSize = model:GetBoundingBox()
+			local offset = boxCFrame:PointToObjectSpace(position)
+			if math.abs(offset.X) <= boxSize.X / 2 and math.abs(offset.Z) <= boxSize.Z / 2 then
+				return room
+			end
+			local distance = (boxCFrame.Position - position).Magnitude
+			if distance < nearestDistance then
+				nearest, nearestDistance = room, distance
+			end
+		end
+	end
+	return nearest
+end
+
 local COMMANDS: { [string]: Command }
 COMMANDS = {
+	mob = {
+		usage = "/mob [name|all] [count]",
+		description = "Spawns regular dungeon mobs around you (no minibosses or bosses): one kind by name, or one of each with all. No name lists them.",
+		handler = function(player: Player, args: { string }): string?
+			local names = regularMobNames()
+			local query = args[1]
+			if not query then
+				local keys = {}
+				for _, name in names do
+					table.insert(keys, mobKey(name))
+				end
+				return "Mobs: " .. table.concat(keys, ", ") .. ", all"
+			end
+			-- An exact name first, then the start of one, then any part.
+			local wanted: { string } = {}
+			if query == "all" then
+				wanted = names
+			else
+				local match: string? = nil
+				for _, name in names do
+					if mobKey(name) == query then
+						match = name
+						break
+					end
+				end
+				for _, plain in { true, false } do
+					if match then
+						break
+					end
+					for _, name in names do
+						local found = string.find(mobKey(name), query, 1, true)
+						if found and (found == 1 or not plain) then
+							match = name
+							break
+						end
+					end
+				end
+				if not match then
+					return ("No mob called %s. /mob lists them."):format(query)
+				end
+				wanted = { match }
+			end
+			local count = math.clamp(math.floor(tonumber(args[2]) or 1), 1, MAX_MOB_SPAWN_COUNT)
+
+			local character = player.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			local dungeonService = Blitz.OptionalService("DungeonService")
+			local dungeon = dungeonService and dungeonService:GetActiveDungeon()
+			if not root or not root:IsA("BasePart") or not dungeon then
+				return "No active dungeon, or no character."
+			end
+			local room = roomAt(dungeon, root.Position)
+			if not room then
+				return "No room found around you."
+			end
+			-- Required at call time: MobSpawnService sits in the dungeon cluster,
+			-- and this debug path is its only use here. Its own spawn (sim or
+			-- cloned, registered to the room) is used, so the mobs behave as the
+			-- room's do.
+			local MobSpawnService = require(ServerScriptService.Services.MobSpawnService) :: any
+			local total = #wanted * count
+			local spawned, missing = 0, {}
+			local slot = 0
+			for _, mobName in wanted do
+				local template = MobSpawnService:_mobTemplate(mobName)
+				if not template then
+					table.insert(missing, mobKey(mobName))
+					slot += count
+					continue
+				end
+				for _ = 1, count do
+					slot += 1
+					local angle = (slot / math.max(total, 1)) * math.pi * 2
+					local attachment = Instance.new("Attachment")
+					attachment.Name = "DebugMobSpawnPoint"
+					attachment.WorldPosition = root.Position
+						+ Vector3.new(math.cos(angle) * MOB_SPAWN_RING_STUDS, 0, math.sin(angle) * MOB_SPAWN_RING_STUDS)
+					attachment.Parent = workspace.Terrain
+					if MobSpawnService:_spawnMobAt(room, mobName, template, attachment) then
+						spawned += 1
+					end
+					task.delay(2, function()
+						attachment:Destroy()
+					end)
+				end
+			end
+			local report = ("Spawned %d mob(s)."):format(spawned)
+			if #missing > 0 then
+				report ..= " Not in this dungeon: " .. table.concat(missing, ", ") .. "."
+			end
+			return report
+		end,
+	},
+	blaze = treeCommand(ElementTrees.Blaze),
+	frost = treeCommand(ElementTrees.Frost),
+	venom = treeCommand(ElementTrees.Venom),
+	storm = treeCommand(ElementTrees.Storm),
+	earth = treeCommand(ElementTrees.Earth),
 	pet = {
 		usage = "/pet on | off",
 		description = "The ground pet prototype: a ball that follows you on the floor (this session only).",
@@ -697,10 +883,15 @@ COMMANDS = {
 					table.concat(candidates, ", ", 1, math.min(#candidates, 6))
 				)
 			end
+			-- A debug grant opens a slot for itself at the cap (up to the
+			-- tray's seven boxes).
+			if relicService:IsAtRelicCap(player) then
+				relicService:SetRelicSlots(player, relicService:GetRelicSlots(player) + 1)
+			end
 			if relicService:AddRelicsRegistry(player, name, 1) then
 				return ("Granted %s."):format(name)
 			end
-			return ("Could not grant %s (already owned)."):format(name)
+			return ("Could not grant %s (already owned, or no slot left)."):format(name)
 		end,
 	},
 
@@ -1034,7 +1225,7 @@ COMMANDS = {
 	},
 
 	spell = {
-		usage = "/spell <clones|hurricane|chidori|sand|water|rasen|susanoo|domain> [slot 3-4]",
+		usage = "/spell <chidori|rasen|clones|rotation|water|susanoo|palm|domain> [slot 3-4]",
 		description = "Gives you a prototype spell and equips it (in its default slot unless you name one).",
 		handler = function(player: Player, args: { string }): string?
 			local grant = SPELL_GRANTS[string.lower(args[1] or "")]
@@ -1575,9 +1766,70 @@ function ChatCommandsService.HandleMessage(self: typeof(ChatCommandsService), pl
 	end
 end
 
+-- THE ADMIN PANEL (2026-12-03, AdminPanelInterfaceController): the
+-- registry, published to the clients as JSON on this ReplicatedStorage
+-- attribute, one row per command: { name, usage, description, presets }.
+-- `presets` are ready-made arguments, each a button in the panel that
+-- runs the command at once (PANEL_PRESETS). The panel only SAYS the
+-- command in chat; the gate below still decides who may run it.
+local PANEL_CATALOGUE_ATTRIBUTE = "AdminCommandCatalogue"
+local PANEL_PRESETS: { [string]: { string } } = {
+	fight = { "miniboss", "boss" },
+	difficulty = { "easy", "normal", "hard", "nightmare" },
+	event = { "wheel", "memory", "merchant", "shrine", "greater", "coffin", "forge", "fountain", "sword" },
+	give = { "gold 1000", "gems 100", "ore 50" },
+	slowmo = { "0.3", "0.3 5", "off" },
+	spell = { "chidori", "rasen", "clones", "rotation", "water", "susanoo", "palm", "domain" },
+	summary = { "win", "lose" },
+	friendbonus = { "0", "1", "2", "3", "off" },
+	level = { "1", "10", "25", "50" },
+	pet = { "on", "off" },
+	relic = { "clear" },
+	unlockrelics = { "all", "reset" },
+	allcards = { "stop" },
+	allspells = { "all" },
+	allgear = { "all" },
+	weapon = { "list" },
+	bonusstat = { "roll", "clear" },
+	enchant = { "random", "clear" },
+	armorenchant = { "random", "clear" },
+	scroll = { "random" },
+}
+
+local function publishCatalogue()
+	local rows = {}
+	for name, command in COMMANDS do
+		local presets: { string }? = PANEL_PRESETS[name]
+		if name == "mob" then
+			-- Every regular mob there is today, then all of them.
+			local mobs = {}
+			for _, mobName in regularMobNames() do
+				table.insert(mobs, mobKey(mobName))
+			end
+			table.insert(mobs, "all")
+			presets = mobs
+		elseif name == "drop" then
+			local targets = {}
+			for _, target in DROP_TARGETS do
+				table.insert(targets, target.aliases[1])
+			end
+			table.sort(targets)
+			presets = targets
+		end
+		table.insert(rows, {
+			name = name,
+			usage = command.usage,
+			description = command.description,
+			presets = presets,
+		})
+	end
+	ReplicatedStorage:SetAttribute(PANEL_CATALOGUE_ATTRIBUTE, HttpService:JSONEncode(rows))
+end
+
 --[ Lifecycle ]--
 
 function ChatCommandsService.Start(self: typeof(ChatCommandsService))
+	publishCatalogue()
 	local function bind(player: Player)
 		player.Chatted:Connect(function(message: string)
 			self:HandleMessage(player, message)

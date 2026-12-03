@@ -61,6 +61,9 @@ local DeathCinematicData = require(ReplicatedStorage.Submodules.Core.Shared.Data
 local ScreenSweepData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ScreenSweepData)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local snapToGround = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.snapToGround)
+local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
+local RelicNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Relic)
 
 -- Players whose extraction teleport is already in its sweep hold, so a
 -- second portal trigger inside that window does not fire twice.
@@ -74,6 +77,10 @@ local extractionPending: { [Player]: boolean } = {}
 -- is absent.
 
 export type DeathPhase = "downed" | "dead"
+
+-- A body lying anchored (THE DOWNED BODY, below): the upright frame it
+-- stood in, and the animation or tween posing it.
+type DownedBody = { stand: CFrame, track: AnimationTrack? }
 
 -- One player's death, server side. The replicated snapshot carries every
 -- field but diedAtClock (see _publishDeathState for the wire shape).
@@ -147,13 +154,35 @@ local DEFAULT_LIVES = 1
 local VOID_CATCH_MARGIN = 60
 local VOID_SCAN_SECONDS = 0.25
 local VOID_RETURN_LIFT = Vector3.new(0, 3, 0)
--- The downed body's push away from its killer: studs a second along the
--- ground and upwards, held for DOWNED_PUSH_SECONDS. A light version of
--- DamageService's hit knockback (25 and 25 over the same time).
-local DOWNED_PUSH_SPEED = 16
-local DOWNED_PUSH_LIFT = 10
-local DOWNED_PUSH_SECONDS = 0.15
+-- THE DOWNED BODY (2026-11-28; a ragdoll pushed away from its killer
+-- before, which slid, flew and sometimes stood back up). The body is
+-- ANCHORED where it fell, on the floor under it, and plays its death:
+-- GameAssets.Animations[DEATH_ANIMATION_NAME] held on its last frame when
+-- the place has one, else the body tips onto its back and lies
+-- DEATH_LIE_HEIGHT above the floor. THE TIP IS DRAWN BY THE CLIENTS
+-- (LifeController, 2026-11-28): the server only says where the body stood
+-- and where it lies (the DownedStand / DownedLie character attributes). A
+-- server tween of the anchored root reached the clients in a few coarse
+-- steps and read as a jump straight to the last frame.
 local HORIZONTAL = Vector3.new(1, 0, 1)
+local DEATH_ANIMATION_NAME = "PlayerDeath"
+-- With no such asset the old death animation plays (2026-11-29; the one
+-- used until the 2026-11-20 ragdoll), at the speed it always had. The tip
+-- is left for when even that will not load.
+local DEATH_ANIMATION_FALLBACK_ID = "rbxassetid://73249560309673"
+local DEATH_ANIMATION_FALLBACK_SPEED = 0.35
+local DEATH_LIE_HEIGHT = 0.9
+-- Read by LifeController.
+local DOWNED_STAND_ATTRIBUTE = "DownedStand"
+local DOWNED_LIE_ATTRIBUTE = "DownedLie"
+-- The floor is looked for this far under the body.
+local DEATH_FLOOR_REACH = 60
+-- The animation is frozen this long before its end (a finished track
+-- would blend back out to standing).
+local DEATH_FREEZE_MARGIN = 0.08
+local DEATH_ANIMATION_LOAD_SECONDS = 5
+-- An R6 rig's legs (its HipHeight is 0).
+local R6_LEG_STUDS = 2
 -- 6 -> 35 (2026-11-08): the DEFEATED summary (RunSummaryService) rises
 -- 3.5 s in and lets each player read it for up to 30 s; its Continue
 -- teleports that player at once, this takes anyone still here.
@@ -175,6 +204,21 @@ local DEATH_WINDOW_LEAD_SECONDS = DeathCinematicData.GameOverImpactDelay + Death
 -- highlight) before the 3 s Combat grace and its highlight take over.
 -- 0.5 (2026-10-27; was 4, a silent wait nothing on the client used).
 local REVIVE_CUTSCENE_DURATION = 0.5
+-- THE REVIVE SEQUENCE (see LifeService.Revive). The shockwave's effect
+-- kind and reach; how long until the perfect-dodge burst, then until the
+-- fall begins; and how long the fall takes (LandingService's
+-- LANDING_DURATION: keep the two equal).
+local REVIVE_WAVE_KIND = "ReviveWave"
+local REVIVE_WAVE_RADIUS_STUDS = 16
+local REVIVE_BURST_SECONDS = 0.5
+local REVIVE_FALL_HOLD_SECONDS = 0.5
+local REVIVE_FALL_SECONDS = 1.7
+-- The heal flourish: a Health Orb's (DropService.PlayOrbPickupVFX).
+local REVIVE_HEAL_DROP_TYPE = "Health"
+-- The small puff of ground dust under the perfect-dodge burst.
+local REVIVE_DUST_VFX = "GroundDust"
+local REVIVE_DUST_SCALE = 0.4
+local REVIVE_DUST_SNAP_STUDS = 10
 local FADE_DURATION = 0.4
 local REVIVE_PRODUCT_ID = 3598188186
 
@@ -190,6 +234,9 @@ LifeService._deathWindowTokens = {} :: { [number]: any }
 -- callers inside that window (a duplicate receipt, a receipt plus
 -- /revive) used to run the whole sequence twice.
 LifeService._reviving = {} :: { [number]: boolean }
+-- The bodies lying anchored (see THE DOWNED BODY): where each stood, and
+-- what is posing it. Weak: an entry goes with its character.
+LifeService._downedBodies = (setmetatable({}, { __mode = "k" }) :: any) :: { [Model]: DownedBody }
 LifeService._lobbyTeleportToken = nil :: any
 
 LifeService.OnLifeLost = Signal.new() -- (player)
@@ -284,39 +331,119 @@ function LifeService._publishDeathState(self: typeof(LifeService))
 	self._deathStateProperty:Set(snapshot)
 end
 
--- The downed body, already a ragdoll, is knocked a little way along the
--- ground from `fromPosition` (where the killer stood); with none, or one
--- right on top of the body, backwards from where the body faces. Replaces
--- the push the killing hit itself may have just added (DamageService's hit
--- knockback), so the two never stack.
-function LifeService._pushDownedBody(_self: typeof(LifeService), character: Model, fromPosition: Vector3?)
+-- Lays the downed `character` down where it is (see THE DOWNED BODY): any
+-- ragdoll and knockback the killing hit just added are undone, the root is
+-- put on the floor under it, upright, and anchored, and the death plays.
+function LifeService._layBodyDown(self: typeof(LifeService), character: Model)
+	if self._downedBodies[character] then
+		return
+	end
 	local root = character:FindFirstChild("HumanoidRootPart")
-	if not root or not root:IsA("BasePart") then
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not root or not root:IsA("BasePart") or not humanoid then
 		return
 	end
 
-	local away = if fromPosition then (root.Position - fromPosition) * HORIZONTAL else Vector3.zero
-	if away.Magnitude < 0.1 then
-		away = -root.CFrame.LookVector * HORIZONTAL
-	end
-	if away.Magnitude < 0.1 then
-		away = Vector3.zAxis
-	end
-
+	RagdollService:Unragdoll(character)
 	for _, child in root:GetChildren() do
 		if child:IsA("BodyVelocity") then
 			child:Destroy()
 		end
 	end
 
-	local push = Instance.new("BodyVelocity")
-	push.Name = "DownedPush"
-	push.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-	push.Velocity = away.Unit * DOWNED_PUSH_SPEED + Vector3.new(0, DOWNED_PUSH_LIFT, 0)
-	push.Parent = root
-	task.delay(DOWNED_PUSH_SECONDS, function()
-		push:Destroy()
+	-- The MAP's floor only: the default filter counts everything but mobs
+	-- as floor, the body's own legs included, which left it standing on
+	-- its own feet, a few studs up in the air (2026-11-28).
+	local floor = snapToGround(root.Position, { maxDistance = DEATH_FLOOR_REACH, mapOnly = true })
+	local look = root.CFrame.LookVector * HORIZONTAL
+	if look.Magnitude < 0.1 then
+		look = -Vector3.zAxis
+	end
+	local legs = if humanoid.RigType == Enum.HumanoidRigType.R6 then R6_LEG_STUDS else humanoid.HipHeight
+	local rootHeight = legs + root.Size.Y / 2
+	local standAt = if floor then floor + Vector3.new(0, rootHeight, 0) else root.Position
+	local stand = CFrame.lookAt(standAt, standAt + look.Unit)
+
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.Anchored = true
+	root.CFrame = stand
+	local body: DownedBody = { stand = stand, track = nil }
+	self._downedBodies[character] = body
+
+	-- No animation to play: the body tips onto its back, on every client
+	-- (see THE DOWNED BODY).
+	local function tip()
+		local lieAt = Vector3.new(standAt.X, standAt.Y - rootHeight + DEATH_LIE_HEIGHT, standAt.Z)
+		local lie = CFrame.lookAt(lieAt, lieAt + look.Unit) * CFrame.Angles(math.rad(90), 0, 0)
+		character:SetAttribute(DOWNED_STAND_ATTRIBUTE, stand)
+		character:SetAttribute(DOWNED_LIE_ATTRIBUTE, lie)
+	end
+
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	if not animator then
+		tip()
+		return
+	end
+	local animations = ReplicatedStorage.GameAssets:FindFirstChild("Animations")
+	local authored = animations and animations:FindFirstChild(DEATH_ANIMATION_NAME)
+	local animation: Animation
+	local speed = 1
+	if authored and authored:IsA("Animation") then
+		animation = authored
+	else
+		animation = Instance.new("Animation")
+		animation.AnimationId = DEATH_ANIMATION_FALLBACK_ID
+		speed = DEATH_ANIMATION_FALLBACK_SPEED
+	end
+	local track = animator:LoadAnimation(animation)
+	track.Looped = false
+	track.Priority = Enum.AnimationPriority.Action4
+	track:Play(0.1)
+	track:AdjustSpeed(speed)
+	body.track = track
+	-- Held on its last frame.
+	task.spawn(function()
+		local waited = 0
+		while track.Length <= 0 and waited < DEATH_ANIMATION_LOAD_SECONDS do
+			waited += task.wait()
+		end
+		if track.Length <= 0 then
+			-- It never loaded: the tip stands in.
+			if self._downedBodies[character] == body then
+				track:Stop(0)
+				body.track = nil
+				tip()
+			end
+			return
+		end
+		while track.IsPlaying and track.TimePosition < track.Length - DEATH_FREEZE_MARGIN do
+			task.wait()
+		end
+		if self._downedBodies[character] == body then
+			track:AdjustSpeed(0)
+		end
 	end)
+end
+
+-- Stands a laid-down `character` back up for a revive: its death pose is
+-- dropped and the root is upright where it stood, free to move again.
+function LifeService._standBodyUp(self: typeof(LifeService), character: Model)
+	local body = self._downedBodies[character]
+	if not body then
+		return
+	end
+	self._downedBodies[character] = nil
+	-- The clients stand the body back up where it stood as this clears.
+	character:SetAttribute(DOWNED_LIE_ATTRIBUTE, nil)
+	if body.track then
+		body.track:Stop(0.2)
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then
+		root.CFrame = body.stand
+		root.Anchored = false
+	end
 end
 
 -- True iff every connected player is FULLY dead (phase "dead"). A downed
@@ -474,14 +601,13 @@ function LifeService._finalizeDeath(self: typeof(LifeService), player: Player)
 	local deadCharacter = player.Character
 	if deadCharacter then
 		deadCharacter:SetAttribute(Attributes.Downed, false)
-		-- The ragdoll was pushed and may have slid since the downing: the
-		-- gear spills, and the gravestone rises, where the body lies now.
+		-- The gear spills, and the gravestone rises, where the body lies.
 		local deadRoot = deadCharacter:FindFirstChild("HumanoidRootPart")
 		if deadRoot and deadRoot:IsA("BasePart") then
 			entry.deathPosition = deadRoot.Position
 		end
 	end
-	-- The client fades the body now. It stays a ragdoll under the fade; a
+	-- The client fades the body now. It stays laid down under the fade; a
 	-- revive is what stands it back up.
 	self:_setDeathState(player, entry)
 
@@ -597,8 +723,8 @@ function LifeService._watchCharacter(self: typeof(LifeService), player: Player, 
 		while not handled and character.Parent and humanoid.Parent and root.Parent do
 			if root.Position.Y < voidY then
 				if self:IsDeathState(player) then
-					-- A downed ragdoll that slid off the map: back onto
-					-- the last ground it stood on, and keep watching.
+					-- A downed body below the map: back onto the last
+					-- ground it stood on, and keep watching.
 					root.AssemblyLinearVelocity = Vector3.zero
 					if lastGround then
 						character:PivotTo(lastGround + VOID_RETURN_LIFT)
@@ -653,9 +779,10 @@ function LifeService._onNativeDeath(
 	self:LoseLife(player)
 end
 
--- `fromPosition`: where the killer stood, for the downed body's push
--- (see _pushDownedBody). Optional.
-function LifeService.LoseLife(self: typeof(LifeService), player: Player, fromPosition: Vector3?)
+-- `_fromPosition`: where the killer stood. Unused since 2026-11-28 (it
+-- aimed the downed ragdoll's push; the body is anchored now), kept so the
+-- callers need no change.
+function LifeService.LoseLife(self: typeof(LifeService), player: Player, _fromPosition: Vector3?)
 	local userId = player.UserId
 	local entry = self._lives[userId]
 	if not entry then
@@ -700,9 +827,9 @@ function LifeService.LoseLife(self: typeof(LifeService), player: Player, fromPos
 		return
 	end
 
-	-- Out of lives: DOWNED. Attributes.Death=true and the ragdoll
-	-- happen now; the body lies where it lands, fully visible, and nothing
-	-- is spilled or discarded until the window closes without a revive.
+	-- Out of lives: DOWNED. Attributes.Death=true and the body going down
+	-- happen now; it lies where it fell, fully visible, and nothing is
+	-- spilled or discarded until the window closes without a revive.
 	if character then
 		character:SetAttribute(Attributes.Death, true)
 		character:SetAttribute(Attributes.Downed, true)
@@ -728,10 +855,10 @@ function LifeService.LoseLife(self: typeof(LifeService), player: Player, fromPos
 	PlayerNetwork.PlayerDied.FireAll(userId)
 
 	if character then
-		-- Ragdoll (a no-op if the killing hit already did) and the push.
-		-- DamageService's timed stand-up skips a character with Death set.
-		RagdollService:Ragdoll(character)
-		self:_pushDownedBody(character, fromPosition)
+		-- Anchored where it fell, playing its death (_layBodyDown). The
+		-- killing hit's own knockdown ragdoll is undone there, and
+		-- DamageService never ragdolls a character with Death set.
+		self:_layBodyDown(character)
 
 		-- The party learns of the fall at once: the teammate is on the
 		-- floor either way, and a revive gets its own notification.
@@ -789,8 +916,8 @@ function LifeService.AddLife(self: typeof(LifeService), player: Player)
 	self:_setLives(player, math.min(entry.current + 1, entry.max), entry.max)
 end
 
--- Revive, in EITHER phase. Sequence: fade to black, un-ragdoll (the
--- body gets up), (fully dead only) teleport to the spectated party's
+-- Revive, in EITHER phase. Sequence: fade to black, the body stands up
+-- (_standBodyUp), (fully dead only) teleport to the spectated party's
 -- current room, restore health, fade back, invuln windows, clear death
 -- state, lives back to 1. A DOWNED player stands up IN PLACE: the body is
 -- right there and nothing spilled, so there is nothing to teleport to or
@@ -849,7 +976,8 @@ function LifeService.Revive(self: typeof(LifeService), player: Player)
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 
-	if RagdollService and character then
+	if character then
+		self:_standBodyUp(character)
 		RagdollService:Unragdoll(character)
 	end
 
@@ -872,18 +1000,63 @@ function LifeService.Revive(self: typeof(LifeService), player: Player)
 	self.OnPlayerRevived:Fire(player)
 	PlayerNetwork.PlayerRevived.FireAll(userId)
 
-	if character then
-		-- Two windows, not one: the revive cinematic is a Cutscene (no
-		-- highlight; the fade and the stand-up are the feedback) and the
-		-- grace after it is Combat (highlight on, like a life loss). The
-		-- service keeps the UNION open, so the cutscene window closing never
-		-- cuts the grace short, and the reason flips to Combat the moment
-		-- only the grace remains.
-		InvulnerabilityService:ApplyTo(character, REVIVE_CUTSCENE_DURATION, "Cutscene")
-		InvulnerabilityService:ApplyTo(character, REVIVE_CUTSCENE_DURATION + POST_LIFE_LOSS_INVULN_SECONDS, "Combat")
-	end
+	-- THE REVIVE SEQUENCE (2026-12-03; a 0.5 s stand-up before). Out of the
+	-- black fade, where the body now stands:
+	--   0 s    a green shockwave rolls out from the spot (the Earth Summoning
+	--          Horn's ring, green and slowed: RelicGimmickFXController
+	--          "ReviveWave", which also turns the reviving player's screen
+	--          edges green), the Health Orb's heal flourish plays on them,
+	--          and they are highlighted invulnerable;
+	--   0.5 s  the perfect-dodge burst on the spot, and the body is gone (it
+	--          is put into the landing's first frame, 25 studs up);
+	--   1 s    they FALL IN, exactly as on joining the dungeon
+	--          (LandingService.RunReviveLanding: its animation, impact burst,
+	--          sound and control lock).
+	-- Nothing can be done until they have landed: the Death attribute holds
+	-- the controls for the first half second and the landing's own lock for
+	-- the rest. Invulnerable throughout, with the highlight, and for the
+	-- usual grace after.
+	local landingService = Blitz.OptionalService("LandingService")
+	local sequenceSeconds = REVIVE_BURST_SECONDS + REVIVE_FALL_HOLD_SECONDS + REVIVE_FALL_SECONDS
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if character and root and root:IsA("BasePart") then
+		InvulnerabilityService:ApplyTo(character, sequenceSeconds + POST_LIFE_LOSS_INVULN_SECONDS, "Combat")
+		local floor = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+		RelicNetwork.GimmickEffect.FireAll({
+			Kind = REVIVE_WAVE_KIND,
+			Caster = player,
+			Target = nil,
+			From = floor,
+			To = floor,
+			Radius = REVIVE_WAVE_RADIUS_STUDS,
+			Duration = sequenceSeconds,
+			StartTime = workspace:GetServerTimeNow(),
+		})
+		local dropService = Blitz.OptionalService("DropService")
+		if dropService then
+			dropService:PlayOrbPickupVFX(player, REVIVE_HEAL_DROP_TYPE)
+		end
 
-	task.wait(REVIVE_CUTSCENE_DURATION)
+		task.wait(REVIVE_BURST_SECONDS)
+		if character.Parent and root.Parent then
+			-- THE PLAYER'S OWN PERFECT-DODGE BURST, by the event that plays it
+			-- on a real perfect dodge (RelicController: the same prefab, size,
+			-- counts and blink of the body), so it cannot differ from one.
+			RelicNetwork.PerfectDodgeBurst.FireAll(player)
+			-- A little dust off the floor under it: they have jumped.
+			emitVFXPart(REVIVE_DUST_VFX, root.CFrame, nil, {
+				GroundSnapDistance = REVIVE_DUST_SNAP_STUDS,
+				Scale = REVIVE_DUST_SCALE,
+			})
+		end
+		if landingService then
+			landingService:RunReviveLanding(player, REVIVE_FALL_HOLD_SECONDS)
+		else
+			task.wait(REVIVE_FALL_HOLD_SECONDS)
+		end
+	else
+		task.wait(REVIVE_CUTSCENE_DURATION)
+	end
 
 	if character then
 		character:SetAttribute(Attributes.Death, false)

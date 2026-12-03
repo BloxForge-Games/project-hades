@@ -2,7 +2,18 @@
 --[[
      Module: TombstoneController.lua
      Description:
-     Client-side death-marker renderer. Observes LifeController.DeathState
+     Client-side death-marker renderer. THE MARKER IS A SOUL WISP since
+     2026-12-03 (a gravestone before; the names here still say
+     "tombstone"): a small pale flame floating where the player fell, their
+     name over it and a thin thread running down into the floor (the Soul
+     Broker's hold on it: the paid revive buys it back). ITS NAME SHOWS
+     ONLY UP CLOSE: the label is clear until the local player comes within
+     NAME_SHOW_STUDS, fades in, and fades out again as they leave. (For a
+     few hours the dead player's relics lay in a ring round it; removed
+     the same day, the user's call.) The wisp is a placeholder
+     built here; a Model named SoulWisp under GameAssets.Tombstones (with a
+     PrimaryPart) is used in its place once one is made.
+     Observes LifeController.DeathState
      (entries carry phase, deathPosition, diedAtServerTime and, once the
      revive window has closed, fullyDiedAtServerTime) and spawns / tweens
      / destroys a tombstone instance locally per FULLY dead player. A
@@ -54,23 +65,30 @@ local TombstoneController = {
 
 --[ Tuning ]--
 
--- Name of the prefab Model (or Part) under ReplicatedStorage.GameAssets
--- that gets cloned per dead player. If absent, the placeholder Part below
--- is used. Swap to the real asset name when authored.
-local TOMBSTONE_PREFAB_NAME = "Default"
+-- The authored wisp, when there is one: a Model with a PrimaryPart under
+-- GameAssets.Tombstones. A TextLabel named PlayerName anywhere in it gets
+-- the player's name.
+local WISP_PREFAB_NAME = "SoulWisp"
 
--- Placeholder visuals — used only when the prefab above isn't present.
--- Delete once the real asset lands.
-local TOMBSTONE_FALLBACK_SIZE = Vector3.new(2, 4, 1)
-local TOMBSTONE_FALLBACK_COLOR = Color3.fromRGB(80, 80, 80)
-local TOMBSTONE_FALLBACK_MATERIAL = Enum.Material.Slate
+-- The placeholder wisp.
+local WISP_COLOR = Color3.fromRGB(150, 215, 255)
+local WISP_CORE_STUDS = 1.1
+-- How high over the floor it floats, how long it takes to rise there, and
+-- its slow bob once it has.
+local WISP_HEIGHT_STUDS = 3.2
+local WISP_RISE_SECONDS = 1
+local WISP_BOB_STUDS = 0.25
+local WISP_BOB_SECONDS = 1.6
+local WISP_LIGHT_RANGE = 10
+local WISP_THREAD_WIDTH = 0.08
+local WISP_NAME_OFFSET_STUDS = 1.6
 
--- Rise animation: tombstone spawns this many studs below its final ground
--- position and tweens upward over RISE_DURATION seconds. Mirrors the
--- RelicMachine vending drop pattern (raycast down to find ground, then
--- animate from offset to settled).
-local TOMBSTONE_RISE_DURATION = 1
-local TOMBSTONE_RISE_OFFSET = 5
+-- THE NAME: shown while the local player is this close (flat distance),
+-- over this long each way, checked this often.
+local NAME_SHOW_STUDS = 14
+local NAME_FADE_SECONDS = 0.35
+local NAME_CHECK_SECONDS = 0.15
+local NAME_STROKE_TRANSPARENCY = 0.4
 
 -- Delay from the moment of FULL death (the revive window closing) to the
 -- start of the rise tween. Sized so the marker only appears AFTER the
@@ -117,37 +135,113 @@ TombstoneController._pendingTokens = {} :: { [number]: any }
 
 --[ Helpers ]--
 
--- Either clones ReplicatedStorage.GameAssets[TOMBSTONE_PREFAB_NAME] or
--- builds a placeholder Part. Returns (instance, animTarget). animTarget
--- is the BasePart whose CFrame we tween — for a Part it's the part
--- itself, for a Model it's the PrimaryPart (rest of the model must be
--- welded to it). Models without a PrimaryPart return animTarget=nil and
--- the caller skips the tween.
-local function buildTombstoneInstance(displayName: string): (Instance, BasePart?)
+local function quiet(part: BasePart)
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+end
+
+-- The wisp at `floor`: the authored one, else the placeholder. Returns the
+-- model and the part that floats (tweened by the caller).
+local function buildWisp(displayName: string, floor: Vector3): (Model, BasePart?)
 	local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
-	local prefab = gameAssets and gameAssets.Tombstones:FindFirstChild(TOMBSTONE_PREFAB_NAME)
-
-	if prefab then
+	local folder = gameAssets and gameAssets:FindFirstChild("Tombstones")
+	local prefab = folder and folder:FindFirstChild(WISP_PREFAB_NAME)
+	if prefab and prefab:IsA("Model") and prefab.PrimaryPart then
 		local clone = prefab:Clone()
-		clone.Tombstone.NameTag.PlayerName.Text = displayName
-
+		for _, descendant in clone:GetDescendants() do
+			if descendant:IsA("TextLabel") and descendant.Name == "PlayerName" then
+				descendant.Text = displayName
+			end
+		end
+		clone:PivotTo(CFrame.new(floor))
 		return clone, clone.PrimaryPart
 	end
 
-	local part = Instance.new("Part")
-	part.Size = TOMBSTONE_FALLBACK_SIZE
-	part.Color = TOMBSTONE_FALLBACK_COLOR
-	part.Material = TOMBSTONE_FALLBACK_MATERIAL
-	part.Anchored = true
-	part.CanCollide = false
-	part.TopSurface = Enum.SurfaceType.Smooth
-	part.BottomSurface = Enum.SurfaceType.Smooth
+	local model = Instance.new("Model")
+	local core = Instance.new("Part")
+	core.Name = "Core"
+	core.Shape = Enum.PartType.Ball
+	core.Material = Enum.Material.Neon
+	core.Color = WISP_COLOR
+	core.Transparency = 0.15
+	core.Size = Vector3.one * WISP_CORE_STUDS
+	core.CFrame = CFrame.new(floor)
+	quiet(core)
+	core.Parent = model
+	model.PrimaryPart = core
 
-	return part, part
+	local light = Instance.new("PointLight")
+	light.Color = WISP_COLOR
+	light.Range = WISP_LIGHT_RANGE
+	light.Brightness = 1.5
+	light.Parent = core
+
+	local flame = Instance.new("ParticleEmitter")
+	flame.Texture = "rbxasset://textures/particles/fire_main.dds"
+	flame.Color = ColorSequence.new(WISP_COLOR)
+	flame.LightEmission = 1
+	flame.Rate = 18
+	flame.Lifetime = NumberRange.new(0.6, 1)
+	flame.Speed = NumberRange.new(1.5, 2.5)
+	flame.SpreadAngle = Vector2.new(12, 12)
+	flame.Acceleration = Vector3.new(0, 2, 0)
+	flame.EmissionDirection = Enum.NormalId.Top
+	flame.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1.4),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	flame.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.2),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	flame.Parent = core
+
+	-- The thread into the floor: from the flame down to where it will hang.
+	local top = Instance.new("Attachment")
+	top.Parent = core
+	local bottom = Instance.new("Attachment")
+	bottom.Position = Vector3.new(0, -WISP_HEIGHT_STUDS, 0)
+	bottom.Parent = core
+	local thread = Instance.new("Beam")
+	thread.Attachment0 = top
+	thread.Attachment1 = bottom
+	thread.Width0 = WISP_THREAD_WIDTH
+	thread.Width1 = WISP_THREAD_WIDTH
+	thread.FaceCamera = true
+	thread.Color = ColorSequence.new(WISP_COLOR)
+	thread.LightEmission = 1
+	thread.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.3),
+		NumberSequenceKeypoint.new(1, 0.9),
+	})
+	thread.Parent = core
+
+	local tag = Instance.new("BillboardGui")
+	tag.Name = "NameTag"
+	tag.Size = UDim2.fromOffset(200, 28)
+	tag.StudsOffset = Vector3.new(0, WISP_NAME_OFFSET_STUDS, 0)
+	tag.MaxDistance = 150
+	tag.LightInfluence = 0
+	local label = Instance.new("TextLabel")
+	label.Name = "PlayerName"
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.GothamBold
+	label.Text = displayName
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.TextSize = 16
+	-- Clear until someone is near (see NAME_SHOW_STUDS).
+	label.TextTransparency = 1
+	label.TextStrokeTransparency = 1
+	label.Parent = tag
+	tag.Parent = core
+
+	return model, core
 end
 
--- Destroys the local tombstone for userId if one exists, clears the
--- pending-spawn token so any in-flight task.delay aborts. Idempotent.
 function TombstoneController._destroyTombstone(self: typeof(TombstoneController), userId: number)
 	-- Invalidate any pending spawn for this userId.
 	self._pendingTokens[userId] = nil
@@ -160,10 +254,11 @@ function TombstoneController._destroyTombstone(self: typeof(TombstoneController)
 	self._tombstones[userId] = nil
 end
 
--- Builds + positions + tweens the tombstone in place. Called either
--- immediately (late joiner past the spawn delay) or from the delayed
--- spawn closure. No-op if a tombstone for this userId already exists
--- (defensive against double-spawn races).
+-- Builds the marker in place: the wisp rising from the floor to where it
+-- floats, and the relics round it. Called either immediately (late joiner
+-- past the spawn delay) or from the delayed spawn closure. No-op if a
+-- marker for this userId already exists (defensive against double-spawn
+-- races).
 function TombstoneController._spawnTombstone(
 	self: typeof(TombstoneController),
 	userId: number,
@@ -186,42 +281,73 @@ function TombstoneController._spawnTombstone(
 	local rayParams = getGroundRaycastParams(character)
 	local hit = workspace:Raycast(deathPosition, Vector3.new(0, -50, 0), rayParams)
 	local groundY = hit and hit.Position.Y or (deathPosition.Y - 3)
+	local floor = Vector3.new(deathPosition.X, groundY, deathPosition.Z)
 
-	-- Name tag (DisplayName, fall back to Name). For destroyed/missing
-	-- players we still render the marker but skip the label.
 	local displayName = player.DisplayName ~= "" and player.DisplayName or player.Name
 
-	local tombstone, animTarget = buildTombstoneInstance(displayName)
-	tombstone.Name = "Tombstone_" .. userId
+	local marker = Instance.new("Model")
+	marker.Name = "SoulWisp_" .. userId
 
-	local size = (animTarget and animTarget.Size) or TOMBSTONE_FALLBACK_SIZE
-	local finalY = groundY + size.Y / 2
-	local startY = finalY - TOMBSTONE_RISE_OFFSET
+	local wisp, floater = buildWisp(displayName, floor)
+	wisp.Name = "Wisp"
+	wisp.Parent = marker
 
-	local finalCFrame = CFrame.new(deathPosition.X, finalY - 1.5, deathPosition.Z)
-	local startCFrame = CFrame.new(deathPosition.X, startY, deathPosition.Z)
+	marker.Parent = getTombstoneContainer()
+	self._tombstones[userId] = marker
 
-	-- Seat at start before parenting so the rise isn't visible as a
-	-- snap-then-tween.
-	if tombstone:IsA("BasePart") then
-		tombstone.CFrame = startCFrame
-	else
-		(tombstone :: PVInstance):PivotTo(startCFrame)
+	-- It rises out of the floor to where it floats, then bobs there.
+	if floater then
+		local hover = CFrame.new(floor + Vector3.new(0, WISP_HEIGHT_STUDS, 0))
+		local rise = TweenService:Create(
+			floater,
+			TweenInfo.new(WISP_RISE_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			{ CFrame = hover }
+		)
+		rise.Completed:Once(function()
+			if floater.Parent then
+				TweenService:Create(
+					floater,
+					TweenInfo.new(WISP_BOB_SECONDS, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+					{ CFrame = hover + Vector3.new(0, WISP_BOB_STUDS, 0) }
+				):Play()
+			end
+		end)
+		rise:Play()
 	end
 
-	tombstone.Parent = getTombstoneContainer()
-	self._tombstones[userId] = tombstone
-
-	-- Rise tween. Skipped for Models without a PrimaryPart (no anchor
-	-- to drive); they just snap to final position.
-	if animTarget then
-		TweenService:Create(
-			animTarget,
-			TweenInfo.new(TOMBSTONE_RISE_DURATION, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-			{ CFrame = finalCFrame }
-		):Play()
-	elseif tombstone:IsA("Model") then
-		tombstone:PivotTo(finalCFrame)
+	-- Its name, only while the local player is near (see NAME_SHOW_STUDS).
+	local labels: { TextLabel } = {}
+	for _, descendant in marker:GetDescendants() do
+		if descendant:IsA("TextLabel") and descendant.Name == "PlayerName" then
+			descendant.TextTransparency = 1
+			descendant.TextStrokeTransparency = 1
+			table.insert(labels, descendant)
+		end
+	end
+	if #labels > 0 then
+		task.spawn(function()
+			local shown = false
+			local fade = TweenInfo.new(NAME_FADE_SECONDS, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+			while marker.Parent do
+				local localCharacter = Players.LocalPlayer.Character
+				local localRoot = localCharacter and localCharacter:FindFirstChild("HumanoidRootPart")
+				local near = false
+				if localRoot and localRoot:IsA("BasePart") then
+					local offset = localRoot.Position - floor
+					near = Vector3.new(offset.X, 0, offset.Z).Magnitude <= NAME_SHOW_STUDS
+				end
+				if near ~= shown then
+					shown = near
+					for _, label in labels do
+						TweenService:Create(label, fade, {
+							TextTransparency = if near then 0 else 1,
+							TextStrokeTransparency = if near then NAME_STROKE_TRANSPARENCY else 1,
+						}):Play()
+					end
+				end
+				task.wait(NAME_CHECK_SECONDS)
+			end
+		end)
 	end
 end
 

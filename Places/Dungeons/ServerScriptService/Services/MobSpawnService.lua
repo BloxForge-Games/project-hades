@@ -11,6 +11,7 @@ local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local Difficulty = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Difficulty)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 -- DungeonService is never required here: consumers reach it through
@@ -887,6 +888,15 @@ function MobSpawnService.StartMinibossWaves(self: typeof(MobSpawnService), room)
 
 	-- Cancel any existing waves for this room first (defensive).
 	self:StopMinibossWaves(room)
+
+	-- NIGHTMARE ONLY (2026-12-02, the user's call): on every other tier a
+	-- miniboss or boss fight is the encounter alone, with no small mobs
+	-- trickling in beside it. (They came on every tier before.)
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	local run = dungeonService and dungeonService:GetRun()
+	if not run or run.difficulty ~= Difficulty.Nightmare then
+		return
+	end
 
 	-- The wave loop appends to the room list; make sure it exists even when
 	-- the miniboss itself was placed some other way.

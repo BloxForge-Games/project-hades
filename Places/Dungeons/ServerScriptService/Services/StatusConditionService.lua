@@ -17,9 +17,8 @@
 	  * Chill / Shock / Paint: one shared instance per mob, refresh by
 	    anyone. CoilShocked: one shared instance, alongside Shock.
 
-	REDIRECTS (decided per APPLICATION, owner-relic gated; only Black Flame
-	also needs an aura, because only its card names one):
-	  Burn   -> BlackFlame    (Flame Ronin Katana)
+	REDIRECTS (decided per APPLICATION, owner-relic gated):
+	  Burn   -> BlackFlame    unconditional      (Flame Ronin Katana)
 	  Poison -> NoxiousVenom  unconditional      (Skeletal Scythe)
 	  Shock  -> CoilShocked   unconditional      (Deluxe Coil Gun)
 	Redirected, never doubled — the upgraded status lands INSTEAD of the
@@ -77,6 +76,7 @@ local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attrib
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
 local AuraNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.AuraNames)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
+local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.forEachEnemyInRadius)
 local ElementTrees = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ElementTrees)
 local enchantmentTier = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.enchantmentTier)
 local StatusConditionData = require(ReplicatedStorage.Submodules.Core.Shared.Data.StatusConditionData)
@@ -224,8 +224,10 @@ local STATUS_REDIRECTS: { [string]: { to: string, relicName: string, aura: strin
 }
 
 -- Ice Breaker: applying Chill to an already-Chilled mob CONSUMES the Chill
--- and Shatters for a flat per-level burst. Keep in sync with RelicData.
-local ICE_BREAKER_DAMAGE_PER_LEVEL = 45
+-- and Shatters for a flat per-level burst. Keep in sync with RelicData
+-- (35 since its 2026-11-02 pass; this copy stayed at 45 until the
+-- 2026-11-28 audit, so the Shatter dealt more than its card said).
+local ICE_BREAKER_DAMAGE_PER_LEVEL = 35
 
 -- (Staff of Azure Ever Ice's Shatter AoE half was cut in the 2026-09
 -- un-gating pass; its Chill chance lives in _sumApplierChances below and
@@ -507,6 +509,14 @@ local function playApplyVFX(vfxName: string?, hrp: BasePart)
 	GameClock.Debris(burst, APPLY_VFX_LIFETIME)
 end
 
+-- A status sound's volume, of the one authored on its asset (2026-11-28).
+-- Freeze is Chill's: it plays on every enemy the Ice Dragon's blast, the
+-- Ice Arrow or a Frost Zone Chills, and at full it drowned those effects'
+-- own sounds (it read as "the dragon's impact is too loud").
+local STATUS_SOUND_VOLUME_SCALE: { [string]: number } = {
+	Freeze = 0.4,
+}
+
 -- Plays the status's proc sting at the mob. The clone is CACHED on the HRP
 -- rather than cloned per proc.
 local function playStatusSound(status: string, soundName: string?, hrp: BasePart)
@@ -532,6 +542,7 @@ local function playStatusSound(status: string, soundName: string?, hrp: BasePart
 			return
 		end
 		sound = template:Clone() :: Sound
+		sound.Volume *= STATUS_SOUND_VOLUME_SCALE[soundName] or 1
 		sound.Parent = hrp
 	end
 
@@ -644,6 +655,15 @@ function StatusConditionService:IsStatusActive(model: Model, status: string): bo
 	return model:GetAttribute(STATUS_ATTRIBUTE_PREFIX .. status) == true
 end
 
+-- How many instances of a STACKABLE `status` (Death Venom) `player` has on
+-- `model`; 0 for none, or for a status that does not stack.
+function StatusConditionService:GetStackCount(model: Model, status: string, player: Player): number
+	local entry = self._active[model]
+	local stacks = entry and entry[status]
+	local stack = if type(stacks) == "table" then stacks[player.UserId] else nil
+	return if type(stack) == "table" then #stack else 0
+end
+
 local function anyFamilyAttribute(model: Model, family: { [string]: boolean }): boolean
 	if not model then
 		return false
@@ -673,6 +693,23 @@ end
 -- other relic hit (2026-11-04). Breakable is a component reached at call
 -- time (it requires services that require this one).
 local BURST_BREAK_RADIUS = 3
+-- The authored detonation (GameAssets.VFX.RelicFX.BlackFlameDetonation)
+-- gathers for this long before it blows: the damage waits for it
+-- (2026-11-26; RelicGimmickFXController plays the prefab at once).
+local BLACK_FLAME_WINDUP_SECONDS = 0.3
+-- The detonation is an explosion (2026-11-26; it only spent the burn on
+-- its one target before): every OTHER enemy within detonateRadius takes
+-- detonateSplash of the detonated damage. It no longer spreads Black
+-- Flame to them, and a player can detonate each enemy only once per
+-- detonateCooldown (both 2026-11-27: the chain through a pack and a crit
+-- build cashing out every fresh burn were too strong). Flame Ronin
+-- Katana's data row.
+local BLACK_FLAME_DEFAULT_RADIUS = 7
+local BLACK_FLAME_DEFAULT_SPLASH = 0.5
+local BLACK_FLAME_DEFAULT_COOLDOWN = 1
+-- When each player (UserId) last detonated each enemy (weak: an enemy's
+-- entry goes with it).
+local lastDetonatedAt: { [Model]: { [number]: number } } = setmetatable({}, { __mode = "k" }) :: any
 local function hitBreakablesAt(player: Player?, position: Vector3)
 	local breakable = ServerScriptService:FindFirstChild("Components")
 		and ServerScriptService.Components:FindFirstChild("Breakable")
@@ -690,6 +727,14 @@ function StatusConditionService:DetonateBlackFlame(sourcePlayer: Player, model: 
 		return 0
 	end
 	local now = GameClock.Now()
+	local roninRow = (RelicData :: any)[RelicNames["Flame Ronin Katana"]]
+	local roninData = (roninRow and roninRow.data) or {}
+	local detonated = lastDetonatedAt[model]
+	local last = detonated and detonated[sourcePlayer.UserId]
+	if last and now - last < (tonumber(roninData.detonateCooldown) or BLACK_FLAME_DEFAULT_COOLDOWN) then
+		-- The burn keeps ticking; a later crit sets it off.
+		return 0
+	end
 	local total = 0
 	local color: Color3? = nil
 	for _, record: StatusRecord in table.clone(stack) :: { StatusRecord } do
@@ -703,22 +748,49 @@ function StatusConditionService:DetonateBlackFlame(sourcePlayer: Player, model: 
 	if total <= 0 then
 		return 0
 	end
-	-- The DoT path (isStatusConditionDamage), as a tick lands: the number
-	-- is already the burn's, not a hit to amplify again.
-	DamageService:TakeDamage(sourcePlayer, humanoid, total, false, true, nil, nil, nil, color)
+	if not detonated then
+		detonated = {}
+		lastDetonatedAt[model] = detonated
+	end
+	detonated[sourcePlayer.UserId] = now
+	local radius: number = tonumber(roninData.detonateRadius) or BLACK_FLAME_DEFAULT_RADIUS
+	local splash: number = total * (tonumber(roninData.detonateSplash) or BLACK_FLAME_DEFAULT_SPLASH)
 	local hrp = model:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if hrp then
-		hitBreakablesAt(sourcePlayer, hrp.Position)
+	local center = hrp and hrp.Position
+	if center then
 		RelicNetwork.GimmickEffect.FireAll({
 			Kind = "BlackBurst",
 			Caster = sourcePlayer,
-			From = hrp.Position,
-			To = hrp.Position,
-			Radius = 5,
+			From = center,
+			To = center,
+			Radius = radius,
 			Duration = 0,
 			StartTime = GameClock.Now(),
 		})
 	end
+	-- The burn is already spent above; its damage lands as the blast does.
+	GameClock.Delay(BLACK_FLAME_WINDUP_SECONDS, function()
+		if humanoid.Parent and humanoid.Health > 0 then
+			-- The DoT path (isStatusConditionDamage), as a tick lands: the
+			-- number is already the burn's, not a hit to amplify again.
+			DamageService:TakeDamage(sourcePlayer, humanoid, total, false, true, nil, nil, nil, color)
+		end
+		if not center then
+			return
+		end
+		hitBreakablesAt(sourcePlayer, center)
+		if not sourcePlayer.Parent then
+			return
+		end
+		forEachEnemyInRadius(center, radius, function(other: Model, otherHumanoid: Humanoid)
+			if other == model or otherHumanoid.Health <= 0 then
+				return
+			end
+			if splash > 0 then
+				DamageService:TakeDamage(sourcePlayer, otherHumanoid, splash, false, true, nil, nil, nil, color)
+			end
+		end)
+	end)
 	return total
 end
 

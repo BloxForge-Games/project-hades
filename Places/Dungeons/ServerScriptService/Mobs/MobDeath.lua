@@ -203,13 +203,13 @@ local FUSE_BOMBS: BombSpec = {
 -- Poison on everything inside every tick. LIMIT bounds live clouds PER
 -- PLAYER, same shape as the pumpkin cap. The card shows the duration
 -- (RelicData) and the visual scales with the radius.
-local MOB_BOMB_CLOUD_DURATION = 3
+local MOB_BOMB_CLOUD_DURATION = 5 -- 3 until 2026-12-03
 local MOB_BOMB_CLOUD_TICK_SECONDS = 1
 -- 7 studs since 2026-10-30 (10 before; cloud and hit area both -30%).
 local MOB_BOMB_CLOUD_RADIUS = 7
 -- The radius the PoisonCloud VFX asset was authored at.
 local MOB_BOMB_CLOUD_VFX_AUTHORED_RADIUS = 7
-local MOB_BOMB_CLOUD_LIMIT = 3
+local MOB_BOMB_CLOUD_LIMIT = 5 -- 3 until 2026-12-03
 local MOB_BOMB_CLOUD_FADE_SECONDS = 1.5
 
 --[ Module ]--
@@ -273,9 +273,6 @@ end
 
 --[ Kill credit ]--
 
--- Makes each Attributes.KillPunch write a new value.
-local killPunchCount = 0
-
 -- The player whose hit killed this mob (the SlainBy stamp), while they
 -- are still here with a character. nil for a non-player death (a room
 -- despawn, a trap with no owner) or a killer who left.
@@ -299,19 +296,8 @@ function MobDeath.GrantKill(context: Context)
 		ExpRewardService:GrantKill(context.enemyType, rewardMultiplier(context.model))
 	end
 
-	-- The kill jolt (Attributes.KillPunch): the killer's own client only,
-	-- and only when a weapon hit did it, not a spell, a status or a relic.
-	local killer = MobDeath.ResolveKiller(context.model)
-	if
-		killer
-		and DamageService
-		and DamageService:LastHitWasWeapon(context.model, killer.Name, ASSIST_WINDOW_SECONDS)
-	then
-		killPunchCount += 1
-		local enemyType = context.enemyType
-		local big = enemyType == EnemyType.Elite or enemyType == EnemyType.Miniboss or enemyType == EnemyType.Boss
-		killer:SetAttribute(Attributes.KillPunch, tostring(killPunchCount) .. "|" .. (if big then "Big" else ""))
-	end
+	-- (The kill jolt, Attributes.KillPunch on the killer for a weapon
+	-- takedown, was removed 2026-12-02: CameraShakeController.)
 end
 
 --[ Lobbed bombs ]--

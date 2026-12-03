@@ -35,6 +35,7 @@ local WeaponData = require(ReplicatedStorage.Submodules.Core.Shared.Data.WeaponD
 local computeWeaponDamage = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.computeWeaponDamage)
 local ArcaneService = require(ServerScriptService.Services.ArcaneService)
 local helpers = require(script.Parent.Lib.gimmickHelpers)
+local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local relicTriggers = require(script.Parent.Lib.relicTriggers)
 local relicShots = require(script.Parent.Lib.relicShots)
 
@@ -72,18 +73,21 @@ local function restoreMana(player: Player)
 	ArcaneService:SetPlayerArcaneData(player, math.min(data.mana + data.maxMana * fraction, data.maxMana), data.maxMana)
 end
 
--- Once per swing, only when it connected with something.
-function Neutral.onMeleeSwing(
-	player: Player,
-	_origin: Vector3,
-	_look: Vector3,
-	_swingDamage: number,
-	connected: boolean,
-	_weaponType: string?
-)
-	if connected then
-		restoreMana(player)
+-- Once per swing that hits an ENEMY (audit 2026-11-28: it answered the
+-- swing's "connected" flag, which a pot or a crate sets too, so breaking
+-- props refilled Mana). The latch makes a swing through several enemies
+-- one restore.
+local MELEE_RESTORE_LATCH_SECONDS = 0.1
+local lastMeleeRestore: { [Player]: number } = {}
+
+function Neutral.onMeleeHit(player: Player, _model: Model, _damage: number)
+	local now = GameClock.Now()
+	local last = lastMeleeRestore[player]
+	if last and now - last < MELEE_RESTORE_LATCH_SECONDS then
+		return
 	end
+	lastMeleeRestore[player] = now
+	restoreMana(player)
 end
 
 -- Once per gun shot that lands.
@@ -120,7 +124,7 @@ local function paintballHit(player: Player, target: Model?, weaponName: string)
 	if not target or not humanoid or humanoid.Health <= 0 or target:GetAttribute(Attributes.Invulnerable) == true then
 		return
 	end
-	local damage = math.max(math.round(gunDamage(player, weaponName) * helpers.data(PAINTBALL, "shotShare", 1)), 1)
+	local damage = math.max(math.round(gunDamage(player, weaponName) * helpers.data(PAINTBALL, "shotShare", 0.75)), 1)
 	helpers.takeDamage(player, humanoid, damage, true, false, false)
 end
 
@@ -132,7 +136,7 @@ local function countPaintball(player: Player, origin: Vector3, direction: Vector
 		relicTriggers.set(player, PAINTBALL, false)
 		return
 	end
-	local needed = helpers.data(PAINTBALL, "everyShots", 4)
+	local needed = helpers.data(PAINTBALL, "everyShots", 2)
 	local count = (paintballShots[player] or 0) + 1
 	if count >= needed then
 		count = 0
@@ -175,6 +179,7 @@ function Neutral.onWeaponStowed(player: Player, lane: string)
 end
 
 function Neutral.onPlayerRemoved(player: Player)
+	lastMeleeRestore[player] = nil
 	volleyballShots[player] = nil
 	paintballShots[player] = nil
 end

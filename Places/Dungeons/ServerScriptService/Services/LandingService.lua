@@ -407,6 +407,55 @@ function LandingService._runPlayerLanding(self: typeof(LandingService), player: 
 	end)
 end
 
+-- A REVIVE'S FALL-IN (2026-12-03, LifeService.Revive): the join landing's
+-- own animation, impact burst, sound and control lock, where the character
+-- stands. It is put into the frozen first frame at once (the pose is 25
+-- studs up, so the body is gone from the spot), held there for
+-- `holdSeconds`, then dropped. Blocks until it has landed and the controls
+-- are back; false when the character went away. Unlike the join landing
+-- it teleports nobody, drops no vending machine and does not mark the
+-- player as landed.
+function LandingService.RunReviveLanding(self: typeof(LandingService), player: Player, holdSeconds: number): boolean
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local hrp = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not character or not humanoid or not hrp then
+		return false
+	end
+	character:SetAttribute(Attributes.Landing, true)
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	local animationsFolder = ReplicatedStorage.GameAssets:FindFirstChild("Animations")
+	local landAnimation = animationsFolder and animationsFolder:FindFirstChild("LandingAnimation")
+	local track = animator and landAnimation and animator:LoadAnimation(landAnimation)
+	if track then
+		track.Priority = Enum.AnimationPriority.Action4
+		track:Play(0, 1, 0)
+	end
+	-- Controls locked and the cinematic bars up, as on a join.
+	DungeonNetwork.LandingStart.Fire(player, hrp.CFrame)
+
+	task.wait(holdSeconds)
+	if not character.Parent or not hrp.Parent then
+		DungeonNetwork.LandingEnd.Fire(player)
+		return false
+	end
+	if track then
+		track:AdjustSpeed(LANDING_DROP_SPEED)
+	end
+	task.delay(LANDING_IMPACT_DELAY, function()
+		if character.Parent then
+			self:_onLandingImpact(player)
+			DungeonNetwork.LandingImpact.FireAll(player)
+		end
+	end)
+	task.wait(LANDING_DURATION)
+	if character.Parent then
+		character:SetAttribute(Attributes.Landing, nil)
+	end
+	DungeonNetwork.LandingEnd.Fire(player)
+	return character:IsDescendantOf(game)
+end
+
 function LandingService._onLandingImpact(_self: typeof(LandingService), player: Player)
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?

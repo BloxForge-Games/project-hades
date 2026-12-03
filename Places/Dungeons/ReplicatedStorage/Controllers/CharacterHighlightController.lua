@@ -107,6 +107,27 @@ local DAMAGE_COLOR = Color3.fromRGB(255, 0, 0)
 local HEAL_COLOR = Color3.fromRGB(85, 255, 127)
 local DAMAGE_HOLD = 0.15
 local DAMAGE_FADE = 0.25
+-- PICKUP FLASH (2026-11-28): the local player's body glows in the colour
+-- of what they just gained -- gold for Coins, green for a heal, blue for
+-- Mana (DropIndicatorController). It fades IN over PICKUP_IN to
+-- PICKUP_PEAK_TRANSPARENCY (softer than the damage flash), holds for
+-- PICKUP_HOLD and fades out over PICKUP_FADE. A pickup of the same colour
+-- while one is up only extends the hold, so a stream of coins is one
+-- steady glow and not a strobe. It sits under the damage flash.
+local PICKUP_PEAK_TRANSPARENCY = 0.35 -- 0.55 before: read too faint
+-- SMOOTHED (2026-11-28): the glow is a STRENGTH that eases toward 1 while
+-- a pickup holds it up and toward 0 after, never set outright, so a
+-- pickup landing mid-fade climbs back from where the glow is instead of
+-- jumping to the peak; and its colour blends to a new pickup's colour
+-- over PICKUP_COLOR_BLEND instead of switching. (0.08 in, 0.12 hold, 0.3
+-- out, linear, before.)
+local PICKUP_IN = 0.18
+local PICKUP_HOLD = 0.12
+local PICKUP_FADE = 0.5
+local PICKUP_COLOR_BLEND = 0.15
+-- The longest step one frame may take (the resolver skips this layer
+-- while a damage flash shows).
+local PICKUP_MAX_STEP = 0.1
 
 -- Transparency of a damage flash ending at `endAt`, at `now`.
 local function damageFlashTransparency(endAt: number, now: number): number
@@ -160,6 +181,12 @@ local OTHER_DOWNED_HIGHLIGHT_NAME = "DownedHighlight"
 -- The teammate tween: far -> near over the pulse, reversed, forever.
 local DOWNED_TWEEN_INFO =
 	TweenInfo.new(DOWNED_PULSE_SECONDS, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+
+-- A teammate's damage flash (_bindOtherCharacter): the local flash's hold,
+-- then its ease-in fade.
+local OTHER_DAMAGE_HIGHLIGHT_NAME = "DamageHighlight"
+local OTHER_DAMAGE_TWEEN_INFO =
+	TweenInfo.new(DAMAGE_FADE, Enum.EasingStyle.Quad, Enum.EasingDirection.In, 0, false, DAMAGE_HOLD)
 
 -- The same breath for the local resolver, which sets the value per tick
 -- instead of tweening: far at the start of each cycle, near at its middle.
@@ -347,6 +374,14 @@ local CharacterHighlightController = {
 	_playerInvulnIntensity = 0,
 	_playerDamageFlashEndAt = nil :: number?,
 	_playerDodgeStartAt = nil :: number?,
+	-- The pickup flash: its colour, when it began and when its hold ends.
+	_playerPickupFlash = nil :: {
+		color: Color3,
+		targetColor: Color3,
+		strength: number,
+		holdUntil: number,
+		lastAt: number,
+	}?,
 	_playerDeathStartAt = nil :: number?,
 	_playerDownedStartAt = nil :: number?,
 }
@@ -436,6 +471,21 @@ function CharacterHighlightController._registerMob(self: typeof(CharacterHighlig
 		mob:GetAttributeChangedSignal(MOB_ATTACK_ATTRIBUTE):Connect(function()
 			data.attackActive = mob:GetAttribute(MOB_ATTACK_ATTRIBUTE) == true
 		end)
+		-- ALL damage flashes red (2026-12-01): any drop in the mob's health,
+		-- whatever dealt it. RequestDamageFlash only arrives with a hit's
+		-- Combat.DamageVFX, which status ticks (Burn, Poison, ...) and other
+		-- sparkless damage never send, so those left the mob unlit. Silent:
+		-- the hit sound stays with RequestDamageFlash, one per real hit.
+		local humanoid = mob:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			local previousHealth = humanoid.Health
+			humanoid.HealthChanged:Connect(function(health: number)
+				if health < previousHealth and self._mobRegistry[mob] == data then
+					data.damageFlashEndAt = GameClock.Now() + DAMAGE_HOLD + DAMAGE_FADE
+				end
+				previousHealth = health
+			end)
+		end
 		-- Into the shared occlusion pass, on the head.
 		OcclusionController:Track(mob, head)
 
@@ -455,6 +505,25 @@ function CharacterHighlightController._registerMob(self: typeof(CharacterHighlig
 			end
 		end)
 	end)
+end
+
+-- Public: the local player's pickup flash in `color` (see PICKUP FLASH).
+function CharacterHighlightController.RequestPickupFlash(self: typeof(CharacterHighlightController), color: Color3)
+	local now = GameClock.Now()
+	local flash = self._playerPickupFlash
+	if flash then
+		-- Already glowing: hold it up and blend to this colour.
+		flash.targetColor = color
+		flash.holdUntil = now + PICKUP_HOLD
+		return
+	end
+	self._playerPickupFlash = {
+		color = color,
+		targetColor = color,
+		strength = 0,
+		holdUntil = now + PICKUP_IN + PICKUP_HOLD,
+		lastAt = now,
+	}
 end
 
 -- Public: request a damage flash for `model`. Called by
@@ -618,6 +687,34 @@ function CharacterHighlightController._resolvePlayerHighlight(
 	end
 	self._playerDamageFlashEndAt = nil
 
+	-- The pickup flash, under the damage flash and over everything else.
+	local pickup = self._playerPickupFlash
+	if pickup then
+		local step = math.clamp(now - pickup.lastAt, 0, PICKUP_MAX_STEP)
+		pickup.lastAt = now
+		if now < pickup.holdUntil then
+			pickup.strength = math.min(1, pickup.strength + step / PICKUP_IN)
+		else
+			pickup.strength = math.max(0, pickup.strength - step / PICKUP_FADE)
+		end
+		if pickup.strength <= 0 and now >= pickup.holdUntil then
+			self._playerPickupFlash = nil
+		else
+			pickup.color = pickup.color:Lerp(pickup.targetColor, math.min(1, step / PICKUP_COLOR_BLEND))
+			-- Smoothstep: the glow eases in and out of both ends.
+			local strength = pickup.strength * pickup.strength * (3 - 2 * pickup.strength)
+			showPlayerLayer(
+				highlight,
+				written,
+				character,
+				pickup.color,
+				1 - (1 - PICKUP_PEAK_TRANSPARENCY) * strength,
+				Enum.HighlightDepthMode.Occluded
+			)
+			return
+		end
+	end
+
 	local occluded = OcclusionController:IsOccluded(character)
 
 	-- Priority 1.5: perfect dodge (white: 1 -> peak over the attack, then
@@ -747,6 +844,51 @@ function CharacterHighlightController._bindOtherCharacter(_self: typeof(Characte
 	end
 	character:GetAttributeChangedSignal(Attributes.Downed):Connect(refreshDowned)
 	refreshDowned()
+
+	-- The damage flash on a TEAMMATE (2026-12-01: all damage flashes red,
+	-- on every screen): any drop in their health. Its own short-lived
+	-- Highlight with the local flash's peak, hold and fade. Skipped while
+	-- the invulnerable or downed highlight is up, which own the slot.
+	task.spawn(function()
+		local humanoid = character:WaitForChild("Humanoid", MOB_HIGHLIGHT_WAIT_TIMEOUT)
+		if not humanoid or not humanoid:IsA("Humanoid") then
+			return
+		end
+		local previousHealth = humanoid.Health
+		humanoid.HealthChanged:Connect(function(health: number)
+			local hurt = health < previousHealth
+			previousHealth = health
+			if
+				not hurt
+				or character:FindFirstChild(OTHER_INVULN_HIGHLIGHT_NAME)
+				or character:FindFirstChild(OTHER_DOWNED_HIGHLIGHT_NAME)
+			then
+				return
+			end
+			local highlight = character:FindFirstChild(OTHER_DAMAGE_HIGHLIGHT_NAME) :: Highlight?
+			if not highlight then
+				local created = Instance.new("Highlight")
+				created.Name = OTHER_DAMAGE_HIGHLIGHT_NAME
+				created.FillColor = DAMAGE_COLOR
+				created.OutlineTransparency = 1
+				created.DepthMode = Enum.HighlightDepthMode.Occluded
+				created.FillTransparency = DAMAGE_PEAK_TRANSPARENCY
+				created.Parent = character
+				highlight = created
+			end
+			local flash = highlight :: Highlight
+			flash.FillTransparency = DAMAGE_PEAK_TRANSPARENCY
+			-- A hit during the fade restarts it: the new tween cancels the
+			-- old, whose Completed then reports Cancelled and leaves it be.
+			local fade = GameClock.Tween(flash, OTHER_DAMAGE_TWEEN_INFO, { FillTransparency = 1 })
+			fade.Completed:Once(function(state: Enum.PlaybackState)
+				if state == Enum.PlaybackState.Completed and flash.Parent then
+					flash:Destroy()
+				end
+			end)
+			fade:Play()
+		end)
+	end)
 end
 
 function CharacterHighlightController._watchOtherPlayers(self: typeof(CharacterHighlightController))
@@ -879,6 +1021,7 @@ function CharacterHighlightController._initHighlightThread(self: typeof(Characte
 	-- A fresh instance: nothing cached, so the first resolve writes it all.
 	self._playerHighlightWritten = {}
 	self._playerDamageFlashEndAt = nil
+	self._playerPickupFlash = nil
 	self._playerDodgeStartAt = nil
 	self._playerDeathStartAt = nil
 	self._playerDownedStartAt = nil

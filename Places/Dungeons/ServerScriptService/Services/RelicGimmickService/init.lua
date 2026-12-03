@@ -75,6 +75,7 @@ local PlayerEventService = require(ServerScriptService.Submodules.Core.Source.Se
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local RelicTriggerData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicTriggerData)
 local relicTriggers = require(script.Lib.relicTriggers)
+local gimmickHelpers = require(script.Lib.gimmickHelpers)
 
 type TreeModule = {
 	onMeleeSwing: ((
@@ -84,13 +85,16 @@ type TreeModule = {
 		swingDamage: number,
 		connected: boolean,
 		weaponType: string?,
-		startedAt: number?
+		startedAt: number?,
+		comboStep: number?
 	) -> ())?,
 	onMeleeHit: ((player: Player, model: Model, damage: number) -> ())?,
 	onDodge: ((player: Player, from: Vector3, to: Vector3) -> ())?,
+	-- The moment a dodge BEGINS (2026-12-01, the Katana's prime).
+	onDodgeStart: ((player: Player) -> ())?,
 	onPerfectDodge: ((player: Player) -> ())?,
 	onSpellCast: ((player: Player, vfxName: string, castCFrame: CFrame?) -> ())?,
-	onSpellHit: ((player: Player, vfxName: string, model: Model) -> ())?,
+	onSpellHit: ((player: Player, vfxName: string, model: Model, hitAt: Vector3?) -> ())?,
 	onStatusTick: ((player: Player, model: Model, status: string) -> ())?,
 	onStatusApplied: ((player: Player, model: Model, status: string) -> ())?,
 	onCrit: ((player: Player, model: Model, isMelee: boolean, dealt: number, isRanged: boolean) -> ())?,
@@ -98,7 +102,7 @@ type TreeModule = {
 	onRangedFire: ((player: Player, origin: Vector3, direction: Vector3, weaponName: string) -> ())?,
 	shotTint: ((player: Player) -> string?)?,
 	onWeaponStowed: ((player: Player, lane: RelicTriggerData.Lane) -> ())?,
-	onAttackHit: ((player: Player, model: Model, isMagic: boolean) -> ())?,
+	onAttackHit: ((player: Player, model: Model, isMagic: boolean, fromGimmick: boolean) -> ())?,
 	onHeartbeat: ((now: number) -> ())?,
 	onTick: ((player: Player) -> ())?,
 	onPlayerRemoved: ((player: Player) -> ())?,
@@ -124,11 +128,12 @@ function RelicGimmickService.OnMeleeSwing(
 	swingDamage: number,
 	connected: boolean,
 	weaponType: string?,
-	startedAt: number?
+	startedAt: number?,
+	comboStep: number?
 )
 	for _, tree in self._trees do
 		if tree.onMeleeSwing then
-			tree.onMeleeSwing(player, origin, look, swingDamage, connected, weaponType, startedAt)
+			tree.onMeleeSwing(player, origin, look, swingDamage, connected, weaponType, startedAt, comboStep)
 		end
 	end
 end
@@ -160,11 +165,14 @@ function RelicGimmickService.OnSpellHit(
 	self: typeof(RelicGimmickService),
 	player: Player,
 	vfxName: string,
-	model: Model
+	model: Model,
+	hitAt: Vector3?
 )
+	-- `hitAt`: where the mob stood as the spell struck (the hit may have
+	-- killed it and taken its body away).
 	for _, tree in self._trees do
 		if tree.onSpellHit then
-			tree.onSpellHit(player, vfxName, model)
+			tree.onSpellHit(player, vfxName, model, hitAt)
 		end
 	end
 end
@@ -274,11 +282,12 @@ function RelicGimmickService.OnAttackHit(
 	self: typeof(RelicGimmickService),
 	player: Player,
 	model: Model,
-	isMagic: boolean?
+	isMagic: boolean?,
+	fromGimmick: boolean?
 )
 	for _, tree in self._trees do
 		if tree.onAttackHit then
-			tree.onAttackHit(player, model, isMagic == true)
+			tree.onAttackHit(player, model, isMagic == true, fromGimmick == true)
 		end
 	end
 end
@@ -302,6 +311,11 @@ function RelicGimmickService.Start(self: typeof(RelicGimmickService))
 
 	DodgeService.Signals.OnDodgeStarted:Connect(function(player: Player, from: Vector3)
 		self._dodgeFrom[player] = from
+		for _, tree in self._trees do
+			if tree.onDodgeStart then
+				tree.onDodgeStart(player)
+			end
+		end
 	end)
 	DodgeService.Signals.OnDodgeLanded:Connect(function(player: Player, landing: Vector3)
 		local from = self._dodgeFrom[player]
@@ -333,6 +347,11 @@ function RelicGimmickService.Start(self: typeof(RelicGimmickService))
 						tree.onTick(player)
 					end
 				end
+				-- A relic sold or destroyed while its glint was lit (audit
+				-- 2026-11-28: it stayed lit until the next swing or shot).
+				relicTriggers.pruneUnowned(player, function(relicName: string): boolean
+					return gimmickHelpers.owns(player, relicName)
+				end)
 			end
 		end
 	end)
