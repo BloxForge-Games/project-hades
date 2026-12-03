@@ -87,15 +87,21 @@ return function(player: Player, preload: boolean, cframe: CFrame)
 		overlapParams.FilterDescendantsInstances = IgnoreListController:GetArcaneSpellIgnoreList()
 		overlapParams.FilterType = Enum.RaycastFilterType.Exclude
 
-		-- One step per 60 fps frame (2026-11-05): a slower frame takes as
-		-- many steps as frames it spans, so the blast flies as fast on a
-		-- phone at 30 fps as on a PC (it was a step per frame: half speed).
-		local totalSteps = math.floor(ArcaneData[ArcaneNames["Fire Blast"]].travelDistance / 0.35) + 1
+		-- 60 one-stud steps a second of game time, BY THE CLOCK
+		-- (2026-11-30): as many steps each frame as are due. It rounded each
+		-- frame to a whole number of steps before, which came to 45 to 90
+		-- studs/s by frame rate, so viewers saw it land at different times.
+		-- One stud a step, so `travelDistance` IS the flight in studs
+		-- (2026-11-30). It was floor(travelDistance / 0.35) + 1 steps: a
+		-- row that said 10 flew 29.
+		local totalSteps = math.max(math.floor(ArcaneData[ArcaneNames["Fire Blast"]].travelDistance + 0.5), 1)
 		local stepsTaken = 0
 		local blocked = false
+		local flightStarted = GameClock.Now()
 		while stepsTaken < totalSteps and not blocked do
-			local frameSeconds = GameClock.Wait(0.01) * GameClock.Scale()
-			for _ = 1, math.clamp(math.floor(frameSeconds * 60 + 0.5), 1, 4) do
+			GameClock.Wait(0.01)
+			local due = math.floor((GameClock.Now() - flightStarted) * 60) - stepsTaken
+			for _ = 1, math.clamp(due, 0, 8) do
 				stepsTaken += 1
 				projectile.CFrame = projectile.CFrame + projectile.CFrame.LookVector * 1
 

@@ -793,6 +793,21 @@ function EventController.DeclineCoffin(self: typeof(EventController))
 	end)
 end
 
+-- The relic-cap refusal for an event that would hand the local player a
+-- relic (the Sword in the Stone and the Cursed Shrine: their dialogue
+-- graphs' CanStart, 2026-11-24): the vending machine's own "Reached
+-- Maximum Relics! (N)" when every slot is full, nil when there is room.
+-- Both counts are server-stamped Player attributes (RelicService).
+function EventController.RelicCapRefusal(_self: typeof(EventController)): string?
+	local player = Players.LocalPlayer
+	local owned = tonumber(player:GetAttribute(Attributes.OwnedRelicCount)) or 0
+	local slots = tonumber(player:GetAttribute(Attributes.RelicSlots))
+	if slots ~= nil and owned >= slots then
+		return string.format("Reached Maximum Relics! (%d)", slots)
+	end
+	return nil
+end
+
 -- "You skipped <who>": the Merchant's and the Mechaforger's "Leave"
 -- (2026-10-30), through the same pipeline server-sent notifications ride.
 function EventController.ShowSkippedNotification(_self: typeof(EventController), who: string)

@@ -19,14 +19,17 @@
 	                        its path; every second it Burns and damages the
 	                        enemies on it (a per-level relic burst).
 
-	  Flaming Bo Staff      THE Nth SWING (2026-11-01, the tree's enabler):
-	                        every 4th melee swing, a miss included (on
-	                        every weapon since 2026-11-05) is a
-	                        guaranteed Critical Strike and Burns. The crit
+	  Flaming Bo Staff      A TIMED BUFF (2026-11-30; the tree's enabler):
+	                        every 3 s the next melee swing, a miss
+	                        included, erupts around the swinger: a
+	                        guaranteed Critical Strike that Burns. The crit
 	                        is DamageService's one-shot forced crit, armed
 	                        on the swing before (see countBoStaffSwing).
 	  Flame Ronin Katana    DETONATE: a Critical Hit on an enemy you have
-	                        Black-Flamed sets the burn off at once.
+	                        Black-Flamed sets the burn off at once, which
+	                        ends that Black Flame. (For an hour on
+	                        2026-11-28 the crit applied Black Flame itself
+	                        and the owner's Burns stayed Burn.)
 	  Red Laser Scythe      SWING SPEED (2026-10-30): while Enflamed, the
 	                        character's MeleeSwingSpeed attribute (both
 	                        MeleeWeapon halves pace swings by it).
@@ -42,8 +45,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
 local AuraNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.AuraNames)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
-local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneData)
-local ArcaneNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ArcaneNames)
 local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.StatusConditions)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
 local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.forEachEnemyInRadius)
@@ -60,8 +61,10 @@ local RONIN = RelicNames["Flame Ronin Katana"]
 local RED_LASER = RelicNames["Red Laser Scythe"]
 
 -- Flame Wave: its travel and its hit width.
-local WAVE_SPEED = 55
-local WAVE_RANGE = 28
+-- Slower and further 2026-11-26 (55 studs a second over 28 before), so the
+-- authored crescent glides and has room to fade.
+local WAVE_SPEED = 44
+local WAVE_RANGE = 36
 local WAVE_RADIUS = 4.5
 -- The wave rides a little below the swinger's root, near the floor.
 local WAVE_DROP = 1.5
@@ -77,11 +80,16 @@ local TRAIL_WIDTH = 3.5
 -- coming and going shows up within a beat.
 local SWING_SPEED_POLL_SECONDS = 0.2
 
+-- Flaming Bo Staff: how long its burst's forced crit stays armed (the
+-- burst lands in one frame; this only bounds a burst that hit nothing).
+local BURST_CRIT_SECONDS = 0.1
+
 local Blaze = {}
 
 local swingCounts: { [Player]: number } = {}
--- Flaming Bo Staff: melee weapon hits since its last forced crit.
-local boStaffHits: { [Player]: number } = {}
+-- Flaming Bo Staff: when each owner's swing last ERUPTED (GameClock.Now).
+-- Nil: not yet, so the next swing does.
+local boStaffLastBurst: { [Player]: number } = {}
 local lastCleave: { [Player]: number } = {}
 local nextSwingSpeedPoll = 0
 
@@ -91,7 +99,7 @@ local function launchFlameWave(player: Player, origin: Vector3, look: Vector3, s
 	local damage = swingDamage * helpers.data(FLAME_SWORD, "waveDamage", 0.75)
 	local start = origin - Vector3.new(0, WAVE_DROP, 0)
 
-	helpers.fx("FlameWave", start, start + look * WAVE_RANGE, nil, WAVE_RANGE / WAVE_SPEED)
+	helpers.fx("FlameWave", start, start + look * WAVE_RANGE, nil, WAVE_RANGE / WAVE_SPEED, player)
 
 	local hit: { [Model]: boolean } = {}
 	local hitBreakables: { [Instance]: boolean } = {}
@@ -112,40 +120,69 @@ local function launchFlameWave(player: Player, origin: Vector3, look: Vector3, s
 	end)
 end
 
---[ Flaming Bo Staff: the Nth swing ]--
+--[ Flaming Bo Staff: the timed eruption ]--
 
--- Counts EVERY melee swing, a whiff included (2026-11-05, like Dragon's
--- Flame Sword and the Gloves; only swings that landed 2026-11-04, hits per
--- mob before 2026-11-01). The crit has to be decided BEFORE a hit's damage
--- is rolled, and the swing hook runs after the swing's hitbox resolves, so
--- the swing before the Nth arms DamageService's one-shot Melee forced
--- crit: the Nth swing's first hit spends it -- its crit rolls at 100 and
--- the arm's onHit Burns the target as it lands -- and the Nth swing's hook
--- then sees the count reach N and starts over. A whiffed Nth swing takes
--- the arm back, so the crit is that swing's or nobody's. The gimmicks' own
--- melee-typed hits (Flame Wave, Inferno Cleave) run under
--- WithRelicKnockback and never spend it.
-local function countBoStaffSwing(player: Player, connected: boolean, weaponType: string?)
+-- The ready swing's burst (2026-11-26): fire erupts AROUND THE SWINGER and
+-- every enemy within burstRadius takes the swing's damage as a guaranteed
+-- Critical Strike (the owner's live crit multiplier) and Burns. It counts
+-- as a crit for the other relics (Phoenix erupts, the Flame Ronin Katana
+-- detonates). Before this the Nth swing's own hit was forced to crit and
+-- Burned the one enemy it struck (DamageService's forced Melee crit).
+local function boStaffBurst(player: Player, swingDamage: number)
+	local root = getRoot.fromPlayer(player)
+	if not root then
+		return
+	end
+	local center = root.Position
+	local radius = helpers.data(BO_STAFF, "burstRadius", 7)
+	helpers.fx("BoStaffBurst", center, nil, radius, nil, player)
+	helpers.hitBreakables(player, center, radius)
+	-- A REAL guaranteed crit (audit 2026-11-28): DamageService's forced
+	-- Melee crit, armed for this burst alone (BURST_CRIT_SECONDS, spread
+	-- over every enemy it hits), on plain weapon hits. Before, the damage
+	-- was multiplied by the crit multiplier by hand and sent as a normal
+	-- hit: it could crit again on top (twice the multiplier, OnCrit
+	-- twice), and otherwise it was not a crit to anything that asks.
+	local damageService = helpers.damageService()
+	damageService:ForceNextCrit(player, "Melee", BURST_CRIT_SECONDS, nil, BURST_CRIT_SECONDS)
+	forEachEnemyInRadius(center, radius, function(model: Model, humanoid: Humanoid)
+		damageService:TakeDamage(player, humanoid, swingDamage, false, false, true)
+		helpers.statusService():ApplyStatus(player, model, StatusConditions.Burn, true)
+	end)
+	damageService:ClearForcedCrit(player, "Melee")
+end
+
+-- True when `player`'s next melee swing erupts: everySeconds or more since
+-- their last eruption (or none yet).
+local function boStaffReady(player: Player): boolean
+	local last = boStaffLastBurst[player]
+	return last == nil or GameClock.Now() - last >= helpers.data(BO_STAFF, "everySeconds", 3)
+end
+
+-- A TIMED BUFF (2026-11-30; a swing after 2 s without one for a day
+-- before, every Nth swing before that): everySeconds after the last
+-- eruption the next melee swing, a whiff included, bursts around the
+-- swinger (boStaffBurst). Swings in between change nothing. The trigger
+-- glow comes back when it is ready.
+local function countBoStaffSwing(player: Player, swingDamage: number)
 	if not helpers.owns(player, BO_STAFF) then
-		boStaffHits[player] = nil
+		boStaffLastBurst[player] = nil
 		relicTriggers.set(player, BO_STAFF, false)
 		return
 	end
-	local needed = helpers.swingsFor(BO_STAFF, weaponType)
-	local count = (boStaffHits[player] or 0) + 1
-	if count >= needed then
-		count = 0
-		if not connected then
-			helpers.damageService():ClearForcedCrit(player, "Melee")
-		end
-	elseif count == needed - 1 then
-		helpers.damageService():ForceNextCrit(player, "Melee", nil, function(target: Model)
-			helpers.statusService():ApplyStatus(player, target, StatusConditions.Burn, true)
-		end)
+	if not boStaffReady(player) then
+		return
 	end
-	boStaffHits[player] = count
-	-- The arm is up: the next hit is the guaranteed crit.
-	relicTriggers.set(player, BO_STAFF, count == needed - 1)
+	local now = GameClock.Now()
+	boStaffLastBurst[player] = now
+	relicTriggers.set(player, BO_STAFF, false)
+	boStaffBurst(player, swingDamage)
+	GameClock.Delay(helpers.data(BO_STAFF, "everySeconds", 3), function()
+		-- Still this eruption's wait, and still owned.
+		if boStaffLastBurst[player] == now and player.Parent and helpers.owns(player, BO_STAFF) then
+			relicTriggers.set(player, BO_STAFF, true)
+		end
+	end)
 end
 
 function Blaze.onMeleeSwing(
@@ -153,17 +190,19 @@ function Blaze.onMeleeSwing(
 	origin: Vector3,
 	look: Vector3,
 	swingDamage: number,
-	connected: boolean,
-	weaponType: string?
+	_connected: boolean,
+	weaponType: string?,
+	_startedAt: number?,
+	comboStep: number?
 )
-	countBoStaffSwing(player, connected, weaponType)
+	countBoStaffSwing(player, swingDamage)
 	if not helpers.owns(player, FLAME_SWORD) then
 		swingCounts[player] = nil
 		relicTriggers.set(player, FLAME_SWORD, false)
 		return
 	end
 	local needed = helpers.swingsFor(FLAME_SWORD, weaponType)
-	local count = (swingCounts[player] or 0) + 1
+	local count = helpers.nextSwingCount(swingCounts[player], comboStep)
 	if count >= needed then
 		count = 0
 		launchFlameWave(player, origin, look, swingDamage)
@@ -172,16 +211,26 @@ function Blaze.onMeleeSwing(
 	relicTriggers.set(player, FLAME_SWORD, count == needed - 1)
 end
 
--- The melee weapon was put away: both counts start over, and an armed
--- Bo Staff crit is taken back.
+-- The melee weapon was put away: the Flame Sword's count starts over (the
+-- Bo Staff's timer runs on).
 function Blaze.onWeaponStowed(player: Player, lane: string)
 	if lane ~= "Melee" then
 		return
 	end
 	swingCounts[player] = nil
-	if boStaffHits[player] then
-		boStaffHits[player] = nil
-		helpers.damageService():ClearForcedCrit(player, "Melee")
+end
+
+-- Once a second: a Bo Staff that is ready shows its glow (the one just
+-- picked up, or after a respawn cleared the glows), and one that was
+-- dropped loses it.
+function Blaze.onTick(player: Player)
+	if helpers.owns(player, BO_STAFF) then
+		if boStaffReady(player) then
+			relicTriggers.set(player, BO_STAFF, true)
+		end
+	elseif boStaffLastBurst[player] ~= nil then
+		boStaffLastBurst[player] = nil
+		relicTriggers.set(player, BO_STAFF, false)
 	end
 end
 
@@ -208,41 +257,64 @@ local function cleave(player: Player, model: Model, damage: number)
 		return
 	end
 	local radius = helpers.data(CLAYMORE, "splashRadius", 7)
-	local splash = damage * helpers.data(CLAYMORE, "splashFraction", 1)
+	local splash = damage * helpers.data(CLAYMORE, "splashFraction", 0.35)
 	local maxTargets = helpers.data(CLAYMORE, "maxTargets", 3)
-	helpers.fx("FireBurst", targetRoot.Position, nil, radius)
-	helpers.hitBreakables(player, targetRoot.Position, radius)
+	local hits = math.max(math.floor(helpers.data(CLAYMORE, "hits", 3)), 1)
+	local hitInterval = helpers.data(CLAYMORE, "hitInterval", 0.2)
+	local center = targetRoot.Position
+	helpers.fx("FireBurst", center, nil, radius, nil, player)
 
-	-- Nearest first, capped: a packed wave does not scale past maxTargets.
-	local victims: { { model: Model, humanoid: Humanoid, distance: number } } = {}
-	forEachEnemyInRadius(targetRoot.Position, radius, function(other: Model, humanoid: Humanoid)
-		if other == model then
+	-- The eruption burns where it started for as long as its flames pour
+	-- out (2026-11-26: `hits` hits, hitInterval apart, each splashFraction
+	-- of the crit; one hit of the whole crit before). Each hit takes the
+	-- nearest maxTargets other enemies inside it then, so a packed wave
+	-- does not scale past that and an enemy walking in is caught.
+	local function hitOnce()
+		if not player.Parent then
 			return
 		end
-		local otherRoot = getRoot(other)
-		if otherRoot then
-			table.insert(victims, {
-				model = other,
-				humanoid = humanoid,
-				distance = (otherRoot.Position - targetRoot.Position).Magnitude,
-			})
+		helpers.hitBreakables(player, center, radius)
+		local victims: { { model: Model, humanoid: Humanoid, distance: number } } = {}
+		forEachEnemyInRadius(center, radius, function(other: Model, humanoid: Humanoid)
+			if other == model then
+				return
+			end
+			local otherRoot = getRoot(other)
+			if otherRoot then
+				table.insert(victims, {
+					model = other,
+					humanoid = humanoid,
+					distance = (otherRoot.Position - center).Magnitude,
+				})
+			end
+		end)
+		table.sort(victims, function(a, b)
+			return a.distance < b.distance
+		end)
+		for index, victim in victims do
+			if index > maxTargets then
+				break
+			end
+			-- On the RELIC lane (audit 2026-11-28; a typed weapon hit before).
+			-- As a weapon hit the splash was amplified a second time (it is
+			-- already a share of a finished hit) and could crit, and a crit
+			-- on the 2nd or 3rd hit, landing after the latch, set off a
+			-- whole new eruption.
+			helpers.takeDamage(player, victim.humanoid, splash, false, false, nil, true)
 		end
-	end)
-	table.sort(victims, function(a, b)
-		return a.distance < b.distance
-	end)
-	for index, victim in victims do
-		if index > maxTargets then
-			break
-		end
-		helpers.takeDamage(player, victim.humanoid, splash, false, false, true)
+	end
+	hitOnce()
+	for hit = 2, hits do
+		GameClock.Delay(hitInterval * (hit - 1), hitOnce)
 	end
 end
 
 --[ Flame Ronin Katana: Detonate ]--
 
 -- A Critical Hit on an enemy the owner has Black-Flamed detonates it: the
--- burn's remaining damage at once (StatusConditionService).
+-- burn's remaining damage at once, and the Black Flame is over
+-- (StatusConditionService; each enemy once per detonateCooldown, a crit
+-- inside that leaves the burn ticking).
 function Blaze.onCrit(player: Player, model: Model, _isMelee: boolean, dealt: number)
 	-- The Claymore's eruption rides the crit (the Bo Staff's fifth hit, a
 	-- natural crit, the Katana's primed spell), before the Ronin's
@@ -297,8 +369,8 @@ end
 -- Red Laser Scythe (2026-10-30): the character's MeleeSwingSpeed is its
 -- data.enflamedSwingSpeed while Enflamed, and unset otherwise. The one
 -- writer of Attributes.MeleeSwingSpeed; both MeleeWeapon halves read it.
--- Eight Inner Gates' open gate (Attributes.InnerGatesOpen, 2026-11-08)
--- multiplies in its gateSwingSpeed.
+-- (Eight Inner Gates' open gate multiplied in until the spell was removed,
+-- 2026-11-29.)
 function Blaze.onHeartbeat(now: number)
 	if now < nextSwingSpeedPoll then
 		return
@@ -314,10 +386,6 @@ function Blaze.onHeartbeat(now: number)
 		if root:FindFirstChild(AuraNames.Enflamed) and helpers.owns(player, RED_LASER) then
 			speed = helpers.data(RED_LASER, "enflamedSwingSpeed", 1.25)
 		end
-		if character:GetAttribute(Attributes.InnerGatesOpen) == true then
-			local gates = ArcaneData[ArcaneNames["Eight Inner Gates"]]
-			speed = (speed or 1) * ((gates and gates.gateSwingSpeed) or 1.15)
-		end
 		if character:GetAttribute(Attributes.MeleeSwingSpeed) ~= speed then
 			character:SetAttribute(Attributes.MeleeSwingSpeed, speed)
 		end
@@ -326,7 +394,7 @@ end
 
 function Blaze.onPlayerRemoved(player: Player)
 	swingCounts[player] = nil
-	boStaffHits[player] = nil
+	boStaffLastBurst[player] = nil
 	lastCleave[player] = nil
 end
 

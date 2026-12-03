@@ -25,6 +25,7 @@
 
 --[ Roblox Services ]--
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -81,6 +82,16 @@ local MAX_BLEND_STUDS = 8
 -- A leg counts as a knockback when it starts more than
 -- KNOCKBACK_LEAD_SECONDS ahead (ordinary legs start at or before now).
 local KNOCKBACK_SLIDE_SECONDS = 0.3
+-- A BIG push slides too, and for longer (2026-11-30). Any gap over
+-- MAX_BLEND_STUDS snapped, and a spell's 8 stud throw (Water Dragon, the
+-- Rotation's release) on a mob that was walking is just over it: the mob
+-- jumped to where it landed, where a sword's 3 studs slid. A knockback
+-- now slides up to KNOCKBACK_MAX_BLEND_STUDS, over its length at
+-- KNOCKBACK_SLIDE_STUDS_PER_SECOND (never under KNOCKBACK_SLIDE_SECONDS,
+-- never over KNOCKBACK_SLIDE_MAX_SECONDS).
+local KNOCKBACK_MAX_BLEND_STUDS = 24
+local KNOCKBACK_SLIDE_STUDS_PER_SECOND = 16
+local KNOCKBACK_SLIDE_MAX_SECONDS = 0.6
 local KNOCKBACK_LEAD_SECONDS = 0.03
 -- How fast the drawn facing turns toward the leg's (1/s).
 local TURN_RATE = 14
@@ -114,6 +125,15 @@ local TOPPLE_ANGLE = math.rad(80)
 local TOPPLE_SECONDS = 0.45
 local TOPPLE_SINK = 0.6
 
+-- THE BODY CHECK (2026-11-30, after a live mob was seen with no body, only
+-- its Shock sparks): every BODY_CHECK_SECONDS each live mob is looked at.
+-- One with no rig is given one; one whose rig is still unseen
+-- BODY_CHECK_GRACE_SECONDS after it was built (the spawn bloom never
+-- landed) is shown at once. Each is logged in Studio with the mob's name,
+-- so the cause can be found. A mob hidden on purpose (Phased) is left.
+local BODY_CHECK_SECONDS = 1
+local BODY_CHECK_GRACE_SECONDS = 3
+local BODY_UNSEEN_TRANSPARENCY = 0.99
 -- Ragdolls currently simulating (released when their rig goes).
 local liveRagdolls = 0
 
@@ -133,6 +153,8 @@ type Entry = {
 	rootOffset: number,
 	rig: Model?,
 	rigRoot: BasePart?,
+	-- os.clock() when the rig was built (the body check's grace).
+	rigBuiltAt: number?,
 	animator: Animator?,
 	tracks: { [string]: AnimationTrack },
 	attackTracks: { [number]: AnimationTrack },
@@ -142,11 +164,23 @@ type Entry = {
 	-- (os.clock()); drives `offset` while set (KNOCKBACK_SLIDE_SECONDS).
 	slideGap: Vector3?,
 	slideStartedAt: number?,
+	-- How long this slide takes (by its length).
+	slideSeconds: number?,
 	position: Vector3?,
 	yaw: number,
 	running: boolean?,
+	-- Running after a player (see setRunning).
+	chasing: boolean?,
+	-- A skinned rig (bones, an AnimationController), and whether it was
+	-- attacking on the last frame.
+	skinned: boolean?,
+	wasAttacking: boolean?,
 	divergedFor: number,
 	lunge: Lunge?,
+	-- The wind streaming off a charging mob (see CHARGE TRAILS).
+	chargeTrails: BasePart?,
+	-- The PounceEnd its landing animation last played for.
+	pounceLandedAt: number?,
 	dead: boolean,
 	lastHealth: number,
 	connections: { RBXScriptConnection },
@@ -160,6 +194,103 @@ MobRenderController._pendingMoves = {} :: { [number]: { move: mobPath.Move, rece
 MobRenderController._warnedTemplates = {} :: { [string]: boolean }
 
 --[ Helpers ]--
+
+-- CHARGE TRAILS (2026-12-02): the Water Dragon's wind trails
+-- (GameAssets.VFX.WaterDragonWindTrails: beams streaming back along +Z),
+-- shrunk to a mob and kept on the body the player sees while it charges.
+-- A death sound's pitch range (MobService MOB_SOUND_PITCH_MIN / MAX).
+local DEATH_SOUND_PITCH_MIN = 0.9
+local DEATH_SOUND_PITCH_MAX = 1.12
+local CHARGING_UNTIL_ATTRIBUTE = "ChargingUntil"
+-- A death animation is frozen this long before its end (see _die).
+local DEATH_HOLD_MARGIN = 1 / 30
+-- How long a weighted run (MobData runWeight) takes to blend in and out.
+local RUN_BLEND_SECONDS = 0.2
+-- The default fade-in of an animation track, named for a Play call that
+-- also gives a speed.
+local ATTACK_FADE_IN_SECONDS = 0.1
+-- How long an attack animation takes to let go once its attack is over.
+local ATTACK_RELEASE_SECONDS = 0.2
+-- The idle is never taken to nothing under a full-strength run.
+local IDLE_UNDER_RUN_MIN_WEIGHT = 0.001
+-- A mob is CHASING when its leg is at least this share of its walk speed
+-- (MobSimService: a roaming mob walks at half of it). The client is told
+-- a leg's speed, not the mob's state; a heavily slowed chase reads as a
+-- roam.
+local CHASE_SPEED_SHARE = 0.75
+-- A skinned rig's Head, on the drawn copy (see _buildRig).
+local SKINNED_HEAD_STUDS = 0.05
+local POUNCE_START_ATTRIBUTE = "PounceStart"
+local POUNCE_END_ATTRIBUTE = "PounceEnd"
+local POUNCE_HEIGHT_ATTRIBUTE = "PounceHeight"
+-- How far a pouncing mob tips: nose up as it leaves, nose down as it lands.
+local POUNCE_PITCH_DEGREES = 30
+local CHARGE_TRAILS_ASSET = "WaterDragonWindTrails"
+local CHARGE_TRAILS_SCALE = 0.35 -- 0.25 at first
+local CHARGE_TRAILS_FADE_SECONDS = 0.45
+
+local function buildChargeTrails(): BasePart?
+	local template = ReplicatedStorage.GameAssets.VFX:FindFirstChild(CHARGE_TRAILS_ASSET)
+	if not template or not template:IsA("BasePart") then
+		return nil
+	end
+	local trails = template:Clone()
+	trails.Anchored = true
+	trails.CanCollide = false
+	trails.CanQuery = false
+	trails.CanTouch = false
+	trails.Transparency = 1
+	for _, descendant in trails:GetDescendants() do
+		if descendant:IsA("Attachment") then
+			descendant.Position *= CHARGE_TRAILS_SCALE
+		elseif descendant:IsA("Beam") then
+			descendant.Width0 *= CHARGE_TRAILS_SCALE
+			descendant.Width1 *= CHARGE_TRAILS_SCALE
+			descendant.CurveSize0 *= CHARGE_TRAILS_SCALE
+			descendant.CurveSize1 *= CHARGE_TRAILS_SCALE
+		end
+	end
+	local ignore = workspace:FindFirstChild("IgnoreInstances")
+	trails.Parent = (ignore and ignore:FindFirstChild("ArcaneSpells")) or ignore or workspace
+	return trails
+end
+
+-- Lets a mob's trails go: they stay where the charge ended and FADE over
+-- CHARGE_TRAILS_FADE_SECONDS (they were destroyed on the spot at first,
+-- which read as a pop).
+local function dropChargeTrails(entry: Entry)
+	local trails = entry.chargeTrails
+	if not trails then
+		return
+	end
+	entry.chargeTrails = nil
+	local beams: { { beam: Beam, shown: NumberSequence } } = {}
+	for _, descendant in trails:GetDescendants() do
+		if descendant:IsA("Beam") then
+			table.insert(beams, { beam = descendant, shown = descendant.Transparency })
+		end
+	end
+	local started = os.clock()
+	local connection: RBXScriptConnection
+	connection = RunService.RenderStepped:Connect(function()
+		local share = math.clamp((os.clock() - started) / CHARGE_TRAILS_FADE_SECONDS, 0, 1)
+		if share >= 1 or not trails.Parent then
+			connection:Disconnect()
+			trails:Destroy()
+			return
+		end
+		for _, faded in beams do
+			local keypoints = {}
+			for _, keypoint in faded.shown.Keypoints do
+				table.insert(
+					keypoints,
+					NumberSequenceKeypoint.new(keypoint.Time, 1 - (1 - keypoint.Value) * (1 - share))
+				)
+			end
+			faded.beam.Transparency = NumberSequence.new(keypoints)
+		end
+	end)
+end
 
 local function lerpAngle(from: number, to: number, alpha: number): number
 	local delta = (to - from + math.pi) % (2 * math.pi) - math.pi
@@ -218,6 +349,24 @@ function MobRenderController._buildRig(self: typeof(MobRenderController), entry:
 		rig:Destroy()
 		return
 	end
+	-- A SKINNED RIG'S HELPER PARTS (2026-12-02, the Boar and the Wolf). Its
+	-- template carries an invisible Torso (a box over the whole body) and
+	-- Head for the server's proxy; here they are only in the way. Every
+	-- fade that brings a mob into sight sets its parts to 0, and the Torso
+	-- came up as a studded block with the animal inside it. The Torso is
+	-- dropped from the drawn copy; the Head (the health bar hangs on it)
+	-- is shrunk to a speck, so no fade can show it.
+	if rig:FindFirstChildOfClass("AnimationController") then
+		for _, child in rig:GetChildren() do
+			if child:IsA("BasePart") and child ~= rigRoot and child.Transparency >= 1 then
+				if child.Name == "Head" then
+					child.Size = Vector3.one * SKINNED_HEAD_STUDS
+				else
+					child:Destroy()
+				end
+			end
+		end
+	end
 	for _, descendant in rig:GetDescendants() do
 		if descendant:IsA("BasePart") then
 			descendant.Anchored = descendant == rigRoot
@@ -241,6 +390,20 @@ function MobRenderController._buildRig(self: typeof(MobRenderController), entry:
 			animator = created
 		end
 	end
+	-- A SKINNED RIG (2026-12-02, the Boar and the Wolf): one mesh with
+	-- bones and no Humanoid; its Animator hangs off an AnimationController.
+	if not animator then
+		local controller = rig:FindFirstChildOfClass("AnimationController")
+		if controller then
+			animator = controller:FindFirstChildOfClass("Animator")
+			if not animator then
+				local created = Instance.new("Animator")
+				created.Parent = controller
+				animator = created
+			end
+			entry.skinned = true
+		end
+	end
 
 	local head = rig:FindFirstChild("Head")
 	local face = head and head:FindFirstChild("Face")
@@ -249,9 +412,17 @@ function MobRenderController._buildRig(self: typeof(MobRenderController), entry:
 	end
 
 	-- Born invisible, bloomed in (MobBase's spawn fade, run locally).
+	-- A part AUTHORED invisible (a skinned rig's Torso and Head: only
+	-- there for the proxy and the health bar) is left out, or the fade
+	-- would bring it into sight as a grey block.
+	local authoredHidden: { [Instance]: boolean } = {}
 	for _, descendant in rig:GetDescendants() do
 		if descendant:IsA("BasePart") and not MobFadeData.SpawnFadeExcludedParts[descendant.Name] then
-			descendant.Transparency = 1
+			if descendant.Transparency >= 1 then
+				authoredHidden[descendant] = true
+			else
+				descendant.Transparency = 1
+			end
 		end
 	end
 
@@ -264,13 +435,14 @@ function MobRenderController._buildRig(self: typeof(MobRenderController), entry:
 
 	entry.rig = rig
 	entry.rigRoot = rigRoot
+	entry.rigBuiltAt = os.clock()
 	entry.animator = animator
 
 	fadeSubtree(rig, {
 		targetTransparency = 0,
 		tweenInfo = TweenInfo.new(MobFadeData.SpawnFadeSeconds, MobFadeData.EasingStyle, MobFadeData.EasingDirection),
 		skip = function(part)
-			return MobFadeData.SpawnFadeExcludedParts[part.Name] == true
+			return MobFadeData.SpawnFadeExcludedParts[part.Name] == true or authoredHidden[part] == true
 		end,
 	})
 
@@ -311,10 +483,49 @@ function MobRenderController._loadAnimations(_self: typeof(MobRenderController),
 		if attack.animation then
 			entry.attackTracks[index] = animator:LoadAnimation(attack.animation)
 		end
+		-- MobData chargeAnimation / landAnimation (the Boar's charge, the
+		-- Wolf's bite): the first attack that names one.
+		if attack.chargeAnimation and not entry.tracks.charge then
+			entry.tracks.charge = animator:LoadAnimation(attack.chargeAnimation)
+		end
+		if attack.landAnimation and not entry.tracks.land then
+			entry.tracks.land = animator:LoadAnimation(attack.landAnimation)
+		end
+	end
+	if data.deathAnimation then
+		entry.tracks.death = animator:LoadAnimation(data.deathAnimation)
+	end
+	-- ONE LAYER EACH (2026-12-02: the skinned rigs' animations overlapped).
+	-- An uploaded animation keeps whatever priority it was saved with,
+	-- often the same one for all of them, and tracks of one priority are
+	-- mixed together. A skinned rig's are set here: the idle and the run
+	-- share the bottom layer (setRunning blends them by weight), the flinch
+	-- sits over that, and an attack over both. The older rigs keep the
+	-- priorities they were authored with.
+	if entry.skinned then
+		for key, track in entry.tracks do
+			track.Priority = if key == "damaged"
+				then Enum.AnimationPriority.Action
+				elseif key == "idle" or key == "run" then Enum.AnimationPriority.Idle
+				elseif key == "death" then Enum.AnimationPriority.Action4
+				else Enum.AnimationPriority.Action2
+		end
+		for _, track in entry.attackTracks do
+			track.Priority = Enum.AnimationPriority.Action2
+		end
 	end
 	local idle = entry.tracks.idle
 	if idle then
 		idle:Play()
+	end
+	-- Its entrance, once, over the idle (MobData spawnAnimation). Kept, so
+	-- its first attack can cut it short (_onAction).
+	if data.spawnAnimation then
+		local spawn = animator:LoadAnimation(data.spawnAnimation)
+		spawn.Looped = false
+		spawn.Priority = Enum.AnimationPriority.Action
+		spawn:Play(0)
+		entry.tracks.spawn = spawn
 	end
 	entry.running = false
 end
@@ -341,7 +552,14 @@ function MobRenderController._dressProxy(_self: typeof(MobRenderController), ent
 	end
 
 	local proxyHead = proxy:FindFirstChild("Head")
-	if proxyHead and not proxyHead:FindFirstChild(HEALTH_INTERFACE_NAME) then
+	-- A bar left by an earlier rig (the proxy streamed out and back in, or
+	-- the body check rebuilt the rig) still points at that rig's head, which
+	-- is gone: nothing draws. It is pointed at this one (2026-11-30).
+	local kept = proxyHead and proxyHead:FindFirstChild(HEALTH_INTERFACE_NAME)
+	if kept and kept:IsA("BillboardGui") and rigHead and rigHead:IsA("BasePart") then
+		kept.Adornee = rigHead
+	end
+	if proxyHead and not kept then
 		local healthInterface = ReplicatedStorage.GameAssets.BillboardGuis.HealthInterface:Clone() :: BillboardGui
 		healthInterface.MaxDistance = HEALTH_INTERFACE_MAX_DISTANCE
 		if rigHead and rigHead:IsA("BasePart") then
@@ -403,6 +621,8 @@ function MobRenderController._track(self: typeof(MobRenderController), proxy: In
 		running = nil,
 		divergedFor = 0,
 		lunge = nil,
+		chargeTrails = nil,
+		pounceLandedAt = nil,
 		dead = false,
 		lastHealth = if humanoid then humanoid.Health else 0,
 		connections = {},
@@ -449,6 +669,7 @@ function MobRenderController._track(self: typeof(MobRenderController), proxy: In
 end
 
 function MobRenderController._untrack(self: typeof(MobRenderController), entry: Entry)
+	dropChargeTrails(entry)
 	if self._entries[entry.id] == entry then
 		self._entries[entry.id] = nil
 	end
@@ -522,10 +743,17 @@ function MobRenderController._onMove(self: typeof(MobRenderController), payload)
 		local now = GameClock.Now()
 		local ground = mobPath.sample(move, now)
 		local gap = position - (ground + Vector3.new(0, entry.rootOffset, 0))
-		entry.offset = if gap.Magnitude <= MAX_BLEND_STUDS then gap else Vector3.zero
-		if move.startTime > now + KNOCKBACK_LEAD_SECONDS and entry.offset ~= Vector3.zero then
+		local knocked = move.startTime > now + KNOCKBACK_LEAD_SECONDS
+		local blendLimit = if knocked then KNOCKBACK_MAX_BLEND_STUDS else MAX_BLEND_STUDS
+		entry.offset = if gap.Magnitude <= blendLimit then gap else Vector3.zero
+		if knocked and entry.offset ~= Vector3.zero then
 			entry.slideGap = entry.offset
 			entry.slideStartedAt = GameClock.Now()
+			entry.slideSeconds = math.clamp(
+				gap.Magnitude / KNOCKBACK_SLIDE_STUDS_PER_SECOND,
+				KNOCKBACK_SLIDE_SECONDS,
+				KNOCKBACK_SLIDE_MAX_SECONDS
+			)
 		else
 			entry.slideGap = nil
 			entry.slideStartedAt = nil
@@ -554,10 +782,34 @@ function MobRenderController._onAction(self: typeof(MobRenderController), payloa
 				locomotion:Stop()
 			end
 		end
+		-- On a skinned rig nothing else plays under the attack either: its
+		-- entrance, a flinch, or the last attack's tail.
+		if entry.skinned then
+			for _, key in { "spawn", "damaged", "land", "charge" } do
+				local other = entry.tracks[key]
+				if other and other.IsPlaying then
+					other:Stop(0.1)
+				end
+			end
+			for index, other in entry.attackTracks do
+				if index ~= payload.AttackIndex and other.IsPlaying then
+					other:Stop(0.1)
+				end
+			end
+		end
 		entry.running = nil
 		local track = entry.attackTracks[payload.AttackIndex]
 		if track then
-			track:Play()
+			-- MobData `animationSpeed`: the attack's animation played slower
+			-- or faster than it was made (1 when not given).
+			local attackData = MobData[entry.proxy.Name]
+			local attack = attackData and attackData.genericAttacks and attackData.genericAttacks[payload.AttackIndex]
+			local speed = attack and attack.animationSpeed
+			if speed then
+				track:Play(ATTACK_FADE_IN_SECONDS, 1, speed)
+			else
+				track:Play()
+			end
 		end
 	elseif payload.Kind == "Death" then
 		self:_die(entry, payload.Direction)
@@ -592,6 +844,7 @@ function MobRenderController._die(self: typeof(MobRenderController), entry: Entr
 	end
 	entry.dead = true
 	entry.lunge = nil
+	dropChargeTrails(entry)
 
 	local interface = self:_healthInterface(entry)
 	if interface then
@@ -632,8 +885,36 @@ function MobRenderController._die(self: typeof(MobRenderController), entry: Entr
 	local data = MobData[entry.proxy.Name]
 	if data and data.deathSound then
 		local sound = (data.deathSound :: Sound):Clone()
+		-- At a pitch of its own (2026-12-02: every mob sound is).
+		sound.PlaybackSpeed = DEATH_SOUND_PITCH_MIN + math.random() * (DEATH_SOUND_PITCH_MAX - DEATH_SOUND_PITCH_MIN)
 		sound.Parent = rigRoot
 		sound:Play()
+	end
+
+	-- ITS OWN DEATH (MobData deathAnimation: the skinned rigs, which have
+	-- no joints to turn into a ragdoll). It plays where the mob stands, root
+	-- still anchored, and is frozen on its last frame (a track that runs
+	-- out drops back to the idle pose); the corpse then goes on the usual
+	-- timer.
+	local deathTrack = entry.tracks.death
+	if deathTrack then
+		deathTrack.Looped = false
+		deathTrack.Priority = Enum.AnimationPriority.Action4
+		deathTrack:Play(0.1)
+		local hold: RBXScriptConnection
+		hold = RunService.Heartbeat:Connect(function(deltaTime: number)
+			if not rig.Parent or not deathTrack.IsPlaying then
+				hold:Disconnect()
+				return
+			end
+			local length = deathTrack.Length
+			if length > 0 and deathTrack.TimePosition + deltaTime * deathTrack.Speed >= length - DEATH_HOLD_MARGIN then
+				deathTrack:AdjustSpeed(0)
+				deathTrack.TimePosition = length - DEATH_HOLD_MARGIN
+				hold:Disconnect()
+			end
+		end)
+		return
 	end
 
 	-- Over the ragdoll cap: the body keeps its joints and its anchored
@@ -702,11 +983,47 @@ end
 
 -- Plays run or idle off whether the drawn mob is walking; an attack or
 -- flinch track plays over either (MobBase's Running handler).
-local function setRunning(entry: Entry, running: boolean)
-	if entry.running == running then
+local function setRunning(entry: Entry, running: boolean, chasing: boolean?)
+	local chase = running and chasing == true
+	if entry.running == running and entry.chasing == chase then
 		return
 	end
+	local wasRunning = entry.running
 	entry.running = running
+	entry.chasing = chase
+	-- A SOFTER RUN (MobData runWeight, 2026-12-02: the Boar and the Wolf,
+	-- whose run read as too much). The run is blended with the idle, which
+	-- keeps playing under it: `runWeight` of the run to the rest of the
+	-- idle. (Two tracks of one priority share the pose by their weights,
+	-- so a lone run track at a low weight would still be all of it.)
+	local data = MobData[entry.proxy.Name]
+	-- `chaseRunWeight`: its own strength while the mob is after a player
+	-- (a roaming mob ambles; a chasing one means it).
+	local runWeight: number? = data and (if chase then data.chaseRunWeight or data.runWeight else data.runWeight)
+	local idleTrack, runTrack = entry.tracks.idle, entry.tracks.run
+	if runWeight and idleTrack and runTrack then
+		local weight = math.clamp(runWeight, 0.05, 1)
+		if not idleTrack.IsPlaying then
+			idleTrack:Play()
+		end
+		if running then
+			idleTrack:AdjustWeight(math.max(1 - weight, IDLE_UNDER_RUN_MIN_WEIGHT), RUN_BLEND_SECONDS)
+			if wasRunning and runTrack.IsPlaying then
+				-- Still running: only the strength changes (roam to chase).
+				runTrack:AdjustWeight(weight, RUN_BLEND_SECONDS)
+			else
+				runTrack:Play(RUN_BLEND_SECONDS, weight)
+			end
+		else
+			runTrack:Stop(RUN_BLEND_SECONDS)
+			idleTrack:AdjustWeight(1, RUN_BLEND_SECONDS)
+		end
+		return
+	end
+	-- No weights for this mob: nothing changes between roam and chase.
+	if wasRunning == running then
+		return
+	end
 	local stop = if running then entry.tracks.idle else entry.tracks.run
 	local play = if running then entry.tracks.run else entry.tracks.idle
 	if stop then
@@ -734,7 +1051,7 @@ function MobRenderController._step(self: typeof(MobRenderController), dt: number
 		end
 		local slideGap, slideStartedAt = entry.slideGap, entry.slideStartedAt
 		if slideGap and slideStartedAt then
-			local alpha = math.min((clock - slideStartedAt) / KNOCKBACK_SLIDE_SECONDS, 1)
+			local alpha = math.min((clock - slideStartedAt) / (entry.slideSeconds or KNOCKBACK_SLIDE_SECONDS), 1)
 			entry.offset = slideGap * (1 - math.sin(alpha * math.pi / 2))
 			if alpha >= 1 then
 				entry.slideGap = nil
@@ -745,6 +1062,7 @@ function MobRenderController._step(self: typeof(MobRenderController), dt: number
 		local position: Vector3
 		local targetYaw: number
 		local running = false
+		local chasing = false
 
 		local lunge = entry.lunge
 		if lunge then
@@ -759,9 +1077,22 @@ function MobRenderController._step(self: typeof(MobRenderController), dt: number
 				local ground, yaw, moving = mobPath.sample(move, now)
 				position = ground + Vector3.new(0, entry.rootOffset, 0) + entry.offset
 				targetYaw = yaw
+				-- Circling its target (MobSimService _strafeStep): it faces that
+				-- player, whichever way its leg runs.
+				local faceUserId = entry.proxy:GetAttribute("FaceUserId")
+				if type(faceUserId) == "number" then
+					local facePlayer = Players:GetPlayerByUserId(faceUserId)
+					local faceCharacter = facePlayer and facePlayer.Character
+					local faceRoot = faceCharacter and faceCharacter.PrimaryPart
+					if faceRoot then
+						targetYaw = mobPath.yawFromDirection(faceRoot.Position - position) or targetYaw
+					end
+				end
 				-- A leg that starts ahead of now is a knockback's stagger hold
 				-- (MobSimService): the mob stands while it slides, not runs.
 				running = moving and now >= move.startTime
+				local moveData = MobData[entry.proxy.Name]
+				chasing = moveData ~= nil and move.speed >= (moveData.walkSpeed or math.huge) * CHASE_SPEED_SHARE
 				-- Carried (MobSimService:Carry: Water Dragon, Rasenshuriken's
 				-- pull): it slides standing, keeping its facing.
 				local carriedUntil = entry.proxy:GetAttribute("CarriedUntil")
@@ -795,13 +1126,109 @@ function MobRenderController._step(self: typeof(MobRenderController), dt: number
 		entry.yaw = lerpAngle(entry.yaw, targetYaw, turnAlpha)
 		entry.position = position
 
+		-- CHARGING (MobSimService._runCharge): its legs run under the attack
+		-- and the wind streams off it, until the server says the run is over.
+		local chargingUntil = entry.proxy:GetAttribute(CHARGING_UNTIL_ATTRIBUTE)
+		local charging = type(chargingUntil) == "number" and now < chargingUntil
+		local chargeTrack = entry.tracks.charge
+		if charging then
+			if chargeTrack then
+				-- Its own looped charge, in place of the wind-up's swing.
+				if not chargeTrack.IsPlaying then
+					for _, attackTrack in entry.attackTracks do
+						attackTrack:Stop(0.1)
+					end
+					chargeTrack.Looped = true
+					chargeTrack.Priority = Enum.AnimationPriority.Action
+					chargeTrack:Play(0.1)
+				end
+			else
+				-- No charge loop of its own. When its attack animation is
+				-- still playing that IS the charge (the Boar): the run is
+				-- not put under it. Only once it has run out do the legs run.
+				local attackPlaying = false
+				for _, attackTrack in entry.attackTracks do
+					if attackTrack.IsPlaying then
+						attackPlaying = true
+						break
+					end
+				end
+				if not attackPlaying then
+					setRunning(entry, true, true)
+				end
+			end
+			local trails = entry.chargeTrails or buildChargeTrails()
+			entry.chargeTrails = trails
+			if trails then
+				trails.CFrame = CFrame.new(position) * CFrame.Angles(0, entry.yaw, 0)
+			end
+		else
+			if entry.chargeTrails then
+				dropChargeTrails(entry)
+			end
+			if chargeTrack and chargeTrack.IsPlaying then
+				chargeTrack:Stop(0.15)
+			end
+		end
+
+		-- THE ATTACK IS OVER (skinned rigs): whatever is left of its
+		-- animations lets go, so their tails are not mixed into the walk.
+		local attacking = entry.proxy:GetAttribute(Attributes.MobIsAttacking) == true
+		if entry.skinned and entry.wasAttacking and not attacking then
+			for _, attackTrack in entry.attackTracks do
+				if attackTrack.IsPlaying then
+					attackTrack:Stop(ATTACK_RELEASE_SECONDS)
+				end
+			end
+			for _, key in { "land", "charge" } do
+				local other = entry.tracks[key]
+				if other and other.IsPlaying then
+					other:Stop(ATTACK_RELEASE_SECONDS)
+				end
+			end
+		end
+		entry.wasAttacking = attacking
+
 		-- Locomotion tracks hold still mid-swing (MobIsAttacking).
-		if entry.proxy:GetAttribute(Attributes.MobIsAttacking) ~= true then
-			setRunning(entry, running)
+		if not charging and entry.proxy:GetAttribute(Attributes.MobIsAttacking) ~= true then
+			setRunning(entry, running, chasing)
 		end
 
 		table.insert(movedParts, rigRoot)
-		table.insert(movedCFrames, CFrame.new(position) * CFrame.Angles(0, entry.yaw, 0))
+		-- A POUNCE (MobSimService._runPounce): the leap is a leg along the
+		-- floor; its arc is drawn here, off the proxy's PounceStart / PounceEnd
+		-- / PounceHeight. entry.position stays on the floor.
+		local drawn = CFrame.new(position) * CFrame.Angles(0, entry.yaw, 0)
+		local arcStart = entry.proxy:GetAttribute(POUNCE_START_ATTRIBUTE)
+		local arcEnd = entry.proxy:GetAttribute(POUNCE_END_ATTRIBUTE)
+		if type(arcStart) == "number" and type(arcEnd) == "number" and now >= arcStart and now < arcEnd then
+			local height = entry.proxy:GetAttribute(POUNCE_HEIGHT_ATTRIBUTE)
+			local peak: number = if type(height) == "number" then height else 6
+			local t = (now - arcStart) / math.max(arcEnd - arcStart, 0.01)
+			-- A QUADRATIC BEZIER from where it left the floor to where it
+			-- lands, its control point `peak * 2` above the midpoint: along
+			-- the floor that is the leg's own straight run, and up it is
+			-- 2 t (1 - t) of the control height, topping out at `peak`.
+			local lift = 2 * t * (1 - t) * (peak * 2)
+			-- Its nose follows the curve: up as it leaves, level at the top,
+			-- down as it comes in.
+			local pitch = math.rad(POUNCE_PITCH_DEGREES) * (1 - 2 * t)
+			drawn = (drawn + Vector3.new(0, lift, 0)) * CFrame.Angles(pitch, 0, 0)
+		end
+		-- As it lands: MobData landAnimation (the Wolf's bite), once a leap.
+		if type(arcEnd) == "number" and now >= arcEnd and entry.pounceLandedAt ~= arcEnd then
+			entry.pounceLandedAt = arcEnd
+			local landTrack = entry.tracks.land
+			if landTrack then
+				for _, attackTrack in entry.attackTracks do
+					attackTrack:Stop(0.05)
+				end
+				landTrack.Looped = false
+				landTrack.Priority = Enum.AnimationPriority.Action
+				landTrack:Play(0.05)
+			end
+		end
+		table.insert(movedCFrames, drawn)
 	end
 
 	if #movedParts > 0 then
@@ -888,6 +1315,73 @@ function MobRenderController.TrackBody(
 	end
 end
 
+--[ The body check ]--
+
+function MobRenderController._checkBodies(self: typeof(MobRenderController))
+	local clock = os.clock()
+	for _, entry in self._entries do
+		local proxy = entry.proxy
+		if entry.dead or not proxy.Parent or proxy:GetAttribute(Attributes.Phased) == true then
+			continue
+		end
+		local humanoid = proxy:FindFirstChildOfClass("Humanoid")
+		if humanoid and humanoid.Health <= 0 then
+			continue
+		end
+		local rig = entry.rig
+		if not rig or not rig.Parent then
+			Log.warn(
+				"[MobRenderController] "
+					.. proxy.Name
+					.. " (mob "
+					.. entry.id
+					.. ") had no body; building one. Template: "
+					.. tostring(proxy:GetAttribute(Attributes.MobTemplate))
+			)
+			entry.rig = nil
+			entry.rigRoot = nil
+			table.clear(entry.tracks)
+			table.clear(entry.attackTracks)
+			self:_buildRig(entry)
+			continue
+		end
+		if clock - (entry.rigBuiltAt or clock) < BODY_CHECK_GRACE_SECONDS then
+			continue
+		end
+		-- (A skinned rig is judged by its mesh, which KEEPS THE NAME IT WAS
+		-- ANIMATED UNDER: an animation finds its bones through that name, and
+		-- with the mesh renamed "Body" the pose of the bone under it, the
+		-- whole-body one, was never applied; the death animation played to
+		-- its end and the animal never fell over. Its Torso is gone
+		-- from the drawn copy and its Head is an invisible speck. Judged by
+		-- its hidden Torso, every Boar and Wolf read as unseen and was
+		-- "shown": the Torso came up as a studded block over the animal.)
+		local seen = rig:FindFirstChild("Torso")
+			or rig:FindFirstChild("UpperTorso")
+			or rig:FindFirstChildWhichIsA("MeshPart")
+			or rig:FindFirstChild("Head")
+		if seen and seen:IsA("BasePart") and seen.Transparency >= BODY_UNSEEN_TRANSPARENCY then
+			Log.warn(
+				"[MobRenderController] "
+					.. proxy.Name
+					.. " (mob "
+					.. entry.id
+					.. ") was alive with an unseen body "
+					.. string.format("%.1f", clock - (entry.rigBuiltAt or clock))
+					.. " s after it was built; showing it"
+			)
+			fadeSubtree(rig, {
+				targetTransparency = 0,
+				skip = function(part)
+					return MobFadeData.SpawnFadeExcludedParts[part.Name] == true
+				end,
+			})
+			-- Not again for this rig's next grace, whatever hid it.
+			entry.rigBuiltAt = clock
+		end
+	end
+end
+
 --[ Lifecycle ]--
 
 function MobRenderController.Start(self: typeof(MobRenderController))
@@ -900,6 +1394,43 @@ function MobRenderController.Start(self: typeof(MobRenderController))
 	Combat.MobLunge.On(function(payload)
 		self:_onLunge(payload)
 	end)
+	-- A CORPSE SINKS AS IT FADES (MobData despawnSinkStuds, 2026-12-02;
+	-- every sim mob since 2026-12-03). The fade itself is MobController's;
+	-- this only lowers the drawn body into the floor over the same time. A
+	-- rig whose root is still anchored (a skinned rig in its death pose, a
+	-- toppled body over the ragdoll cap) goes down as one piece. A ragdoll
+	-- is loose: its parts are frozen where they lie and each is lowered.
+	Combat.MobFade.On(function(payload)
+		local proxy = payload.Mob
+		local entry = proxy and self._byProxy[proxy]
+		if not proxy or not entry or not entry.dead or payload.Phase ~= "Out" then
+			return
+		end
+		local data = MobData[proxy.Name]
+		local sink = data and data.despawnSinkStuds
+		local rigRoot = entry.rigRoot
+		if not sink or not rigRoot then
+			return
+		end
+		local tweenInfo =
+			TweenInfo.new(math.max(payload.Duration, 0.05), Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		local drop = Vector3.new(0, sink, 0)
+		if rigRoot.Anchored then
+			GameClock.Tween(rigRoot, tweenInfo, { CFrame = rigRoot.CFrame - drop }):Play()
+			return
+		end
+		local rig = entry.rig
+		if not rig then
+			return
+		end
+		for _, part in rig:GetDescendants() do
+			if part:IsA("BasePart") then
+				part.Anchored = true
+				part.CanCollide = false
+				GameClock.Tween(part, tweenInfo, { CFrame = part.CFrame - drop }):Play()
+			end
+		end
+	end)
 
 	for _, proxy in MOBS_FOLDER:GetChildren() do
 		self:_track(proxy)
@@ -908,9 +1439,15 @@ function MobRenderController.Start(self: typeof(MobRenderController))
 		self:_track(proxy)
 	end)
 
+	local sinceBodyCheck = 0
 	RunService.RenderStepped:Connect(function(realDt: number)
 		local dt = GameClock.Dt(realDt)
 		self:_step(dt)
+		sinceBodyCheck += realDt
+		if sinceBodyCheck >= BODY_CHECK_SECONDS then
+			sinceBodyCheck = 0
+			self:_checkBodies()
+		end
 	end)
 end
 

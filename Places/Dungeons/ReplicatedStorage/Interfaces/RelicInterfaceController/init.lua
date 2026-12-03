@@ -20,8 +20,18 @@ local ReactRoblox = require(ReplicatedStorage.Submodules.Core.Packages["React-Ro
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
 local InterfaceScopes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.InterfaceScopes)
+local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 
 local Container = require(script.ReactComponents.Container)
+
+-- The run's relic cap, stamped on the Player by RelicService. The default
+-- is only a pre-stamp fallback: the attribute lands with the relic
+-- registry on join, before the tray is ever opened.
+local function readRelicSlots(): number
+	local slots = Players.LocalPlayer:GetAttribute(Attributes.RelicSlots)
+	return if typeof(slots) == "number" then slots else DifficultyData.DefaultRelicSlots
+end
 
 -- EventController requires this module at load, so this side reaches it
 -- lazily: required on first use, once both modules exist.
@@ -105,6 +115,21 @@ end
 function RelicInterfaceController._render(_self: typeof(RelicInterfaceController))
 	return function()
 		local relicData, setRelicData = React.useState(nil :: { hashmap: RelicList, list: { RelicNames.RelicNames } }?)
+		local relicSlots, setRelicSlots = React.useState(readRelicSlots())
+
+		-- Re-render the tray whenever the server moves the cap (a new run's
+		-- tier), so the locked boxes follow it live.
+		React.useEffect(function()
+			local conn = Players.LocalPlayer:GetAttributeChangedSignal(Attributes.RelicSlots):Connect(function()
+				setRelicSlots(readRelicSlots())
+			end)
+			-- Catch a stamp that landed between the initial read and the connect.
+			setRelicSlots(readRelicSlots())
+
+			return function()
+				conn:Disconnect()
+			end
+		end, {})
 
 		React.useEffect(function()
 			local onRelicUpdateConn
@@ -139,6 +164,7 @@ function RelicInterfaceController._render(_self: typeof(RelicInterfaceController
 				Visible = true,
 
 				relicData = relicData,
+				relicSlots = relicSlots,
 				setVisibleSignal = RelicInterfaceController.Signals.SetVisible,
 				toggleVisibleSignal = RelicInterfaceController.Signals.SetToggleVisible,
 				sellModeSignal = RelicInterfaceController.Signals.SetSellMode,

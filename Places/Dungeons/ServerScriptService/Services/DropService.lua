@@ -125,6 +125,8 @@ local ORB_PICKUP_EMIT_COUNT = 5
 -- anything still in flight, and the HRP outlives the burst, so a short fixed
 -- delay would clip a long authored fade.
 local ORB_PICKUP_CLEANUP_MARGIN = 0.5
+-- The heal flourish's tint for a Mana restore.
+local MANA_VFX_COLOR = Color3.fromRGB(108, 196, 255)
 local ORB_PICKUP_COLORS: { [string]: Color3 } = {
 	[DropTypes.Health] = Color3.fromRGB(85, 255, 127),
 	[DropTypes.Mana] = Color3.fromRGB(85, 255, 255),
@@ -133,6 +135,15 @@ local ORB_PICKUP_COLORS: { [string]: Color3 } = {
 local function playOrbPickupVFX(player: Player, dropType: string)
 	local tintColor = ORB_PICKUP_COLORS[dropType]
 	if not tintColor then
+		return
+	end
+	-- A Health Orb plays the authored heal flourish (2026-11-26), and a
+	-- Mana Orb the same flourish in Mana's blue (2026-11-28); the tinted
+	-- Orb burst below is only for when that asset is missing.
+	if dropType == DropTypes.Health and PlayerStatsService:PlayHealVFX(player) then
+		return
+	end
+	if dropType == DropTypes.Mana and PlayerStatsService:PlayHealVFX(player, MANA_VFX_COLOR) then
 		return
 	end
 
@@ -213,15 +224,10 @@ local ORB_RESTORE_FRACTIONS: { [string]: number } = {
 }
 
 -- What `collector`'s Orbs restore relative to the base: the Orb Potency
--- gear and enchantment lines (orbPotency) and Golem's Hammer's
--- data.orbMultiplier (2026-11-01).
+-- gear and enchantment lines (orbPotency). (Golem's Hammer's +50% left
+-- 2026-11-27.)
 function DropService.OrbRestoreMultiplier(_self: typeof(DropService), collector: Player): number
-	local multiplier = 1 + orbPotency(collector)
-	if RelicService:GetSpecificRelicRegistry(collector, RelicNames["Golem's Hammer"]) > 0 then
-		local row = RelicData[RelicNames["Golem's Hammer"]]
-		multiplier *= (row and row.data and row.data.orbMultiplier) or 1
-	end
-	return multiplier
+	return 1 + orbPotency(collector)
 end
 
 -- Restores ONE Orb of `dropType` to `player` at `multiplier` times the
@@ -257,6 +263,11 @@ function DropService.RestoreOrb(
 	local manaOrbs = 1 + PlayerStatsService:GetGearStat(player, "ManaOrbPotency")
 	local restored = maxMana * fraction * multiplier * manaOrbs
 	ArcaneService:SetPlayerArcaneData(player, math.clamp(arcaneData.mana + restored, 0, maxMana), maxMana)
+	-- Every Mana Orb restore shows, an ally's share from the Earth Summoning
+	-- Horn included (a Health restore shows inside ApplyHealing).
+	if restored > 0 then
+		PlayerStatsService:PlayHealVFX(player, MANA_VFX_COLOR)
+	end
 	return restored
 end
 
@@ -501,9 +512,12 @@ function DropService.Start(self: typeof(DropService))
 			--   * Fortune gear lines (BonusStatData, 2026-11-02; Gold Find
 			--     until 2026-11-01) and Moglin's Scavenger (RaceData, on
 			--     the same key): Coins only, never Crystals.
+			--   * Greater Shrine "Fortune" (+35% Coins Gain, run-scoped;
+			--     2026-12-03, on Gem drops only until then).
 			value = math.round(
 				value
 					* (1 + getRelicCoinBonus(player))
+					* (1 + PlayerStatsService:GetGreaterShrineEffect(player, "Coin"))
 					* getDragonLanternMultiplier(player)
 					* ArmorEnchantmentService:GetCoinMultiplier(player)
 					* (1 + PlayerStatsService:GetGearStat(player, "Fortune"))

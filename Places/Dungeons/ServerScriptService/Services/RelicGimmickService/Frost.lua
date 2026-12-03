@@ -89,17 +89,23 @@ local ORB_MAX_SECONDS = 1.5
 -- each once-a-second re-send.
 local WYRM_KEEPALIVE_SECONDS = 2
 
--- Blizzard: the shards' homing flight is the Fowl's data (shardSpeed ...).
--- Where a cast's shards appear, in turn, in the caster's frame: right,
--- left, above the head.
+-- Blizzard: the shards' flight is the Fowl's data (shardSpeed ...).
+-- Where a player's shards come up out of the floor, in turn, in the
+-- caster's frame: right, left, behind.
 local SHARD_SPAWN_OFFSETS = {
-	Vector3.new(2.5, 1.5, 0),
-	Vector3.new(-2.5, 1.5, 0),
-	Vector3.new(0, 4, 0),
+	Vector3.new(2.5, 0, 0.5),
+	Vector3.new(-2.5, 0, 0.5),
+	Vector3.new(0, 0, 2.5),
 }
+-- The floor under a character's root.
+local SHARD_GROUND_DROP = 2.8
 
 -- Frost Zone: how often it looks for enemies inside.
 local FIELD_SCAN_SECONDS = 0.25
+-- The authored zone (GameAssets.VFX.RelicFX.FrostField) builds for this
+-- long before it bursts: the zone's seconds and its first tick start then
+-- (2026-11-26; RelicGimmickFXController FROST_FIELD_WINDUP_SECONDS).
+local FIELD_WINDUP_SECONDS = 0.55
 
 -- Ice Arrow (2026-11-04): its studs a game second.
 local ARROW_SPEED = 90
@@ -113,8 +119,14 @@ local crossbowHits: { [Player]: number } = {}
 -- Mage Staff: [player][spell] = a field is still owed by that cast.
 local pendingFields: { [Player]: { [string]: boolean } } = {}
 -- Icy Arctic Fowl: how many shards each player has sent (picks the next
--- spawn offset).
+-- spawn offset, and names the shard to the clients).
 local fowlShardsSent: { [Player]: number } = {}
+-- Icy Arctic Fowl: [player][enemy] = when that enemy may call that player's
+-- next shard (shardCooldown; weak on the enemy).
+local fowlShardReadyAt: { [Player]: { [Model]: number } } = {}
+-- Icy Arctic Fowl: when each of the player's last shardsPerSecond shards
+-- was sent, oldest first (the cap on shards in any one second).
+local fowlRecentShards: { [Player]: { number } } = {}
 -- One arcane hit from a Frost gimmick: damage, a guaranteed Chill when
 -- `chills`, and the arcane on-hit appliers (not a cast, so the spell-only
 -- rows stay out).
@@ -179,7 +191,7 @@ local function fireOrb(player: Player, root: BasePart)
 	local speed = helpers.data(WYRM, "orbSpeed", 55)
 	local radius = helpers.data(WYRM, "orbRadius", 5)
 	local damage = helpers.levelDamage(player, helpers.data(WYRM, "damagePerLevel", 15))
-	local chilledMultiplier = helpers.data(WYRM, "chilledMultiplier", 1.5)
+	local chilledMultiplier = helpers.data(WYRM, "chilledMultiplier", 2)
 	-- Duration is only the client's estimate; both sides home the same way.
 	helpers.fx(
 		"FrostOrb",
@@ -219,7 +231,7 @@ end
 
 local function spawnField(player: Player, position: Vector3)
 	local ground = snapToGround(position, { mapOnly = true }) or position
-	local radius = helpers.data(AZURE, "zoneRadius", 8)
+	local radius = helpers.data(AZURE, "zoneRadius", 12)
 	local seconds = helpers.data(AZURE, "zoneSeconds", 5)
 	local chillEvery = helpers.data(AZURE, "chillEvery", 2)
 	local damage = helpers.levelDamage(player, helpers.data(AZURE, "damagePerLevel", 15))
@@ -227,6 +239,7 @@ local function spawnField(player: Player, position: Vector3)
 
 	local lastChill: { [Model]: number } = {}
 	task.spawn(function()
+		GameClock.Wait(FIELD_WINDUP_SECONDS)
 		local endsAt = GameClock.Now() + seconds
 		-- First tick as the zone lands, so a 5 s zone deals 5 ticks (it
 		-- dealt 4 when the first waited a second; audit 2026-10-30).
@@ -256,24 +269,26 @@ end
 
 --[ Blizzard ]--
 
--- One shard's homing flight (the Fowl's data; the clients fly the same
--- curve): it leaves rising and turning toward `target`, eases its
--- velocity toward it every frame, and bursts on contact, or where it is
--- once its time is up.
-local function flyShard(player: Player, from: Vector3, target: BasePart, radius: number, damage: number)
-	local speed = helpers.data(FOWL, "shardSpeed", 48)
-	local turnRate = helpers.data(FOWL, "shardTurnRate", 7)
+-- One shard's flight (the Fowl's data; the clients fly the same curve,
+-- RelicGimmickFXController iceShard): it rises out of the floor to
+-- shardHoverHeight over shardRiseSeconds, hangs for shardAimSeconds while
+-- it turns its nose to `target`, then flies at it, gathering speed
+-- (shardAcceleration up to shardSpeed). It bursts on the FIRST enemy
+-- within shardContact of it, its target or one in the way, or where it is
+-- once its time is up. "IceShardEnd" tells the clients where (Duration is
+-- the shard's `id`).
+local function flyShard(player: Player, id: number, from: Vector3, target: BasePart, radius: number, damage: number)
+	local speed = helpers.data(FOWL, "shardSpeed", 70)
+	local acceleration = helpers.data(FOWL, "shardAcceleration", 220)
 	local contact = helpers.data(FOWL, "shardContact", 2.5)
-	local maxSeconds = helpers.data(FOWL, "shardMaxSeconds", 2.5)
+	local maxSeconds = helpers.data(FOWL, "shardMaxSeconds", 2)
 	local chilledMultiplier = helpers.data(FOWL, "chilledMultiplier", 2)
+	local hover = helpers.data(FOWL, "shardHoverHeight", 4.5)
+	local holdSeconds = helpers.data(FOWL, "shardRiseSeconds", 0.4) + helpers.data(FOWL, "shardAimSeconds", 0.25)
 	local aim = target.Position
-	local flat = Vector3.new(aim.X - from.X, 0, aim.Z - from.Z)
-	local velocity = Vector3.new(0, helpers.data(FOWL, "shardLaunchUp", 9), 0)
-		+ (if flat.Magnitude > 0.05 then flat.Unit * speed * 0.5 else Vector3.zero)
 	task.spawn(function()
-		-- It hangs where it appeared while it fades in.
-		GameClock.Wait(helpers.data(FOWL, "shardFadeIn", 0.15))
-		local position = from
+		GameClock.Wait(holdSeconds)
+		local position = from + Vector3.new(0, hover, 0)
 		local flown = 0
 		while player.Parent do
 			local deltaTime = GameClock.Dt(RunService.Heartbeat:Wait())
@@ -284,12 +299,19 @@ local function flyShard(player: Player, from: Vector3, target: BasePart, radius:
 				aim = target.Position
 			end
 			local gap = aim - position
-			if gap.Magnitude <= contact or flown >= maxSeconds then
+			local struck = gap.Magnitude <= contact
+			if not struck then
+				forEachEnemyInRadius(position, contact, function()
+					struck = true
+				end)
+			end
+			if struck or flown >= maxSeconds then
+				helpers.fx("IceShardEnd", position, nil, radius, id, player)
 				burstAt(player, position, radius, damage, false, chilledMultiplier, true)
 				return
 			end
-			velocity = velocity:Lerp(gap.Unit * speed, 1 - math.exp(-turnRate * deltaTime))
-			position += velocity * deltaTime
+			local step = math.min(speed, acceleration * flown) * deltaTime
+			position += gap.Unit * math.min(step, gap.Magnitude)
 		end
 	end)
 end
@@ -336,7 +358,7 @@ function Frost.onRangedFire(player: Player, origin: Vector3, direction: Vector3,
 		relicTriggers.set(player, CROSSBOW, false)
 		return
 	end
-	local needed = helpers.data(CROSSBOW, "everyHits", 4)
+	local needed = helpers.data(CROSSBOW, "everyHits", 3)
 	local count = (crossbowHits[player] or 0) + 1
 	if count >= needed then
 		count = 0
@@ -371,7 +393,9 @@ end
 -- Icy Arctic Fowl (2026-11-05; a Spell's hits only before): every ARCANE
 -- hit sends a homing shard at the enemy it hit -- a spell, the Frost Dragon,
 -- the Frost Zone, an Ice Arrow, a Paintball. The shards deal regular damage,
--- so they never call more shards.
+-- so they never call more shards. One enemy calls at most one shard per
+-- shardCooldown from each player (2026-11-27: a multi-hit spell poured
+-- them out).
 function Frost.onAttackHit(player: Player, model: Model, isMagic: boolean)
 	if not isMagic or not helpers.owns(player, FOWL) then
 		return
@@ -381,25 +405,61 @@ function Frost.onAttackHit(player: Player, model: Model, isMagic: boolean)
 	if not targetRoot or not liveRoot then
 		return
 	end
+	local readyAt = fowlShardReadyAt[player]
+	if not readyAt then
+		readyAt = setmetatable({}, { __mode = "k" }) :: any
+		fowlShardReadyAt[player] = readyAt
+	end
+	local now = GameClock.Now()
+	if now < (readyAt[model] or 0) then
+		return
+	end
+	-- At most shardsPerSecond in any second (2026-11-28): a hit over the
+	-- cap calls nothing and leaves its enemy free to call the next one.
+	local recent = fowlRecentShards[player]
+	if not recent then
+		recent = {}
+		fowlRecentShards[player] = recent
+	end
+	local cap = helpers.data(FOWL, "shardsPerSecond", 4)
+	if #recent >= cap then
+		if now - recent[1] < 1 then
+			return
+		end
+		table.remove(recent, 1)
+	end
+	table.insert(recent, now)
+	readyAt[model] = now + helpers.data(FOWL, "shardCooldown", 1)
+
 	local sent = (fowlShardsSent[player] or 0) + 1
 	fowlShardsSent[player] = sent
 	local radius = helpers.data(FOWL, "burstRadius", 6)
-	local damage = helpers.levelDamage(player, helpers.data(FOWL, "damagePerLevel", 5))
+	local damage = helpers.levelDamage(player, helpers.data(FOWL, "damagePerLevel", 8))
 	local offset = SHARD_SPAWN_OFFSETS[(sent - 1) % #SHARD_SPAWN_OFFSETS + 1]
-	local from = (liveRoot.CFrame * CFrame.new(offset)).Position
-	helpers.fx("IceShard", from, targetRoot.Position, radius, nil, player, model)
-	flyShard(player, from, targetRoot, radius, damage)
+	local from = (liveRoot.CFrame * CFrame.new(offset)).Position - Vector3.new(0, SHARD_GROUND_DROP, 0)
+	helpers.fx("IceShard", from, targetRoot.Position, radius, sent, player, model)
+	flyShard(player, sent, from, targetRoot, radius, damage)
 end
 
-function Frost.onSpellHit(player: Player, vfxName: string, model: Model)
+-- The Frost Zone lands where the spell's first hit struck, whether or not
+-- that hit killed the enemy (`hitAt`, 2026-11-28: a killing hit used to
+-- leave no zone, the body and its root already gone).
+function Frost.onSpellHit(player: Player, vfxName: string, model: Model, hitAt: Vector3?)
 	local pending = pendingFields[player]
 	if not pending or not pending[vfxName] then
 		return
 	end
-	pending[vfxName] = nil
+	-- The Staff left since the cast (a cast that hit nothing keeps its
+	-- zone owed): nothing is owed any more.
+	if not helpers.owns(player, AZURE) then
+		pendingFields[player] = nil
+		return
+	end
 	local root = getRoot(model)
-	if root then
-		spawnField(player, root.Position)
+	local position = if root then root.Position else hitAt
+	if position then
+		pending[vfxName] = nil
+		spawnField(player, position)
 	end
 end
 
@@ -446,6 +506,8 @@ end
 function Frost.onPlayerRemoved(player: Player)
 	wyrms[player] = nil
 	fowlShardsSent[player] = nil
+	fowlShardReadyAt[player] = nil
+	fowlRecentShards[player] = nil
 	pendingFields[player] = nil
 	crossbowHits[player] = nil
 end

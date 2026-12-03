@@ -54,6 +54,7 @@ local DungeonNetwork = require(ServerScriptService.Submodules.Core.Source.Networ
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
 local ItemRarity = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ItemRarity)
+local RelicRollConfig = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicRollConfig)
 local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local RelicSlotShopData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicSlotShopData)
 local DropTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.DropTypes)
@@ -154,6 +155,13 @@ local FOUNTAIN_PRAY_COINS_ATTRIBUTE = "PrayCoins"
 -- was downside, because the relic being fed in was one the player chose.
 -- A fan of three makes it a CHOICE, and claim-one keeps the price honest.
 local FORGE_OFFER_COUNT = 3
+-- The Forge's rarity ladder: a reforge never rolls below the sacrificed
+-- relic's rung (_onReforgeRelic).
+local FORGE_RARITY_RANK: { [string]: number } = {
+	[ItemRarity.Rare] = 1,
+	[ItemRarity.Epic] = 2,
+	[ItemRarity.Legendary] = 3,
+}
 
 -- Merchant.
 local MERCHANT_STOCK_SIZE = 5
@@ -413,6 +421,30 @@ end
 -- never reaches 0 directly — LifeService:LoseLife decides whether the
 -- player has a life to burn or enters the death state. Returns "dead"
 -- when the cost was lethal, "ok" otherwise.
+-- The relic-cap refusal (2026-11-24, as before 2026-11-12) for an event
+-- that would hand over a relic: the vending machine's red pop and Error
+-- sound. The client already refuses to open these conversations (graph
+-- CanStart); this is the server's backstop, so a capped player never
+-- pays a cost for nothing.
+local function atRelicCap(player: Player): boolean
+	return RelicService:IsAtRelicCap(player)
+end
+
+local function refuseAtRelicCap(player: Player)
+	local character = player.Character
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if TextIndicatorService and hrp and hrp:IsA("BasePart") then
+		TextIndicatorService:ShowIndicator(
+			player,
+			hrp,
+			("Reached Maximum Relics! (%d)"):format(RelicService:GetRelicSlots(player)),
+			REFUSAL_COLOR,
+			true
+		)
+	end
+	playFeedbackSound(if hrp and hrp:IsA("BasePart") then hrp else nil, "Error")
+end
+
 -- The Sword with no Legendary to give this player (none unlocked and
 -- unheld, 2026-11-06): nothing paid, the stone stays for later.
 local function refuseNoLegendary(player: Player)
@@ -758,8 +790,8 @@ function EventService.WireEventRoom(self: typeof(EventService), room: any): numb
 					CollectionService:AddTag(pedestal, TagList.MerchantPedestal)
 					slotCFrames[slotIndex] = standCFrame(pedestal)
 				elseif pedestal.Name == RelicSlotShopData.PedestalName then
-					-- The Relic Slot stand retired (2026-10-31; there is
-					-- no relic cap since 2026-11-12), so the stand is
+					-- The Relic Slot stand retired (2026-10-31; the
+					-- relic cap comes from the tier), so the stand is
 					-- removed from the room rather than tagged.
 					pedestal:Destroy()
 				end
@@ -901,6 +933,13 @@ function EventService._onAttemptSwordPull(_self: typeof(EventService), player: P
 		return "done"
 	end
 
+	-- No pull at the relic cap: nothing paid, nothing rolled, the stone
+	-- stays available for after a drop.
+	if atRelicCap(player) then
+		refuseAtRelicCap(player)
+		return "full"
+	end
+
 	-- The hand scales with the player's unlocks (2026-11-06): only
 	-- Legendaries they have unlocked and do not hold, up to
 	-- SWORD_OFFER_COUNT -- never Epics, never locked ones. With none,
@@ -950,6 +989,12 @@ function EventService._onAcceptCurse(_self: typeof(EventService), player: Player
 	local done = EventService._shrineDone[player.UserId]
 	if done and done[shrineModel] then
 		return "done"
+	end
+	-- No bargain at the relic cap: no cost, no curses, the shrine is not
+	-- spent for this player.
+	if atRelicCap(player) then
+		refuseAtRelicCap(player)
+		return "full"
 	end
 	EventService._shrineDone[player.UserId] = EventService._shrineDone[player.UserId] or {}
 	EventService._shrineDone[player.UserId][shrineModel] = true
@@ -1271,7 +1316,11 @@ function EventService._onDropGreaterShrineOrbs(
 end
 
 -- THE FORGE. Sacrifice one owned relic and the anvil fans out
--- FORGE_OFFER_COUNT distinct relics of the SAME RARITY, claim-one (the
+-- FORGE_OFFER_COUNT distinct relics, each a FRESH rarity roll with the
+-- sacrificed relic's rarity as the FLOOR (2026-12-01: a Rare can come
+-- back Rare, Epic or Legendary, an Epic as Epic or Legendary, a Legendary
+-- only as a Legendary; the run-stage weights, cut to those rarities. The
+-- fan was all the SAME rarity before, which read as weak). Claim-one (the
 -- Relic component's rule — taking any one despawns the rest).
 --
 -- Every offer rolls through the ordinary vending pipeline
@@ -1323,10 +1372,29 @@ function EventService._onReforgeRelic(
 	RelicService:RemoveRelicsRegistry(player, relicName, 1)
 	RelicService:PlayRelicRemovedFX(player)
 
+	-- The rarities the fan may roll, at their run-stage weights: the
+	-- sacrificed relic's and every one above it. One outside the ladder
+	-- (a Duo) rolls its own rarity only.
+	local forgeWeights: { [string]: number } = {}
+	local floorRank = FORGE_RARITY_RANK[rarity]
+	if floorRank then
+		local stageWeights = RelicRollConfig.RarityWeights[RelicService:GetRunStage()]
+			or RelicRollConfig.RarityWeights.Early
+		for stageRarity, weight in stageWeights do
+			local rank = FORGE_RARITY_RANK[stageRarity]
+			if rank and rank >= floorRank and weight > 0 then
+				forgeWeights[stageRarity] = weight
+			end
+		end
+	end
+	if next(forgeWeights) == nil then
+		forgeWeights[rarity] = 1
+	end
+
 	local candidates = {}
 	for candidateName, data in RelicData do
 		if
-			data.rarity == rarity
+			forgeWeights[data.rarity] ~= nil
 			and not data.retired
 			and candidateName ~= relicName
 			and RelicService:GetSpecificRelicRegistry(player, candidateName) == 0
@@ -1335,7 +1403,7 @@ function EventService._onReforgeRelic(
 		end
 	end
 
-	-- Weights forced to the ONE rarity: RollRandomRelicFromPool's
+	-- Weights cut to the allowed rarities: RollRandomRelicFromPool's
 	-- explicit-weights path skips its own rarity roll but keeps the
 	-- eligibility filter and the combo / affinity weighting.
 	--
@@ -1345,7 +1413,7 @@ function EventService._onReforgeRelic(
 	-- failing — one offer is still a reforge.
 	local offers = {}
 	for _ = 1, FORGE_OFFER_COUNT do
-		local rolled = RelicService:RollRandomRelicFromPool(candidates, { [rarity] = 1 }, nil, player)
+		local rolled = RelicService:RollRandomRelicFromPool(candidates, forgeWeights, nil, player)
 		if not rolled then
 			break
 		end
@@ -1546,7 +1614,7 @@ function EventService._onGetMerchantStalls(_self: typeof(EventService), player: 
 		-- roomModel rides along so the client can gate rendering on the
 		-- room's FogRevealed attribute — floating relics inside an
 		-- unrevealed shop would announce the shop through its doorway.
-		-- No Relic Slot stand: there is no relic cap (2026-11-12).
+		-- No Relic Slot stand: the relic cap comes from the tier.
 		table.insert(stalls, { roomId = roomId, slots = slots, roomModel = entry.room.model })
 	end
 	return stalls
@@ -1593,6 +1661,13 @@ function EventService._onBuyMerchantRelic(
 			TextIndicatorService:ShowIndicator(player, hrp, "Already owned", NOT_ENOUGH_COINS_COLOR, true)
 		end
 		return "sold"
+	end
+	-- Every relic slot filled: refused before anything is paid, the stand
+	-- kept (the buy used to take the price and hand over nothing,
+	-- 2026-11-28).
+	if not RelicService:CanAcceptRelic(player, slot.relicName) then
+		refuseAtRelicCap(player)
+		return "full"
 	end
 
 	-- Paid in Max HP or Max Mana (2026-11-13). Refused, nothing paid, when
@@ -1716,8 +1791,8 @@ function EventService.Start(self: typeof(EventService))
 	DungeonNetwork.BuyMerchantRelic.On(function(player: Player, payload)
 		return self:_onBuyMerchantRelic(player, payload.RoomId, payload.Index)
 	end)
-	-- The Relic Slot stand retired with the relic cap (2026-11-12): nothing
-	-- is on sale, so every request is refused.
+	-- The Relic Slot stand is retired (the relic cap comes from the
+	-- tier): nothing is on sale, so every request is refused.
 	DungeonNetwork.BuyRelicSlot.On(function(_player: Player, _roomId: number)
 		return "invalid"
 	end)

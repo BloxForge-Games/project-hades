@@ -65,14 +65,20 @@ local TICK_INTERVAL = 0.01
 -- airborne and wall hits resume normally — so a real wall in the
 -- middle of the room still stops the fireball as expected.
 local MUZZLE_CLEARANCE_DISTANCE = 5
+-- A reflected shot's colour (the Rotation's chakra blue).
+local REFLECTED_COLOR = Color3.fromRGB(120, 200, 255)
 
 return function(
 	_mobModel: Model,
 	originCFrame: CFrame,
 	targetPosition: Vector3,
 	castUuid: string,
-	attackConfig: { speed: number, lifetime: number, hitRadius: number }
+	attackConfig: { speed: number, lifetime: number, hitRadius: number, reflected: boolean? }
 )
+	-- REFLECTED (2026-12-01, the Rotation's mark): the shot is on its way
+	-- back to the mob that fired it. It hits no player and no Shadow Clone,
+	-- flies its lifetime (the trip to the mob) and is tinted like the mark.
+	local reflected = attackConfig.reflected == true
 	local vfxFolder = ReplicatedStorage.GameAssets.VFX:FindFirstChild("WizardFireball")
 	if not vfxFolder then
 		warn("[WizardFireball] Missing ReplicatedStorage.GameAssets.VFX.WizardFireball")
@@ -114,6 +120,15 @@ return function(
 		end
 	end
 
+	if reflected then
+		for _, descendant in projectile:GetDescendants() do
+			if descendant:IsA("ParticleEmitter") or descendant:IsA("Trail") or descendant:IsA("Beam") then
+				descendant.Color = ColorSequence.new(REFLECTED_COLOR)
+			elseif descendant:IsA("PointLight") then
+				descendant.Color = REFLECTED_COLOR
+			end
+		end
+	end
 	projectile.Parent = workspace.IgnoreInstances.ArcaneSpells
 
 	-- Optional muzzle flash at the cast origin. Cheap and adds polish.
@@ -182,8 +197,12 @@ return function(
 	local muzzlePosition = originCFrame.Position
 
 	local hit = false
-	local hitCFrame: CFrame? = nil
-	local hitLocalPlayer = false
+	-- IT FLIES ON THROUGH WHOEVER IT HITS (2026-12-03, as the Nine Tailed
+	-- Beast's orbs do; it vanished on its target before). The hit is
+	-- reported the moment it lands, once, and the orb keeps going until a
+	-- wall or its lifetime ends it. Set once it has struck the local player:
+	-- it cannot strike them again.
+	local struckLocal = false
 
 	-- Server-confirmed end-of-cast. Every client simulates this projectile
 	-- independently, but ONLY the targeted player's client can see the hit —
@@ -241,7 +260,9 @@ return function(
 
 		-- Player overlap at the projectile's new position.
 		local projectilePosition = projectile:GetPivot().Position
-		local parts = workspace:GetPartBoundsInRadius(projectilePosition, hitRadius, overlapParams)
+		local parts = if reflected or struckLocal
+			then {}
+			else workspace:GetPartBoundsInRadius(projectilePosition, hitRadius, overlapParams)
 
 		-- WALL check: cast across the segment actually travelled this tick,
 		-- so geometry is only a hit if the projectile flew INTO it. Walls
@@ -253,12 +274,11 @@ return function(
 			local wallResult = workspace:Raycast(previousPosition, moveStep, wallParams)
 			if wallResult then
 				hit = true
-				hitCFrame = CFrame.new(wallResult.Position)
 				break
 			end
 		end
 
-		if shadowClones then
+		if shadowClones and not reflected then
 			local struckClone = false
 			for _, clone in shadowClones:GetChildren() do
 				local cloneRoot = clone:IsA("Model") and clone.PrimaryPart
@@ -271,7 +291,6 @@ return function(
 			end
 			if struckClone then
 				hit = true
-				hitCFrame = projectile:GetPivot()
 				break
 			end
 		end
@@ -334,9 +353,11 @@ return function(
 					continue
 				end
 
-				hit = true
-				hitCFrame = projectile:GetPivot()
-				hitLocalPlayer = true
+				-- Reported now, and it flies on (see struckLocal). Only the
+				-- targeted local player fires this; everyone else just sees
+				-- the orb pass through.
+				struckLocal = true
+				Combat.MobProjectileHit.Fire({ CastUuid = castUuid, HitCFrame = projectile:GetPivot() })
 
 				break
 			end
@@ -381,10 +402,4 @@ return function(
 		end
 	end
 	GameClock.Debris(projectile, 1)
-
-	-- Impact callback — ONLY the targeted local player fires this.
-	-- Everyone else just sees the projectile fly + impact visual.
-	if hitLocalPlayer and hitCFrame then
-		Combat.MobProjectileHit.Fire({ CastUuid = castUuid, HitCFrame = hitCFrame })
-	end
 end

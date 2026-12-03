@@ -24,6 +24,9 @@ Shatter.__index = Shatter
 -- Nested under the Shatter folder in GameAssets.VFX (a slash path).
 local SHATTER_VFX_PATH = "Shatter/ShatterExplosion"
 local SHATTER_SOUND_NAME = "Explosion"
+-- The sound plays at this much of the volume authored on the asset
+-- (2026-11-28: at full it was too loud).
+local SHATTER_VOLUME_SCALE = 0.5
 
 function Shatter.new(position: Vector3, scale: number?)
 	local self = setmetatable({}, Shatter)
@@ -48,6 +51,7 @@ function Shatter:PlayEffect()
 
 	local explosion = explosionVFX:FindFirstChild(SHATTER_SOUND_NAME)
 	if explosion and explosion:IsA("Sound") then
+		explosion.Volume *= SHATTER_VOLUME_SCALE
 		explosion:Play()
 	end
 end

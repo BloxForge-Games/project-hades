@@ -2,23 +2,34 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local React = require(ReplicatedStorage.Submodules.Core.Packages.React)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
+local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local RelicEntryContainer = require(script.Parent.RelicEntryContainer)
 
--- NO RELIC CAP (2026-11-12): the tray is columns of COLUMN_SIZE boxes.
--- It starts as the one column it always was; the relic after a full
--- column opens the next one, drawn whole (owned relics first, then empty
--- boxes to the column's end), so the panel only ever grows a full
--- column at a time.
-local COLUMN_SIZE = 6
+-- THE RELIC CAP (2026-11-24): the tray is one column of COLUMN_SIZE boxes,
+-- the most any tier opens (DifficultyData.MaxRelicSlots, seven). Owned
+-- relics come first, then EMPTY boxes up to the run's cap
+-- (props.relicSlots, the Player's RelicSlots attribute), then LOCKED
+-- boxes to the column's end, so a locked box reads as a thing a harder
+-- tier opens. A relic past a full column (a debug grant only) still opens
+-- another column, drawn whole.
+local COLUMN_SIZE = DifficultyData.MaxRelicSlots
+
+-- The boxes and the gaps between them share the height six boxes of 0.14
+-- with five gaps of 0.045 took (2026-10-31), in the same proportion, so
+-- seven fit the panel that held six: each a little smaller.
+local COLUMN_SHARE = 6 * 0.14 + 5 * 0.045
+local GAP_PER_BOX = 0.045 / 0.14
+local BOX_HEIGHT = COLUMN_SHARE / (COLUMN_SIZE + (COLUMN_SIZE - 1) * GAP_PER_BOX)
+local BOX_GAP = BOX_HEIGHT * GAP_PER_BOX
 
 -- One slot box in a column. The wrapper is identical for every slot;
--- only the entry inside changes. Six to the column: 6 x 0.14 + 5 x 0.045
--- of the column's height; the aspect constraint squares it off that.
+-- only the entry inside changes. The aspect constraint squares it off
+-- its height.
 local function slotBox(layoutOrder: number, entryProps: { [any]: any })
 	return React.createElement("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromScale(1, 0.14),
+		Size = UDim2.fromScale(1, BOX_HEIGHT),
 		BackgroundTransparency = 1,
 		LayoutOrder = layoutOrder,
 	}, {
@@ -45,7 +56,7 @@ local function columnsFor(relicData: any): number
 end
 
 -- Draws the tray's columns, left to right: owned relics in pickup order,
--- then EMPTY boxes to the end of the last column. props.columnWidth is
+-- then EMPTY boxes up to the cap, then LOCKED ones. props.columnWidth is
 -- one column's width in pixels (the Container sizes the panel from the
 -- same number); 0 before the screen is measured, when the one column
 -- fills the list frame instead.
@@ -78,10 +89,15 @@ local function RelicListFragment(props: any)
 		end
 	end
 	local columns = columnsFor(relicData)
-	-- EMPTY boxes: inert (RelicEntryContainer leaves a countless,
-	-- handler-less entry non-interactable).
-	while #boxes < columns * COLUMN_SIZE do
+	local relicSlots = math.clamp(props.relicSlots or DifficultyData.DefaultRelicSlots, 0, COLUMN_SIZE)
+	-- EMPTY boxes up to the cap: inert (RelicEntryContainer leaves a
+	-- countless, handler-less entry non-interactable).
+	while #boxes < relicSlots do
 		table.insert(boxes, { relicName = "", count = 0 })
+	end
+	-- LOCKED boxes past it: the padlock, inert too (no click handler).
+	while #boxes < columns * COLUMN_SIZE do
+		table.insert(boxes, { relicName = "", count = 0, locked = true, slotIndex = #boxes + 1 })
 	end
 
 	local columnWidth: number = props.columnWidth or 0
@@ -93,7 +109,7 @@ local function RelicListFragment(props: any)
 				FillDirection = Enum.FillDirection.Vertical,
 				HorizontalAlignment = Enum.HorizontalAlignment.Center,
 				VerticalAlignment = Enum.VerticalAlignment.Center,
-				Padding = UDim.new(0.045, 0),
+				Padding = UDim.new(BOX_GAP, 0),
 			}),
 		}
 		for row = 1, COLUMN_SIZE do

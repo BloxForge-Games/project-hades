@@ -30,6 +30,7 @@ local ItemRarity = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ItemRa
 local LootPlan = require(ReplicatedStorage.Submodules.Core.Libraries.LootPlan)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local ElementTrees = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ElementTrees)
 local RelicCombo = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicCombo)
 local HumanoidProperties = require(ReplicatedStorage.Submodules.Core.Shared.Data.HumanoidProperties)
@@ -109,10 +110,10 @@ local RelicService = {
 	-- costs one table read per relic instead of a registry walk plus a
 	-- callback call each.
 	_relicSnapshots = {} :: { [number]: RelicSnapshot },
-	-- [userId] = relics this player picked up this run that SOMEONE ELSE
-	-- dropped (a gift). Capped at GIFT_LIMIT so a party cannot feed one
-	-- carry every relic; reset with the registry, never saved.
-	_giftsReceived = {} :: { [number]: number },
+	-- [userId] = an explicit relic cap for this run (SetRelicSlots: the
+	-- chat command). Nil = the tier's own (GetRelicSlots). Reset with the
+	-- registry, never saved.
+	_relicSlots = {} :: { [number]: number },
 	_activeRegistry = {},
 	_relicsList = {},
 }
@@ -126,14 +127,13 @@ local RelicService = {
 -- weights table to RollRandomRelic for custom distributions:
 --   GDD Greater Shrine: { Rare=65, Epic=30, Legendary=5 }
 
--- NO RELIC CAP (2026-11-12): a player may hold any number of distinct
--- relics; the vending machines (one per cleared combat room plus the
--- starter) already bound how many a run deals. The tray grows a column
--- per six (RelicInterfaceController).
-
--- Relics a player may pick up from someone else's tray drop per run (the
--- co-op gift limit, 2026-11-12). A player's own drop never counts.
-local GIFT_LIMIT = 3
+-- THE RELIC CAP (2026-11-24; none from 2026-11-12): a player may hold
+-- as many DISTINCT relics as the run's tier opens (DifficultyData
+-- relicSlots: Easy 4, Normal 5, Hard 6, Nightmare 7). GetRelicSlots is
+-- the number, CanAcceptRelic the rule; every relic source refuses a
+-- capped player until they drop one from the tray. A relic someone else
+-- dropped is an ordinary pickup under the same cap (the separate
+-- 3-per-run Blessing limit went with this).
 
 -- PURE RANDOM SELECTION -- rarity is rolled from the run-stage table in
 -- Shared/Data/RelicRollConfig (tree first since 2026-10-31), then uniformly from that
@@ -252,7 +252,10 @@ function RelicService._incrementalRelicEffects(self: typeof(RelicService))
 
 		self:_fireworks(userId)
 
-		if self._incrementalRegistry[userId] >= 100 then
+		-- 600, not 100 (audit 2026-11-28): 100 is not a multiple of the
+		-- Fireworks' 3 s interval, so one gap in every 100 s ran to 4 s.
+		-- 600 divides by every interval from 1 to 6.
+		if self._incrementalRegistry[userId] >= 600 then
 			self._incrementalRegistry[userId] = 0
 		end
 	end
@@ -497,6 +500,13 @@ function RelicService.AddRelicsRegistry(
 	local cap = RelicStackData[RelicData[relic].rarity] or 1
 	local currentCount = registry[relic] or 0
 	if currentCount >= cap then
+		return false
+	end
+
+	-- Relic cap backstop. Pickup paths check CanAcceptRelic FIRST and
+	-- show the refusal without consuming anything; this guard only
+	-- catches grant paths that skipped it.
+	if not self:CanAcceptRelic(player, relic) then
 		return false
 	end
 
@@ -777,24 +787,58 @@ function RelicService.GetOwnedRelicCount(self: typeof(RelicService), player: Pla
 	return #(self._relicsList[player.UserId] or {})
 end
 
--- The co-op gift limit: how many relics `player` has picked up from
--- someone else's tray drop this run, and the most they may.
-function RelicService.GetGiftsReceived(self: typeof(RelicService), player: Player): (number, number)
-	return self._giftsReceived[player.UserId] or 0, GIFT_LIMIT
+-- Mirrors the relic cap onto the Player so every client can draw the
+-- tray's locked boxes, and refuse a capped pull, without a remote. On the
+-- PLAYER rather than the character so it survives a respawn.
+function RelicService._publishRelicSlots(self: typeof(RelicService), player: Player)
+	player:SetAttribute(Attributes.RelicSlots, self:GetRelicSlots(player))
 end
 
--- False once `player` has taken GIFT_LIMIT gifts this run. The Relic
--- component checks it BEFORE consuming a public drop dropped by someone
--- else, so a refused grab leaves the relic on the floor for another.
-function RelicService.CanReceiveGift(self: typeof(RelicService), player: Player): boolean
-	return (self._giftsReceived[player.UserId] or 0) < GIFT_LIMIT
+-- The cap the run's tier grants (DifficultyData.RelicSlotsFor).
+-- DungeonService is reached at call time, never required (see the top of
+-- this file).
+function RelicService._difficultySlots(_self: typeof(RelicService)): number
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	local run = dungeonService and dungeonService:GetRun()
+	return DifficultyData.RelicSlotsFor(run and run.difficulty)
 end
 
--- Counts one accepted gift; returns the new count.
-function RelicService.RecordGiftReceived(self: typeof(RelicService), player: Player): number
-	local count = (self._giftsReceived[player.UserId] or 0) + 1
-	self._giftsReceived[player.UserId] = count
-	return count
+-- The relic cap for this player this run: how many DISTINCT relics they
+-- may hold. The tier's count unless something set an explicit one
+-- (SetRelicSlots: the chat command).
+function RelicService.GetRelicSlots(self: typeof(RelicService), player: Player): number
+	return self._relicSlots[player.UserId] or self:_difficultySlots()
+end
+
+-- Sets the cap for this run, clamped to [the tier's count,
+-- DifficultyData.MaxRelicSlots]: a run can never fall below its tier nor
+-- open a box the tray does not draw. The chat command's lever. Per run
+-- only; nothing here touches the profile.
+function RelicService.SetRelicSlots(self: typeof(RelicService), player: Player, count: number): number
+	local floor = self:_difficultySlots()
+	local clamped = math.clamp(math.floor(count), floor, math.max(floor, DifficultyData.MaxRelicSlots))
+	self._relicSlots[player.UserId] = clamped
+	self:_publishRelicSlots(player)
+	return clamped
+end
+
+-- True once the player holds as many DISTINCT relics as the cap. The
+-- vending machine refuses a capped owner outright (red pop, machine kept
+-- whole, choice marked made for the gate).
+function RelicService.IsAtRelicCap(self: typeof(RelicService), player: Player): boolean
+	return self:GetOwnedRelicCount(player) >= self:GetRelicSlots(player)
+end
+
+-- False when granting `relic` would exceed the cap: every slot is filled
+-- and they do not already own this one (an owned relic meets the
+-- per-relic stack guard instead). Pickup paths check this BEFORE
+-- consuming anything so a refused grab wastes nothing.
+function RelicService.CanAcceptRelic(self: typeof(RelicService), player: Player, relic: string): boolean
+	local registry = self._relicRegistry[player.UserId]
+	if registry and (registry[relic] or 0) > 0 then
+		return true
+	end
+	return self:GetOwnedRelicCount(player) < self:GetRelicSlots(player)
 end
 
 -- Mechanics the player can currently PRODUCE: the union of every owned
@@ -1167,6 +1211,17 @@ function RelicService.Start(self: typeof(RelicService))
 		return self:_onDropRelic(player, relicName)
 	end)
 
+	-- The relic cap follows the run's tier: re-stamp everyone's once a
+	-- floor is up, for a player who joined before the run existed.
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	if dungeonService then
+		dungeonService.Signals.OnFloorReady:Connect(function()
+			for _, player in Players:GetPlayers() do
+				self:_publishRelicSlots(player)
+			end
+		end)
+	end
+
 	-- Super Stomp Boots — constructed per dodge-land event for owners.
 	-- Mirrors the Fireworks pattern (`SuperStompBoots.new(...):InvokeStomp()`)
 	-- rather than the old singleton .Start() style; one short-lived
@@ -1225,8 +1280,10 @@ function RelicService.Start(self: typeof(RelicService))
 		self._incrementalOwners[player.UserId] = nil
 		self:_invalidateRelicSnapshot(player.UserId)
 		self._relicsList[player.UserId] = {}
-		-- The gift count starts over with the registry: it is per run.
-		self._giftsReceived[player.UserId] = nil
+		-- The cap starts over with the registry: it is a per-run number.
+		-- Nil = the tier's count (GetRelicSlots).
+		self._relicSlots[player.UserId] = nil
+		self:_publishRelicSlots(player)
 
 		-- The joiner gets everyone's relics once; everyone else learns the
 		-- joiner's (empty) entry as an ordinary delta.
@@ -1258,7 +1315,7 @@ function RelicService.Start(self: typeof(RelicService))
 		self:_invalidateRelicSnapshot(player.UserId)
 		self._relicsList[player.UserId] = nil
 		self._relicOrigins[player.UserId] = nil
-		self._giftsReceived[player.UserId] = nil
+		self._relicSlots[player.UserId] = nil
 
 		self:_replicateRelicsRemoved(player)
 

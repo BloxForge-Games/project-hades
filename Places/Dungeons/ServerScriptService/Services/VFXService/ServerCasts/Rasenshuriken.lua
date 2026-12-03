@@ -2,6 +2,10 @@
 --[[
 	Rasenshuriken, server side (PROTOTYPE, 2026-11-07).
 
+	WIND-UP (2026-11-28): nothing for `throwDelay`, while the caster's
+	animation gathers and raises the shuriken; the throw then starts from
+	where the caster stands NOW, down the facing they cast with. A caster
+	who has left or died by then throws nothing.
 	THROW: a marker part flies down the caster's facing at `throwSpeed`
 	and detonates on the first mob it reaches (within `contactRadius`), a
 	wall, or at `throwDistance`.
@@ -12,9 +16,11 @@
 	no chasing, no attacking, no turning between pulls or once it reaches
 	the centre, so it never fights the pull (2026-11-07).
 	BURST: it ends in a blast for `damage` on everything within
-	`pullRadius`, which throws them back out `burstKnockback` studs. The
+	`pullRadius`. It pushes nothing since 2026-11-29 (`burstKnockback` 0;
+	it threw them 8 studs back out before): the pack stays gathered. The
 	burst also breaks what is in `pullRadius` (pots, veins, props;
-	VFXService's shared hitbox, 2026-11-08: it never touched them).
+	VFXService's shared hitbox, 2026-11-08: it never touched them), and so
+	does every vortex tick (2026-11-29).
 
 	Every hit is the spell-hit path (Arcane Rank, crits, Arcane bonuses).
 	Minibosses and bosses take the damage but are never drawn in.
@@ -94,6 +100,18 @@ return function(vfxService: any, player: Player, cframe: CFrame)
 	local tickSeconds = data.tickSeconds or 0.25
 	local vortexSeconds = data.vortexSeconds or 1.5
 
+	local throwDelay = data.throwDelay or 0
+	if throwDelay > 0 then
+		GameClock.Wait(throwDelay)
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not player.Parent or not humanoid or humanoid.Health <= 0 or not root or not root:IsA("BasePart") then
+			return
+		end
+		start = root.Position + look * 2
+	end
+
 	local folderParent = workspace:FindFirstChild("IgnoreInstances")
 	local folder = folderParent and folderParent:FindFirstChild("ArcaneSpells") or folderParent or workspace
 	local marker = Instance.new("Part")
@@ -115,7 +133,7 @@ return function(vfxService: any, player: Player, cframe: CFrame)
 	tickCard.damage = data.tickDamage or 20
 	tickCard.knockbackStuds = 0
 	local burstCard = table.clone(data)
-	burstCard.knockbackStuds = data.burstKnockback or 8
+	burstCard.knockbackStuds = data.burstKnockback or 0
 
 	task.spawn(function()
 		-- THROW
@@ -154,6 +172,10 @@ return function(vfxService: any, player: Player, cframe: CFrame)
 
 		-- VORTEX
 		marker.CFrame = CFrame.lookAt(position, position + look)
+		-- The vortex's centre in ONE value, set before the phase turns
+		-- (2026-11-30): the clients read the marker's Position on the phase
+		-- change before, and the two can arrive a frame apart.
+		marker:SetAttribute("VortexAt", position)
 		marker:SetAttribute("Phase", "Vortex")
 		local mobSim = Blitz.OptionalService("MobSimService")
 		local center = position
@@ -183,6 +205,9 @@ return function(vfxService: any, player: Player, cframe: CFrame)
 					and mobSim:Hold(mob.model, math.max(vortexEnds - GameClock.Now(), 0) + HOLD_PAST_BURST)
 				then
 					held[mob.model] = true
+					-- So Water Dragon leaves it to the vortex (ServerCasts/
+					-- WaterDragon: its carry and this pull fought).
+					mob.model:SetAttribute("VortexHeldUntil", vortexEnds)
 				end
 				if mobSim and pullable and toCenter.Magnitude > PULL_HOLD_STUDS then
 					-- Slightly longer than a tick, so each leg runs into the next.
@@ -190,6 +215,24 @@ return function(vfxService: any, player: Player, cframe: CFrame)
 					mobSim:Carry(mob.model, toCenter.Unit, pull, pullSpeed)
 				end
 			end
+			-- The breakables too, every tick (2026-11-29; only the burst
+			-- reached them before): the shared hitbox, as the burst uses
+			-- it below. The mobs were hit above, so its callback is empty,
+			-- and the registry is cleared so each tick lands afresh.
+			local tickRegistry = vfxService._playerDetectedPartsRegistry[player.UserId]
+			if tickRegistry then
+				tickRegistry[SPELL] = nil
+			end
+			vfxService:CreateHitbox(
+				SPELL,
+				player,
+				CFrame.new(center),
+				TagList.Zombie,
+				IgnoreListService:GetWeaponIgnoreList(),
+				function(_model: Model) end,
+				pullRadius,
+				true
+			)
 			GameClock.Wait(tickSeconds)
 		end
 		if not marker.Parent then

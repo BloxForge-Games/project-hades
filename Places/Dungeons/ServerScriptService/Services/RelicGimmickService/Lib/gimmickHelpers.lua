@@ -78,6 +78,21 @@ function helpers.swingsFor(relicName: string, weaponType: string?): number
 	return helpers.data(relicName, "swingsSword", 3)
 end
 
+-- A swing count's value after this swing (2026-11-28). The count follows
+-- the melee combo (swings 1, 2, 3, then 1 again): a count that is starting
+-- (`count` nil: the relic was just picked up, or a respawn; a weapon
+-- switch keeps both the count and the combo's place)
+-- starts as if it began on the combo's first swing, so with 3 swings the
+-- Nth is always the combo's third, and with 4 it is the first swing after
+-- a whole combo. `comboStep` is the swing's place in the combo (the
+-- client's; anything but 1-3 reads as 1).
+function helpers.nextSwingCount(count: number?, comboStep: number?): number
+	if count then
+		return count + 1
+	end
+	return if comboStep == 2 then 2 elseif comboStep == 3 then 3 else 1
+end
+
 -- A relic's per-level damage at this player's relic level, rounded the way
 -- its card prints it.
 function helpers.levelDamage(player: Player, perLevel: number): number

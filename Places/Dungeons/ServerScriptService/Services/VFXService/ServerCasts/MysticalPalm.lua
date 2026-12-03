@@ -3,10 +3,12 @@
 	Mystical Palm, server side (2026-11-10; Healing Tree before): Runegrove's
 	support Rare.
 
-	The caster channels for `channelSeconds` (rooted for the whole cast
-	`duration` by the client, VFXController/MysticalPalm). Every
-	`tickSeconds` each player within `healRadius` of the CASTER (the caster
-	too) who is alive and not downed heals `healFraction` of their OWN max
+	The caster draws a seal where they stand (rooted for the cast's
+	`duration`, 0.7 s, by the client, VFXController/MysticalPalm; for the
+	whole channel until 2026-11-30) and it heals for `channelSeconds`. Every
+	`tickSeconds` each player within `healRadius` of the SEAL -- where the
+	caster stood at the cast, not where they are now -- (the caster too)
+	who is alive and not downed heals `healFraction` of their OWN max
 	health through PlayerStatsService:ApplyHealing (so healing amps apply
 	inside), with a green "+N" for everyone
 	(DamageIndicatorService.ShowHealIndicator).
@@ -66,7 +68,7 @@ local function pulse(center: Vector3, radius: number, fraction: number)
 	end
 end
 
-return function(_vfxService: any, caster: Player, _cframe: CFrame)
+return function(_vfxService: any, caster: Player, cframe: CFrame)
 	local character = caster.Character
 	if not character then
 		return
@@ -77,6 +79,15 @@ return function(_vfxService: any, caster: Player, _cframe: CFrame)
 	local tick = data.tickSeconds or 0.5
 	local fraction = data.healFraction or 0.02
 
+	local castRoot = getRoot(character)
+	if not castRoot then
+		return
+	end
+	-- The cast's own position (2026-11-30), which every client draws the
+	-- sanctuary on too. It was this server's copy of the root before: a
+	-- stud or three from the caster's when cast on the run.
+	local centre = if cframe then cframe.Position else castRoot.Position
+
 	local ticks = math.floor(seconds / tick + 0.5)
 	local stopped = false
 	for index = 1, ticks do
@@ -84,12 +95,11 @@ return function(_vfxService: any, caster: Player, _cframe: CFrame)
 			if stopped then
 				return
 			end
-			local root = getRoot(character)
-			if not root or not channeling(caster, character) then
+			if not channeling(caster, character) then
 				stopped = true
 				return
 			end
-			pulse(root.Position, radius, fraction)
+			pulse(centre, radius, fraction)
 		end)
 	end
 end

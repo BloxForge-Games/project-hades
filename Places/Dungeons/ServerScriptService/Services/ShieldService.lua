@@ -339,6 +339,9 @@ end
 
 --[ Public API ]--
 
+local SHIELD_SOUND_ID = "rbxassetid://97955031766345"
+local SHIELD_SOUND_VOLUME = 0.5
+
 -- Grants a NEW shield bucket on `targetPlayer`, applied by
 -- `applierPlayer`, worth `fraction` of the APPLIER's MaxHealth, lasting
 -- `duration` seconds. Self-grants pass the same player twice. `tag`
@@ -362,7 +365,13 @@ function ShieldService.GrantShield(
 		return 0
 	end
 
-	pruneExpired(state)
+	-- Reported like the watcher's own prune (audit 2026-11-28): a tagged
+	-- Shield that ran out in the watcher's 0.1 s gap was dropped here in
+	-- silence, and Bundle of TNT's blast with it.
+	local taggedBefore = taggedSetOf(state)
+	if pruneExpired(state) then
+		self:_fireEndedTags(state, taggedBefore)
+	end
 
 	-- Trim to the cap's remaining headroom (fraction of the HOLDER's max).
 	local headroom = (humanoid.MaxHealth * SHIELD_CAP_FRACTION) - totalOf(state)
@@ -381,13 +390,19 @@ function ShieldService.GrantShield(
 	})
 	self:_stamp(state)
 
+	-- The Shield's own sound on EVERY grant, fresh or stacked (2026-11-28;
+	-- the shared GainAura sound, on a fresh Shield only, before).
+	local shieldRoot = getRoot(state.character)
+	if shieldRoot then
+		local shieldSound = Instance.new("Sound")
+		shieldSound.SoundId = SHIELD_SOUND_ID
+		shieldSound.Volume = SHIELD_SOUND_VOLUME
+		shieldSound.Parent = shieldRoot
+		shieldSound:Play()
+		GameClock.Debris(shieldSound, 4)
+	end
+
 	if wasEmpty then
-		local gainAuraSound = ReplicatedStorage.GameAssets.Sounds.GainAura:Clone()
-		gainAuraSound.Parent = getRoot(state.character)
-		gainAuraSound:Play()
-
-		GameClock.Debris(gainAuraSound, 2)
-
 		self:_spawnVisuals(state, targetPlayer)
 	else
 		self:_burstEmitters(state)

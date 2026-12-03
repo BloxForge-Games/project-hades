@@ -37,9 +37,9 @@ local Boss = require(script.Parent.Parent.Mobs.Boss)
 -- IsBoss / IsMiniboss attribute the spawn stamps (MobSpawnService), which
 -- is set BEFORE parenting so it's present here in Construct.
 local MOB_CLASSES: { [string]: any } = {
-	[MobNames.Walker] = Mob,
+	[MobNames.Boar] = Mob,
 	[MobNames.Robombie] = Mob,
-	[MobNames.PotHead] = Mob,
+	[MobNames.Wolf] = Mob,
 	[MobNames["Runic Executioner"]] = Mob,
 }
 

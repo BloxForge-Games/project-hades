@@ -24,6 +24,8 @@ function Jetpack.new(player: Player): Jetpack
 	return self
 end
 
+local FADING_NAME = "ExperimentalJetpackFading"
+
 function Jetpack.Invoke(self: Jetpack)
 	local character = self._player.Character
 
@@ -76,10 +78,22 @@ function Jetpack.Invoke(self: Jetpack)
 	GameClock.Tween(jetpackClone.Handle.Thrusting, TweenInfo.new(0.5), { Volume = 0.1 }):Play()
 
 	jetpackClone.Handle.Transparency = 1
+	-- AvatarAccessoryService strips every accessory put on a character
+	-- that is not hair, a face piece or the game's own: this marks it ours.
+	jetpackClone:AddTag("GameAccessory")
 	jetpackClone.Parent = character
 
 	GameClock.Delay(0.1, function()
-		for _, p in pairs(jetpackClone.Handle.ActiveAttachment:GetChildren()) do
+		-- The pack can be gone already (2026-12-03: the same "Handle is not a
+		-- valid member" as at the end of the flight, thrown here when the
+		-- character was removed within a tenth of a second of the jetpack
+		-- starting). Nothing left to burst from.
+		local burstHandle = jetpackClone:FindFirstChild("Handle")
+		local burstFrom = burstHandle and burstHandle:FindFirstChild("ActiveAttachment")
+		if not burstFrom then
+			return
+		end
+		for _, p in pairs(burstFrom:GetChildren()) do
 			if p:IsA("ParticleEmitter") then
 				p.Enabled = false
 				p:Emit(10)
@@ -139,6 +153,10 @@ function Jetpack.Invoke(self: Jetpack)
 
 		GameClock.Tween(handle, TweenInfo.new(1), { Transparency = 1 }):Play()
 
+		-- Renamed while it fades (audit 2026-11-28): Invoke refuses while a
+		-- child of the relic's name is on the character, so a Perfect Dodge
+		-- during these 2 s gave no Jetpack.
+		jetpackClone.Name = FADING_NAME
 		GameClock.Debris(jetpackClone, 2)
 	end)
 end

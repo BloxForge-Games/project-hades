@@ -24,7 +24,8 @@ local localPlayer = Players.LocalPlayer
 --[ Selection ]--
 
 -- The tray's selection is an owned relic: { name = relicName, count = n }.
--- There are no locked slots since the relic cap went (2026-11-12).
+-- The boxes past the run's relic cap are LOCKED (2026-11-24): a padlock,
+-- inert, never selected.
 -- The toggle plate's ring (see the effect in Container): the inventory
 -- tiles' animated shine outline in the tray's accent blue, at the plate
 -- stroke's own thickness, for as long as the toggle exists.
@@ -831,6 +832,7 @@ local function Container(props: any)
 
 			RelicListFragment = React.createElement(RelicListFragment.Component, {
 				relicData = relicData,
+				relicSlots = props.relicSlots,
 				columnWidth = if screenHeight > 0 then columnWidth else 0,
 				selectedRelic = selectedRelic,
 

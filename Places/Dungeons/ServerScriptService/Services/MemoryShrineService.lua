@@ -314,6 +314,9 @@ function MemoryShrineService._pay(_self: typeof(MemoryShrineService), state: Shr
 		if RelicService:AddRelicsRegistry(player, card.relic, 1) then
 			local color = if card.kind == KIND_CURSED then CURSED_COLOR else GOOD_COLOR
 			indicate(player, ("Gained %s!"):format(card.relic), color)
+		elseif not RelicService:CanAcceptRelic(player, card.relic) then
+			-- At the relic cap (2026-11-24) the card grants nothing.
+			indicate(player, ("Reached Maximum Relics! (%d)"):format(RelicService:GetRelicSlots(player)), BAD_COLOR)
 		end
 	end
 end

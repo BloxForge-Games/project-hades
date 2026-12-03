@@ -87,8 +87,10 @@ rojo sourcemap lobby.project.json --include-non-scripts -o sourcemap.lobby.json
   `CurrentVersion`. New profiles come from `DataTemplate.lua`.
 - **Relic text is the source of truth.** Each relic's `detail` line in
   `RelicData.lua` owns the numbers; code is synced to it, never the reverse.
-  `description` is the short line players see (no numbers, 2026-11-19), and
-  a scaling relic's real number lives in its `runtimeDetailCallback`.
+  `description` is the short line players see; since 2026-12-03 it states
+  every fixed number (a percentage, chance, count or interval), and only a
+  number that scales with the relic's level is left to `detail` and its
+  `runtimeDetailCallback`.
 
 ## Code style
 

@@ -228,7 +228,7 @@ local function readyRelicsFor(character: Model, category: string?): { string }
 	end
 	for relicName in string.gmatch(value, "[^,]+") do
 		local lane = RelicTriggerData.Lanes[relicName]
-		if lane and RelicTriggerData.Categories[lane] == category then
+		if lane and (lane == "Both" or RelicTriggerData.Categories[lane] == category) then
 			table.insert(list, relicName)
 		end
 	end
@@ -294,6 +294,13 @@ local function playSound(part: BasePart)
 end
 
 function RelicTriggerController._refresh(self: typeof(RelicTriggerController), character: Model)
+	-- Sparkle Time Hoverboard's lightning dash hides its dasher whole
+	-- (LightningDashController): the glow goes with the body, and comes
+	-- back, without its sound, when the dash ends.
+	if character:GetAttribute(Attributes.LightningDash) == true then
+		clearGlow(character)
+		return
+	end
 	local relics, anchor = self:_draw(character)
 	local previous = shown[character] or {}
 	local now: { [string]: boolean } = {}
@@ -384,6 +391,7 @@ function RelicTriggerController._watch(self: typeof(RelicTriggerController), cha
 	end
 	character:GetAttributeChangedSignal(Attributes.RelicTriggersReady):Connect(refresh)
 	character:GetAttributeChangedSignal(Attributes.EquippedWeapon):Connect(refresh)
+	character:GetAttributeChangedSignal(Attributes.LightningDash):Connect(refresh)
 	-- The in-hand weapon model is re-made on a loadout change, and can
 	-- stream in after the attribute names it.
 	character.ChildAdded:Connect(function(child: Instance)

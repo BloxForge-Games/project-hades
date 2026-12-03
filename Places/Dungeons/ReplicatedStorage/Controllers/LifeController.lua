@@ -53,6 +53,8 @@ local LivesInterfaceController = require(ReplicatedStorage.Interfaces.LivesInter
 local RelicInterfaceController = require(ReplicatedStorage.Interfaces.RelicInterfaceController)
 local PlayerNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Player)
 local ScreenSweepController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.ScreenSweepController)
+local WeaponLoadoutController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.WeaponLoadoutController)
+local WeaponType = require(ReplicatedStorage.Submodules.Core.Shared.Enums.WeaponType)
 local RemoteProperty = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Network.RemoteProperty)
 local CameraShakePresets = require(ReplicatedStorage.Submodules.Core.Shared.Enums.CameraShakePresets)
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
@@ -74,6 +76,19 @@ local InterfaceScopes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.I
 local HUD_DEATH_SOURCE = "Death"
 -- The downed body's WalkSpeed 0, in walkSpeedClaims.
 local DOWNED_CLAIM = "Downed"
+-- (The downed body's sliding brake lived here for a day, 2026-11-27. The
+-- server anchors the body where it fell now, LifeService._layBodyDown.)
+-- THE DOWNED BODY'S FALL (2026-11-28). With no death animation in the
+-- place the server anchors a downed body upright and stamps where it stood
+-- and where it lies on the character (DownedStand / DownedLie, CFrames);
+-- every client tips it over itself, DOWNED_FALL_DELAY_SECONDS after the
+-- downing (so the death impact frame has passed and the fall is seen)
+-- over DOWNED_FALL_SECONDS. When DownedLie clears (a revive) the body is
+-- put back upright where it stood.
+local DOWNED_STAND_ATTRIBUTE = "DownedStand"
+local DOWNED_LIE_ATTRIBUTE = "DownedLie"
+local DOWNED_FALL_DELAY_SECONDS = 0.35
+local DOWNED_FALL_SECONDS = 0.7
 
 -- HUD interface controllers we drive via their SetVisible signals during
 -- the death + revive lifecycle. We never reach into PlayerGui to flip
@@ -484,10 +499,80 @@ function LifeController._setHudVisible(_self: typeof(LifeController), visible: b
 	end
 end
 
+-- Tips downed bodies over and stands revived ones up (see THE DOWNED
+-- BODY'S FALL), for every player's character.
+function LifeController._watchDownedBodies(_self: typeof(LifeController))
+	local function watchCharacter(character: Model)
+		local tween: Tween? = nil
+		local stoodAt: CFrame? = nil
+		local token = 0
+		local function apply()
+			token += 1
+			local mine = token
+			local found = character:FindFirstChild("HumanoidRootPart")
+			local root: BasePart? = if found and found:IsA("BasePart") then found else nil
+			local lie = character:GetAttribute(DOWNED_LIE_ATTRIBUTE)
+			if tween then
+				tween:Cancel()
+				tween = nil
+			end
+			if not root then
+				return
+			end
+			if typeof(lie) ~= "CFrame" then
+				-- Revived: upright where it stood.
+				if stoodAt then
+					root.CFrame = stoodAt
+					stoodAt = nil
+				end
+				return
+			end
+			local stand = character:GetAttribute(DOWNED_STAND_ATTRIBUTE)
+			if typeof(stand) == "CFrame" then
+				stoodAt = stand
+				root.CFrame = stand
+			end
+			task.delay(DOWNED_FALL_DELAY_SECONDS, function()
+				if mine ~= token or not root.Parent then
+					return
+				end
+				local fall = TweenService:Create(
+					root,
+					TweenInfo.new(DOWNED_FALL_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+					{ CFrame = lie }
+				)
+				tween = fall
+				fall:Play()
+			end)
+		end
+		character:GetAttributeChangedSignal(DOWNED_LIE_ATTRIBUTE):Connect(apply)
+		if character:GetAttribute(DOWNED_LIE_ATTRIBUTE) ~= nil then
+			apply()
+		end
+	end
+	local function watchPlayer(player: Player)
+		if player.Character then
+			watchCharacter(player.Character)
+		end
+		player.CharacterAdded:Connect(watchCharacter)
+	end
+	for _, player in Players:GetPlayers() do
+		watchPlayer(player)
+	end
+	Players.PlayerAdded:Connect(watchPlayer)
+end
+
 --[ Lifecycle ]--
+
+-- The weapon slot the local player had drawn when they went down (the
+-- death animation reads badly with a weapon in hand, 2026-11-29): both
+-- weapons are sheathed on the downed beat and this one is drawn again on a
+-- revive. Nil when nothing was drawn, or once it has been put back.
+local drawnBeforeDeath: string? = nil
 
 function LifeController.Start(self: typeof(LifeController))
 	MobileActionButtonInterface = Blitz.OptionalController("MobileActionButtonInterface")
+	self:_watchDownedBodies()
 
 	PlayerNetwork.LifeLost.On(function(userId: number)
 		Log.debug(("[LifeController] %s lost a life"):format(nameFor(userId)))
@@ -509,6 +594,12 @@ function LifeController.Start(self: typeof(LifeController))
 		end
 
 		self._localScreenUp = true
+
+		-- Sheathe both weapons for the death animation (a second downed
+		-- beat without a revive between keeps the first one's slot).
+		drawnBeforeDeath = drawnBeforeDeath or WeaponLoadoutController:GetDrawnWeaponType()
+		WeaponLoadoutController.Signals.OnEquipPrimaryWeapon:Fire(false)
+		WeaponLoadoutController.Signals.OnEquipSecondaryWeapon:Fire(false)
 
 		CharacterHighlightController:RequestDeathFlash(Players.LocalPlayer.Character)
 
@@ -634,6 +725,17 @@ function LifeController.Start(self: typeof(LifeController))
 
 		if userId == Players.LocalPlayer.UserId then
 			self._localScreenUp = false
+
+			-- Back in hand: the weapon that was drawn when they went down.
+			local drawn = drawnBeforeDeath
+			drawnBeforeDeath = nil
+			if drawn == WeaponType.Secondary then
+				WeaponLoadoutController.Signals.OnEquipPrimaryWeapon:Fire(false)
+				WeaponLoadoutController.Signals.OnEquipSecondaryWeapon:Fire(true)
+			elseif drawn == WeaponType.Primary then
+				WeaponLoadoutController.Signals.OnEquipSecondaryWeapon:Fire(false)
+				WeaponLoadoutController.Signals.OnEquipPrimaryWeapon:Fire(true)
+			end
 
 			-- Retire any impact beat still pending (a slam or decay landing
 			-- AFTER this restore would leave the grade off), then put the

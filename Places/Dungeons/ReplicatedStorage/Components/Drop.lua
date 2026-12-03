@@ -55,6 +55,11 @@ local ARRIVAL_CUE_TYPES: { [string]: boolean } = {
 	[DropTypes.Gems] = true,
 	[DropTypes.ArcaneCrystals] = true,
 }
+-- That cue plays this long BEFORE the drop lands (2026-11-26): on the
+-- landing itself the tick trailed the pickup by the whole 0.5-0.9 s
+-- flight and read as late. The drops still arrive one after another, so
+-- the rising run of ticks is kept.
+local ARRIVAL_CUE_LEAD_SECONDS = 0.35
 local COLLECT_LIFT_STUDS = 1.25
 -- Chest height on an R6 / R15 root (its centre is at the hips).
 local COLLECT_TARGET_OFFSET = Vector3.new(0, 0.75, 0)
@@ -140,20 +145,26 @@ function Drop:_collect(root: BasePart)
 	local rotation = part.CFrame - part.CFrame.Position
 	local startPosition = part.Position
 	local startedAt = GameClock.Now()
+	local cued = not cueOnArrival
 	local connection: RBXScriptConnection
 	connection = RunService.Heartbeat:Connect(function()
 		if not part.Parent then
 			connection:Disconnect()
 			return
 		end
-		local alpha = math.clamp((GameClock.Now() - startedAt) / collectSeconds, 0, 1)
+		local flown = GameClock.Now() - startedAt
+		if not cued and flown >= collectSeconds - ARRIVAL_CUE_LEAD_SECONDS then
+			cued = true
+			cue()
+		end
+		local alpha = math.clamp(flown / collectSeconds, 0, 1)
 		local eased = alpha * alpha * (3 - 2 * alpha)
 		local target = (if root.Parent then root.Position else startPosition) + COLLECT_TARGET_OFFSET
 		local lift = Vector3.new(0, COLLECT_LIFT_STUDS * math.sin(alpha * math.pi), 0)
 		part.CFrame = CFrame.new(startPosition:Lerp(target, eased) + lift) * rotation
 		if alpha >= 1 then
 			connection:Disconnect()
-			if cueOnArrival then
+			if not cued then
 				cue()
 			end
 			self.Instance:Destroy()

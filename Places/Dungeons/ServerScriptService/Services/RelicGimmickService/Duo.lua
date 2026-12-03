@@ -137,13 +137,15 @@ function Duo.onSpellCast(player: Player, vfxName: string)
 	end
 end
 
-function Duo.onSpellHit(player: Player, vfxName: string, model: Model)
+function Duo.onSpellHit(player: Player, vfxName: string, model: Model, hitAt: Vector3?)
 	local pending = pendingStorms[player]
 	if pending and pending[vfxName] then
-		pending[vfxName] = nil
+		-- Where it struck, also when the hit killed (see Frost.onSpellHit).
 		local root = getRoot(model)
-		if root then
-			callHailstorm(player, root.Position)
+		local position = if root then root.Position else hitAt
+		if position then
+			pending[vfxName] = nil
+			callHailstorm(player, position)
 		end
 	end
 end

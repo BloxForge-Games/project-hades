@@ -48,11 +48,13 @@ local PICKUP_STAGGER_MAX_SECONDS = 1.2
 
 -- Pot Of Gold: these drop types are collected from ANY distance for owners
 -- -- the proximity gate is skipped and the drop's own fly-to-player tween
--- runs from wherever it sits. Gems and coins only, as the card says
--- (design call, 2026-10); orbs, Ore and gear are walked to.
+-- runs from wherever it sits. Coins, Gems and (since 2026-12-03, with the
+-- card's new text) Crystals; orbs and gear are walked to. Keep the
+-- server's POT_OF_GOLD_TYPES (Components/Drop) the same.
 local COMPASS_DROP_TYPES = {
 	[DropTypes.Coins] = true,
 	[DropTypes.Gems] = true,
+	[DropTypes.ArcaneCrystals] = true,
 }
 
 --[ Types ]--

@@ -143,6 +143,11 @@ export type TargetStatuses = {
 -- how long after the first hit spends it the SAME spell's other targets
 -- still crit: `spentAt` / `hitTargets` track that spread.
 type ForcedCrit = {
+	-- The hits this arm takes deal this much more damage (0.5 = +50%; nil:
+	-- none), and with `noCrit` they roll their crit as usual instead of
+	-- critting for certain (the Katana, 2026-11-28).
+	damageBonus: number?,
+	noCrit: boolean?,
 	expiresAt: number?,
 	onHit: ((targetModel: Model) -> ())?,
 	spreadSeconds: number?,
@@ -170,11 +175,7 @@ local DamageService = {
 	-- "Killed by Spike Trap", read by DungeonProgressService for the run
 	-- history's cause of death (GetLastHitCause).
 	_lastHitCause = {} :: { [Player]: string },
-	-- Lightning Horn / Shuriken fan-out latches: [userId] = os.clock() of the last proc.
-	_lightningStrikeLast = {} :: { [number]: number },
-	-- [userId] = true while that player's Lightning Strike deals its damage,
-	-- so the strike's own hits cannot roll another.
-	_lightningStrikeResolving = {} :: { [number]: boolean },
+	-- Shuriken fan-out latch: [userId] = os.clock() of the last proc.
 	_shurikenLastRefund = {} :: { [number]: number },
 	-- Lightning Horn's crit Stormcharged extension latch: [userId] = os.clock().
 	_stormExtendLast = {} :: { [number]: number },
@@ -255,6 +256,10 @@ local FLAMING_ORB_AURA_MARKERS = {
 type WeaponHit = { melee: boolean, weapon: boolean, magic: boolean, at: number }
 local lastWeaponHit: { [Model]: { [string]: WeaponHit } } = setmetatable({}, { __mode = "k" }) :: any
 
+-- When each attacker was last told an enemy is invulnerable (TakeDamage).
+local INVULNERABLE_NOTICE_SECONDS = 0.8
+local invulnerableNoticeAt: { [Model]: { [string]: number } } = setmetatable({}, { __mode = "k" }) :: any
+
 -- Dragon Lantern (Cursed): every hit that reaches HEALTH costs the owner
 -- its data.coinLossShare of the run's average coins (DifficultyData
 -- RunCoins), from the run's coins first, then banked Gold
@@ -264,10 +269,9 @@ local lastWeaponHit: { [Model]: { [string]: WeaponHit } } = setmetatable({}, { _
 -- on the multiplier). Chances/fractions that live in relic callbacks are
 -- read at the use site; these are the hardcoded halves.
 
--- Lightning Horn of the Heavens: a Critical Hit on a Shocked enemy calls
--- down a Lightning Strike (damage per level from the relic callback) in
--- this radius (see _tryLightningHornStrike). Latched so a strike never
--- chains another off its own damage.
+-- Lightning Horn of the Heavens: each Lightning Strike of its thunder
+-- trail (damage per level from the relic callback) lands in this radius
+-- (see LightningHornStrike).
 local LIGHTNING_STRIKE_RADIUS = 11
 
 -- Katana's crit-DAMAGE half (its callback carries the crit-chance half).
@@ -565,7 +569,8 @@ function DamageService.PlayerTakeDamage(
 	-- Space Sandwich: a hit taken while Stonebound grants a Barrier (after
 	-- the absorb, so it guards the NEXT hit, not this one).
 	ShieldService:TrySpaceSandwichBarrier(player)
-	-- Cheezburger: any hit taken grants a Barrier, on its own cooldown.
+	-- (Cheezburger's old Barrier: a no-op; the relic is +20% Maximum Health
+	-- since 2026-11-30.)
 	ShieldService:TryPebblePouchBarrier(player)
 	-- Golem's Hammer (2026-10-31): any hit taken grants its Barrier, on its
 	-- own cooldown.
@@ -622,6 +627,9 @@ function DamageService.PlayerTakeDamage(
 		and ragdollTrigger.Value == false
 		and characterRoot
 		and attackerRoot
+		-- A downed or dead body lies anchored (LifeService._layBodyDown):
+		-- a ragdoll would hang its limbs off the anchored root.
+		and character:GetAttribute(Attributes.Death) ~= true
 	then
 		if character:GetAttribute(Attributes.SuperArmor) == false then
 			RagdollService:Ragdoll(character)
@@ -637,8 +645,8 @@ function DamageService.PlayerTakeDamage(
 			GameClock.Debris(bodyVelocity, 0.15)
 
 			GameClock.Delay(1.5, function()
-				-- A downed or dead body stays a ragdoll (LifeService
-				-- owns it from the downing until a revive).
+				-- A downed or dead body is LifeService's from the
+				-- downing until a revive (it has already undone this).
 				if character:GetAttribute(Attributes.Death) ~= true then
 					RagdollService:Unragdoll(character)
 				end
@@ -779,7 +787,9 @@ function DamageService.TryExecute(
 	})
 
 	GameClock.Delay(fallSeconds, function()
-		if humanoid.Parent and humanoid.Health > 0 then
+		-- An enemy that turned invulnerable during the fall is spared
+		-- (audit 2026-11-28: the raw kill ignored it).
+		if humanoid.Parent and humanoid.Health > 0 and model:GetAttribute(Attributes.Invulnerable) ~= true then
 			humanoid:TakeDamage(humanoid.Health)
 		end
 		local slamDamage =
@@ -827,6 +837,14 @@ function DamageService.AddTimedReduction(
 	local entry = { fraction = math.clamp(fraction, 0, 0.95), untilAt = GameClock.Now() + seconds, taken = 0 }
 	entries[key] = entry
 	return entry
+end
+
+-- Whether `player` has a live timed reduction under `key` (2026-12-01:
+-- MobService asks whether a player stands in the Rotation's mark).
+function DamageService.HasTimedReduction(self: typeof(DamageService), player: Player, key: string): boolean
+	local entries = self._timedReductions[player]
+	local entry = entries and entries[key]
+	return entry ~= nil and entry.untilAt > GameClock.Now()
 end
 
 -- Runs `fn` with relic procs off (2026-11-07, Shadow Clone Barrage's
@@ -900,17 +918,26 @@ end
 -- arm, every OTHER target the lane hits within that window crits too and
 -- gets `onHit`, so one spell's whole burst or sweep crits, not one mob;
 -- a target never takes it twice.
+-- Lane "Any" (2026-11-28, the Katana): the next weapon OR spell hit, a gun
+-- shot included; a Melee or Arcane arm on the same hit is spent first.
+-- `damageBonus` makes the hits the arm takes deal that much more damage,
+-- and `noCrit` leaves their crit to its usual roll: the Katana's "next
+-- attack deals more damage" is an arm with both.
 function DamageService.ForceNextCrit(
 	self: typeof(DamageService),
 	player: Player,
-	lane: "Melee" | "Arcane",
+	lane: "Melee" | "Arcane" | "Any",
 	seconds: number?,
 	onHit: ((targetModel: Model) -> ())?,
-	spreadSeconds: number?
+	spreadSeconds: number?,
+	damageBonus: number?,
+	noCrit: boolean?
 )
 	local lanes = self._forcedCrits[player.UserId] or {}
 	self._forcedCrits[player.UserId] = lanes
 	lanes[lane] = {
+		damageBonus = damageBonus,
+		noCrit = noCrit,
 		expiresAt = if seconds then GameClock.Now() + seconds else nil,
 		onHit = onHit,
 		spreadSeconds = spreadSeconds,
@@ -918,7 +945,7 @@ function DamageService.ForceNextCrit(
 end
 
 -- Drops an unspent arm on `lane`.
-function DamageService.ClearForcedCrit(self: typeof(DamageService), player: Player, lane: "Melee" | "Arcane")
+function DamageService.ClearForcedCrit(self: typeof(DamageService), player: Player, lane: "Melee" | "Arcane" | "Any")
 	local lanes = self._forcedCrits[player.UserId]
 	if lanes then
 		lanes[lane] = nil
@@ -950,7 +977,11 @@ end
 
 -- True while `player` has an unspent arm on `lane` (a spent arm in its
 -- spread window does not count: the prime is gone).
-function DamageService.HasForcedCrit(self: typeof(DamageService), player: Player, lane: "Melee" | "Arcane"): boolean
+function DamageService.HasForcedCrit(
+	self: typeof(DamageService),
+	player: Player,
+	lane: "Melee" | "Arcane" | "Any"
+): boolean
 	local arm = self:_liveForcedCrit(player, lane)
 	return arm ~= nil and arm.spentAt == nil
 end
@@ -973,6 +1004,7 @@ function DamageService._consumeForcedCrit(
 	local lane: string? = if isMelee and self:_liveForcedCrit(player, "Melee")
 		then "Melee"
 		elseif isMagic and self:_liveForcedCrit(player, "Arcane") then "Arcane"
+		elseif self:_liveForcedCrit(player, "Any") then "Any"
 		else nil
 	if not lane then
 		return nil
@@ -1075,6 +1107,12 @@ function DamageService._postDamage(
 	if DamageService._noProcDepth > 0 then
 		return
 	end
+	-- A hit that dealt nothing sets nothing off (audit 2026-11-28): a
+	-- Double-Bladed Scythe owner's spells deal 0 and still executed with
+	-- the Ban Hammer, rolled Jail and fired the on-hit gimmicks.
+	if dealt ~= nil and dealt <= 0 then
+		return
+	end
 	self:TryExecute(player, humanoid, isRelicSourced)
 
 	-- Attunement (an Elemental's race perk, 2026-11-08): a weapon hit may
@@ -1102,24 +1140,9 @@ function DamageService._postDamage(
 
 	-- "All damage" relics (2026-10-25): every damage instance rolls them.
 	self._onDamageModules["Jail"](player, humanoid, procCoefficient, isMagic == true)
-	-- Lightning Horn (2026-10-31; crits only before): ANY damage instance
-	-- has data.strikeChance (arcaneStrikeChance on a spell) to call a strike
-	-- (data.cooldown paces it). 2026-11-01: a Critical Strike ALWAYS calls
-	-- one when data.critAlways is set, the same cooldown pacing it.
-	-- Per source (2026-11-05): a melee weapon hit, a spell, a ranged weapon
-	-- hit (rangedStrikeChance), else (relic damage) the base strikeChance.
-	local hornField = if isRelicSourced
-		then "strikeChance"
-		elseif isMagic == true then "arcaneStrikeChance"
-		elseif isMelee == true and not isGunShot then "meleeStrikeChance"
-		elseif isGunShot then "rangedStrikeChance"
-		else "strikeChance"
-	local hornChance = relicData(RelicNames["Lightning Horn of the Heavens"], hornField, 0.2)
-	local hornRow: any = RelicData[RelicNames["Lightning Horn of the Heavens"]]
-	local hornCritAlways = hornRow ~= nil and hornRow.data ~= nil and hornRow.data.critAlways == true
-	if (wasCrit and hornCritAlways) or math.random() < hornChance then
-		self:_tryLightningHornStrike(player, humanoid)
-	end
+	-- (Lightning Horn's strike rolled here until 2026-11-28: a chance per
+	-- hit by source, and every Critical Strike. It is a dodge relic now,
+	-- RelicGimmickService/Storm's thunder trail.)
 
 	if wasCrit then
 		self:_tryPinataBurst(player, humanoid)
@@ -1139,7 +1162,10 @@ function DamageService._postDamage(
 		local targetModel = humanoid.Parent
 		local gimmicks = Blitz.OptionalService("RelicGimmickService")
 		if gimmicks and targetModel and targetModel:IsA("Model") then
-			gimmicks:OnAttackHit(player, targetModel, isMagic == true)
+			-- The 4th argument: this typed hit was a GIMMICK's own (made under
+			-- WithRelicKnockback: the Flame Wave, the frost orbs), not the
+			-- player's weapon or spell.
+			gimmicks:OnAttackHit(player, targetModel, isMagic == true, DamageService._relicPushDepth > 0)
 			-- The ranged relics (2026-10-30): every gun shot that lands.
 			if isGunShot then
 				gimmicks:OnRangedHit(player, targetModel, dealt or 0, wasCrit == true)
@@ -1196,61 +1222,37 @@ function DamageService._tryNinjaWhipShock(_self: typeof(DamageService), player: 
 	end
 end
 
--- Lightning Horn of the Heavens (Legendary), THUNDERLORD (2026-10-31): any
--- damage instance has data.strikeChance to call down a Lightning Strike,
--- at most once per data.cooldown -- per-level damage from the relic
--- callback, in a radius, every enemy inside, each Shocked. The strike
--- rolls its OWN crit (it rides the untyped lane, which never crits). The
--- resolving latch stops a strike's own damage chaining another.
-function DamageService._tryLightningHornStrike(self: typeof(DamageService), player: Player, humanoid: Humanoid)
-	if self._lightningStrikeResolving[player.UserId] then
-		return
-	end
+-- Lightning Horn of the Heavens (Legendary): one Lightning Strike of
+-- `player`'s at `position` (RelicGimmickService/Storm calls it along a
+-- dodge, 2026-11-28; _postDamage rolled it per hit before) -- per-level
+-- damage from the relic callback, in a radius, every enemy inside, each
+-- Shocked. The strike rolls its OWN crit (it rides the untyped lane, which
+-- never crits).
+function DamageService.LightningHornStrike(self: typeof(DamageService), player: Player, position: Vector3)
 	if RelicService:GetSpecificRelicRegistry(player, RelicNames["Lightning Horn of the Heavens"]) <= 0 then
 		return
 	end
-
-	local targetModel = humanoid.Parent
-	if not targetModel then
-		return
-	end
-
-	local hrp = getRoot(targetModel)
-	if not hrp then
-		return
-	end
-
-	-- The once-per-cooldown latch (also collapses an AoE crit to one).
-	local now = GameClock.Now()
-	local lastStrike = self._lightningStrikeLast[player.UserId]
-	if lastStrike and (now - lastStrike) < relicData(RelicNames["Lightning Horn of the Heavens"], "cooldown", 1) then
-		return
-	end
-	self._lightningStrikeLast[player.UserId] = now
 
 	local damagePerLevel = RelicService:GetRelicEffect(player, RelicNames["Lightning Horn of the Heavens"]) or 0
 	local strikeDamage = math.round(damagePerLevel * getRelicLevel(player))
 	if strikeDamage <= 0 then
 		return
 	end
-	local critChance, critMultiplier =
-		self:GetCritParameters(player, false, false, if targetModel:IsA("Model") then targetModel else nil)
+	local critChance, critMultiplier = self:GetCritParameters(player, false, false, nil)
 	if math.random() * 100 <= critChance then
 		strikeDamage = math.round(strikeDamage * critMultiplier)
 	end
 
-	-- Ground the strike under the target so the bolt lands on the floor.
-	local strikePosition = snapToGround(hrp.Position) or hrp.Position
+	-- Grounded, so the bolt lands on the floor.
+	local strikePosition = snapToGround(position) or position
 
 	RelicNetwork.LightningStrikeEffect.FireAll({ Position = strikePosition, Caster = player })
 
-	self._lightningStrikeResolving[player.UserId] = true
 	-- Relic damage breaks breakables too.
 	Breakable.HitInRadius(strikePosition, LIGHTNING_STRIKE_RADIUS, player)
 	forEachEnemyInRadius(strikePosition, LIGHTNING_STRIKE_RADIUS, function(model, targetHumanoid)
-		-- Full pipeline, relic-sourced: amp chain and crit roll apply, but
-		-- the resolving latch keeps it from triggering ANOTHER strike, and
-		-- the appliers roll per target like any relic arcane.
+		-- Full pipeline, relic-sourced: the amp chain applies, and the
+		-- appliers roll per target like any relic arcane.
 		-- isMagic = false: the strike rides the untyped relic lane; a
 		-- arcane flag would wrongly pick up Painted's arcane vulnerability.
 		self:TakeDamage(player, targetHumanoid, strikeDamage, false, false, nil, true)
@@ -1259,7 +1261,6 @@ function DamageService._tryLightningHornStrike(self: typeof(DamageService), play
 			getStatusConditionService():ApplyArcaneOnHitStatuses(player, model)
 		end
 	end)
-	self._lightningStrikeResolving[player.UserId] = nil
 end
 
 -- Pinata (Cursed, 2026-11-04): a Critical Hit has data.burstChance to
@@ -1370,8 +1371,8 @@ function DamageService.GetCritParameters(
 	-- Gear lines (BonusStatData "CritChance"): a fraction, so x100 too.
 	critChance += PlayerStatsService:GetGearStat(player, "CritChance") * 100
 
-	-- Silver Ninja Star: flat points, no gate (callback = points); its
-	-- Critical Damage half, while Stormcharged, is in the multiplier block.
+	-- Silver Ninja Star: flat points, no gate (callback = points). Its
+	-- Stormcharged Critical Damage half left when it came back, 2026-11-30.
 	if DamageService.RelicCount(relics, RelicNames["Silver Ninja Star"]) > 0 then
 		critChance += DamageService.RelicEffect(relics, RelicNames["Silver Ninja Star"]) or 0
 	end
@@ -1414,11 +1415,6 @@ function DamageService.GetCritParameters(
 	-- Stormcharged itself is crit CHANCE only (AuraData); the crit-DAMAGE
 	-- on its window is the relic riders below.
 	if isStormcharged then
-		-- Silver Ninja Star's Critical Damage half (2026-10-30: Stormcharged
-		-- only; it was ungated).
-		if DamageService.RelicCount(relics, RelicNames["Silver Ninja Star"]) > 0 then
-			critMultiplier += relicData(RelicNames["Silver Ninja Star"], "stormCritDamage", 0.30)
-		end
 		-- Lightning Wand: the Rare crit-damage rider on the same window.
 		if DamageService.RelicCount(relics, RelicNames["Lightning Wand"]) > 0 then
 			critMultiplier += DamageService.RelicEffect(relics, RelicNames["Lightning Wand"]) or 0
@@ -1673,7 +1669,23 @@ function DamageService.TakeDamage(
 		return
 	end
 	-- Cutscene / scripted invulnerability: NO damage of any kind lands.
+	-- THE ATTACKER IS TOLD (2026-12-03): "Invulnerable!" over the enemy, the
+	-- line a player gets over their own head when a hit is refused on them.
+	-- For every invulnerable enemy (a boss in its Spirit Orb, a miniboss
+	-- mid-ambush, anything in a cutscene window), at most once per
+	-- INVULNERABLE_NOTICE_SECONDS per attacker and enemy, so a fast weapon
+	-- or a burn ticking on it is one line and not a stream of them.
 	if targetModel:GetAttribute(Attributes.Invulnerable) == true then
+		local now = GameClock.Now()
+		local noticed = invulnerableNoticeAt[targetModel] or {}
+		invulnerableNoticeAt[targetModel] = noticed
+		if now - (noticed[player.Name] or 0) >= INVULNERABLE_NOTICE_SECONDS then
+			noticed[player.Name] = now
+			local anchor = targetModel:FindFirstChild("Head") or targetModel.PrimaryPart
+			if anchor and anchor:IsA("BasePart") then
+				TextIndicatorService:ShowIndicator(player, anchor, "Invulnerable!")
+			end
+		end
 		return
 	end
 
@@ -1842,7 +1854,10 @@ function DamageService.TakeDamage(
 		-- gimmicks' typed hits run under WithRelicKnockback and pass it by.
 		local forced = self:_consumeForcedCrit(player, isMelee == true, isMagic == true, targetModel)
 		if forced then
-			critChance = 100
+			if not forced.noCrit then
+				critChance = 100
+			end
+			totalDamage *= 1 + (forced.damageBonus or 0)
 			if forced.onHit then
 				forced.onHit(targetModel)
 			end
@@ -2055,7 +2070,6 @@ function DamageService.Start(self: typeof(DamageService))
 	end
 
 	PlayerEventService.OnPlayerRemoved:Connect(function(player: Player)
-		self._lightningStrikeLast[player.UserId] = nil
 		self._shurikenLastRefund[player.UserId] = nil
 		self._stormExtendLast[player.UserId] = nil
 		self._recentDamageTaken[player.UserId] = nil

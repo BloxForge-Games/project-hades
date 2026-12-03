@@ -69,6 +69,16 @@ local Combat = require(ServerScriptService.Submodules.Core.Source.Network.Combat
 local MobNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Mob)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneData)
+local ArcaneNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ArcaneNames)
+
+-- Whoever stands in this spell's mark reflects projectiles
+-- (_reflectProjectile).
+local ROTATION_SPELL = ArcaneNames["Eight Trigrams Rotation"]
+-- A reflected shot flies this far at most, and hits a mob whose body comes
+-- within this of its line.
+local REFLECT_RANGE = 60
+local REFLECT_HIT_RADIUS = 2
 local CorruptionData = require(ReplicatedStorage.Submodules.Core.Shared.Data.CorruptionData)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
 local mobHitbox = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Mob.mobHitbox)
@@ -118,7 +128,144 @@ local function insideBox(part: BasePart, position: Vector3): boolean
 end
 local isEncounterEnemy = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Mob.isEncounterEnemy)
 local snapToGround = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.snapToGround)
+local EnemyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.EnemyTypes)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
+local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
+
+-- THE FLOOR under a point that may have a PLAYER on it (2026-12-02): the
+-- map only. The plain snap takes the first thing under the point that is
+-- not a mob, and under a player's root that is their own legs: a circle
+-- aimed at a player sat a stud or two up their body, and the Nine Tailed
+-- Beast's Pounce Stomp landed him that far off the ground. Falls back to
+-- the plain snap where the place has no Map folder.
+local MAP_ONLY = { mapOnly = true }
+
+local function floorUnder(position: Vector3): Vector3?
+	return snapToGround(position, MAP_ONLY) or snapToGround(position)
+end
+
+-- Where a FOLLOWING telegraph locked (SpawnHitbox `follow`), on the mob,
+-- for MobController; cleared this long after the hit.
+local TELEGRAPH_LOCK_ATTRIBUTE = "TelegraphLockAt"
+local TELEGRAPH_LOCK_CLEAR_SECONDS = 0.5
+-- A one-shot sound in the world for everyone (2026-12-01: the miniboss's
+-- jump, landing and cleaves), at `speed` times its pitch. EVERY ID PLAYED
+-- THROUGH THIS MUST BE IN MobController's MOB_WORLD_SOUND_IDS, which loads
+-- them ahead on each client: an unloaded sound starts late.
+-- 0.8 until 2026-12-02: the mobs' attack sounds were much too loud.
+local WORLD_SOUND_VOLUME = 0.3
+-- The pitch range of a mob sound (also MobBase and MobRenderController,
+-- for the death sounds: keep the three in step).
+local MOB_SOUND_PITCH_MIN = 0.9
+local MOB_SOUND_PITCH_MAX = 1.12
+local WORLD_SOUND_SECONDS = 8
+-- A swing sound (hitVFX.soundId) plays between these pitches.
+-- (0.85 to 1.2 at first: slowed down, its attack came late.)
+local HIT_SOUND_PITCH_MIN = 0.95
+local HIT_SOUND_PITCH_MAX = 1.25
+local HIT_SOUND_LEAD_SECONDS = 0.12
+-- An ECHO on a world sound (playSoundAt `echo`: his jump).
+-- Much fainter since 2026-12-02 (feedback 0.5, wet -3 dB and a 2.5 s
+-- reverb at -6 dB at first: too strong).
+local ECHO_DELAY_SECONDS = 0.22
+local ECHO_FEEDBACK = 0.15
+local ECHO_WET_LEVEL = -16
+local ECHO_REVERB_DECAY_SECONDS = 1
+local ECHO_REVERB_WET_LEVEL = -20
+
+local function playSoundAt(soundId: number | string, position: Vector3, speed: number?, echo: boolean?, volume: number?)
+	local holder = Instance.new("Attachment")
+	holder.WorldPosition = position
+	holder.Parent = workspace.Terrain
+	local sound = Instance.new("Sound")
+	sound.SoundId = if type(soundId) == "string" then soundId else "rbxassetid://" .. tostring(soundId)
+	sound.Volume = volume or WORLD_SOUND_VOLUME
+	-- EVERY MOB SOUND AT A PITCH OF ITS OWN (2026-12-02): when the caller
+	-- names none, it is rolled here.
+	sound.PlaybackSpeed = speed or (MOB_SOUND_PITCH_MIN + math.random() * (MOB_SOUND_PITCH_MAX - MOB_SOUND_PITCH_MIN))
+	sound.RollOffMode = Enum.RollOffMode.Linear
+	sound.RollOffMinDistance = 20
+	sound.RollOffMaxDistance = 140
+	if echo then
+		local repeats = Instance.new("EchoSoundEffect")
+		repeats.Delay = ECHO_DELAY_SECONDS
+		repeats.Feedback = ECHO_FEEDBACK
+		repeats.WetLevel = ECHO_WET_LEVEL
+		repeats.Parent = sound
+		local reverb = Instance.new("ReverbSoundEffect")
+		reverb.DecayTime = ECHO_REVERB_DECAY_SECONDS
+		reverb.WetLevel = ECHO_REVERB_WET_LEVEL
+		reverb.Parent = sound
+	end
+	sound.Parent = holder
+	sound:Play()
+	GameClock.Debris(holder, WORLD_SOUND_SECONDS)
+end
+
+-- The telegraph effect MobController flies down a strip (Mob.blink Effect).
+local WATER_DRAGON_EFFECT = "WaterDragon"
+-- THE DRAGON IS THE HITBOX (2026-12-01). A box that brings the dragon is
+-- not hit all at once any more: the dragon runs it at the player spell's
+-- `dragonSpeed` times its `mobDragonSpeedScale` (ArcaneData), and a player in the
+-- box is hit when its head is on them (from TRAVEL_HIT_BEHIND_STUDS
+-- behind the head to TRAVEL_HIT_AHEAD_STUDS in front of it).
+local WATER_DRAGON_SPELL = ArcaneNames["Water Dragon"]
+local TRAVEL_HIT_AHEAD_STUDS = 3
+-- A body hit (SpawnHitbox bodyRadius) reaches this far above and below.
+local BODY_HIT_HEIGHT_STUDS = 8
+-- A floor burst (hitVFX.feet) is authored with the floor this far under it.
+local FEET_VFX_LIFT_STUDS = 2.25
+-- The largest a scaled swing burst's particles may get (hitVFX.scale).
+local HIT_VFX_MAX_PARTICLE_STUDS = 40
+-- hitVFX.blackenOne (2026-12-03, the Nine Tailed Beast's claw): the red a
+-- blackened attachment's particles start at.
+local BLACKEN_RED = Color3.fromRGB(255, 30, 30)
+
+-- What emitVFXPart runs on a burst (its Prepare) to turn attachments
+-- black: `count` of the attachments that hold emitters are picked at
+-- random (one at first, two since the same day), and each of their
+-- emitters goes from BLACKEN_RED to black by `blackAt` of
+-- a particle's life and stays black. An emitter drawn additively (a
+-- LightEmission above 0) is drawn plainly, or its black would not show.
+local function blackenAttachments(blackAt: number, count: number): (clone: BasePart) -> ()
+	return function(clone: BasePart)
+		local holders: { Attachment } = {}
+		for _, child in clone:GetChildren() do
+			if child:IsA("Attachment") and child:FindFirstChildWhichIsA("ParticleEmitter") then
+				table.insert(holders, child)
+			end
+		end
+		if #holders == 0 then
+			return
+		end
+		local black = Color3.new(0, 0, 0)
+		local fade = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, BLACKEN_RED),
+			ColorSequenceKeypoint.new(math.clamp(blackAt, 0.01, 0.99), black),
+			ColorSequenceKeypoint.new(1, black),
+		})
+		for _ = 1, math.min(count, #holders) do
+			-- Taken out of the list as it is picked, so no attachment twice.
+			local chosen = table.remove(holders, math.random(#holders)) :: Attachment
+			for _, emitter in chosen:GetChildren() do
+				if emitter:IsA("ParticleEmitter") then
+					emitter.Color = fade
+					if emitter.LightEmission > 0 then
+						emitter.LightEmission = 0
+					end
+				end
+			end
+		end
+	end
+end
+-- How far down a swing's dust (hitVFX.dust) looks for the floor.
+local HIT_DUST_GROUND_SNAP_STUDS = 10
+local TRAVEL_HIT_BEHIND_STUDS = 6
+
+local function waterDragonSpeed(): number
+	local data = ArcaneData[WATER_DRAGON_SPELL]
+	return math.max(((data and data.dragonSpeed) or 35) * ((data and data.mobDragonSpeedScale) or 1), 1)
+end
 
 local MobService = {
 	Name = "MobService",
@@ -157,6 +304,19 @@ local HITBOX_PARENT = workspace.IgnoreInstances.ArcaneSpells
 -- Entries auto-expire via task.delay(projectileLifetime + grace) so
 -- dropped/spoofed impact reports don't accumulate.
 local PROJECTILE_REGISTRY_EXPIRE_GRACE = 0.5
+-- A client's word on a shot (its hit, its perfect dodge) is believed only
+-- near where the server has the shot (projectileNear).
+local PROJECTILE_REPORT_SLACK_STUDS = 6
+local PROJECTILE_REPORT_LEAD_SECONDS = 0.5
+-- The server's own hit, when the target's client reports none: the shot
+-- must sit within its radius less TIGHTEN (never under MIN) of the
+-- target's root for this long.
+local PROJECTILE_BACKSTOP_SECONDS = 0.25
+local PROJECTILE_BACKSTOP_TIGHTEN_STUDS = 1.5
+local PROJECTILE_BACKSTOP_MIN_STUDS = 1.5
+local PROJECTILE_BACKSTOP_HEIGHT_STUDS = 8
+-- WizardFireball's MUZZLE_CLEARANCE_DISTANCE: keep the two in step.
+local PROJECTILE_MUZZLE_CLEARANCE_STUDS = 5
 
 -- The hit-frame overlap query runs once every this many Heartbeats rather
 -- than every frame: a hit window of a few tenths of a second is still
@@ -250,6 +410,76 @@ function MobService._resolveHitboxTemplate(_self: typeof(MobService), hitboxName
 	return template
 end
 
+-- A one-shot sound in the world for everyone, for the mob code outside this
+-- module (MobSimService: the pounce's leap). The id must be in
+-- MobController's MOB_WORLD_SOUND_IDS (playSoundAt).
+function MobService.PlayWorldSound(
+	_self: typeof(MobService),
+	soundId: number,
+	position: Vector3,
+	speed: number?,
+	volume: number?
+)
+	playSoundAt(soundId, position, speed, nil, volume)
+end
+
+-- A PUSH, NOT A RAGDOLL (2026-12-02, the Robombie's Shield Bash): the
+-- struck character is shoved straight away from the mob, on its feet, at
+-- `speed` studs a second for PUSH_SECONDS. A BodyVelocity on its root, as
+-- the ragdoll knockback uses (DamageService): the instance replicates, so
+-- it moves a character whose physics its own client owns. Flat only, so a
+-- jump or a fall is left alone. Not for a character that took nothing
+-- (invulnerable), that is down, or that is braced (SuperArmor).
+local PUSH_SECONDS = 0.2
+-- EVERY MELEE HIT PUSHES A LITTLE (2026-12-02): an attack that names no
+-- push of its own shoves the player this many studs, by the kind of mob.
+-- Only the Robombie's Shield Bash pushes harder, with its own 8 studs. Projectiles and the miniboss's dragons do not push.
+local DEFAULT_PUSH_STUDS = {
+	-- 4 for every mob (2, 4, 3 and 3 at first, then 3.5 with the Elite at 5).
+	[EnemyTypes.Normal] = 4,
+	[EnemyTypes.Elite] = 4,
+	[EnemyTypes.Miniboss] = 4,
+	[EnemyTypes.Boss] = 4,
+}
+-- A character just pushed is not pushed again for this long, so a pack
+-- cannot bounce a player from mob to mob.
+local PUSH_IMMUNITY_SECONDS = 0.5
+local lastPushedAt: { [Model]: number } = setmetatable({}, { __mode = "k" }) :: any
+
+-- The push speed of a mob's plain hit (see DEFAULT_PUSH_STUDS).
+local function defaultPushVelocity(mobModel: Model): number?
+	local studs = DEFAULT_PUSH_STUDS[mobModel:GetAttribute(Attributes.EnemyType) :: any]
+	return if studs then studs / PUSH_SECONDS else nil
+end
+
+local function pushCharacter(character: Model, mobModel: Model, speed: number)
+	local characterRoot = getRoot(character)
+	local mobRoot = getRoot(mobModel)
+	if
+		not characterRoot
+		or not mobRoot
+		or character:GetAttribute(Attributes.Invulnerable) == true
+		or character:GetAttribute(Attributes.Death) == true
+		or character:GetAttribute(Attributes.SuperArmor) == true
+	then
+		return
+	end
+	local now = GameClock.Now()
+	local pushedAt = lastPushedAt[character]
+	if pushedAt and now - pushedAt < PUSH_IMMUNITY_SECONDS then
+		return
+	end
+	lastPushedAt[character] = now
+	local away = (characterRoot.Position - mobRoot.Position) * Vector3.new(1, 0, 1)
+	local direction = if away.Magnitude > 0.05 then away.Unit else mobRoot.CFrame.LookVector
+	local push = Instance.new("BodyVelocity")
+	push.Name = "MobPush"
+	push.MaxForce = Vector3.new(math.huge, 0, math.huge)
+	push.Velocity = direction * speed * GameClock.Scale()
+	push.Parent = characterRoot
+	GameClock.Debris(push, PUSH_SECONDS)
+end
+
 -- Runs overlap-check hit detection over the hitbox Model's parts for
 -- the attack's hitFrameDuration. Each BasePart in the hitbox Model
 -- contributes its own overlap zone (multi-zone attacks: cones, AoE
@@ -261,7 +491,7 @@ end
 function MobService._runHitDetection(
 	self: typeof(MobService),
 	mobModel: Model,
-	attack,
+	attack: any,
 	queryParts: () -> { BasePart },
 	hitboxModel: Model?
 )
@@ -287,7 +517,7 @@ function MobService._runHitDetection(
 		-- after a kill — MobBase's _relocateToDeadFolder reparents to
 		-- DeadMobs but doesn't destroy the model, so the
 		-- mobModel.Parent check above still passes.
-		if mobHumanoid and mobHumanoid.Health <= 0 then
+		if mobHumanoid and mobHumanoid.Health <= 0 and not attack.detached then
 			return
 		end
 		-- Jail interrupt: Portable Justice fired mid-hitframe. The
@@ -297,12 +527,13 @@ function MobService._runHitDetection(
 		-- but no further damage applies. Without this gate, a melee
 		-- mob jailed during its hitFrameDuration still landed the hit
 		-- because the loop only checked death + hitbox existence.
-		if mobModel:GetAttribute(Attributes.Jailed) == true then
+		if mobModel:GetAttribute(Attributes.Jailed) == true and not attack.detached then
 			return
 		end
 		-- Interrupt: a phase change / death cancelled this attack mid-hitframe
 		-- (MobBase:_interruptAttack stamps the flag). Stop applying damage.
-		if mobModel:GetAttribute("AttackInterrupted") == true then
+		-- (Not a `detached` hit: a projectile already let go flies on.)
+		if mobModel:GetAttribute("AttackInterrupted") == true and not attack.detached then
 			return
 		end
 
@@ -358,6 +589,9 @@ function MobService._runHitDetection(
 					self:_creditPerfectDodge(player, perfectDodgedPart)
 				else
 					DamageService:PlayerTakeDamage(player, mobModel, attack.damage, attack.canRagdoll)
+					if attack.pushVelocity then
+						pushCharacter(model, mobModel, attack.pushVelocity)
+					end
 				end
 			end
 		end
@@ -453,6 +687,9 @@ end
 --                                                  visual + server hitbox land identically
 --   damage           : number
 --   canRagdoll       : boolean?
+--   pushVelocity     : number?               — a struck player is shoved away at this speed,
+--                                               on their feet (pushCharacter); default: the
+--                                               mob's plain push (DEFAULT_PUSH_STUDS)
 --   windUpDuration   : number?               — default 0 (no telegraph delay)
 --   hitFrameDuration : number?               — default 0 (no damage window)
 --   lungeDistance    : number?               — default 0 (no lunge)
@@ -462,7 +699,28 @@ end
 --                                               with mob hitboxes hidden (2026-10-30)
 --   sweepFrom        : Vector3?              — data hitboxes: where the client's windup fill
 --                                               sweeps from (default: the mob; 2026-11-08)
-function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, config)
+--   follow           : Model?                — data hitboxes (2026-12-01): the telegraph rides
+--                                               over this character and the hit lands where it
+--                                               was `followLockSeconds` before the wind-up ended
+--   followLockSeconds: number?               — see follow (default 0: it follows to the hit)
+--   onLock           : (cframe) -> ()?       — fired (spawned) when a following hitbox locks
+--   travelSpeedScale : number?               — a dragon hitbox runs this many times its
+--                                               usual speed (default 1; the Tidal lanes)
+--   telegraphHitFrameDuration : number?      — the flash's hit frame, when shorter than the hit's
+--   soundId          : number?               — a swing sound without a burst (see hitVFX)
+--   soundVolume      : number?               — that sound's volume (default WORLD_SOUND_VOLUME)
+--   onHitStart       : () -> ()?             — called (not spawned) as the hit frame starts
+--   bodyRadius       : number?               — data hitboxes: a BODY hit. The box is only the
+--   bodyPosition     : () -> Vector3            warning; for hitFrameDuration a player is hit
+--                                               within bodyRadius of bodyPosition() (the mob
+--                                               as it charges: MobSimService._runCharge)
+--   telegraphEffect  : string?               — a visual the clients fly down the hitbox
+--                                               ("WaterDragon"; Mob.blink `Effect`)
+--   hitVFX           : { name, forward?, turn?, scale?, soundId?, feet? }?
+--                                             — a GameAssets.VFX burst at the mob as the hit
+--                                               frame starts (emitVFXPart), `forward` studs
+--                                               ahead of its root and turned by `turn`
+function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, config: any)
 	if not mobModel or not mobModel.Parent then
 		return
 	end
@@ -495,17 +753,37 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 	-- the damage window closes. Firing at windup START (not hit-frame start) is
 	-- what gives the player time to react.
 	local spec = config.hitbox
+	-- A FOLLOWING telegraph (data hitboxes only; see `follow` above).
+	local follow: Model? = if spec then config.follow else nil
+	local followLock: number = math.clamp(config.followLockSeconds or 0, 0, windUpDuration)
+	-- A TRAVELLING hitbox (WATER_DRAGON_EFFECT on a box): the dragon is the
+	-- hit. It is RELEASED as the hit frame starts and flies on by itself
+	-- (see Phase 4); the attack's own timeline is unchanged.
+	local travelSpeed: number? = nil
+	if spec and spec.shape == "box" and config.telegraphEffect == WATER_DRAGON_EFFECT then
+		travelSpeed = waterDragonSpeed() * (config.travelSpeedScale or 1)
+	elseif spec and spec.shape == "box" and config.travelSpeed then
+		-- `travelSpeed` (2026-12-03, the Orb Spiral): any box flown at a speed
+		-- of its own, by whatever visual `telegraphEffect` names.
+		travelSpeed = config.travelSpeed
+	end
 	if spec then
 		MobNetwork.MobTelegraph.FireAll({
 			Mob = mobModel,
-			Shape = if spec.shape == "circle" then "Circle" else "Box",
+			Shape = if spec.shape == "circle" then "Circle" elseif spec.shape == "cone" then "Cone" else "Box",
 			Size = spec.size,
 			CFrame = cframe,
 			StartTime = GameClock.Now(),
 			WindUpDuration = windUpDuration,
-			HitFrameDuration = hitFrameDuration,
+			-- The FLASH's hit frame may be shorter than the hit's (a charge: the
+			-- lane flashes and fades while the mob is still running it).
+			HitFrameDuration = config.telegraphHitFrameDuration or hitFrameDuration,
 			Ranged = config.rangedTelegraph == true,
 			SweepFrom = config.sweepFrom,
+			Follow = follow,
+			FollowLock = if follow then followLock else nil,
+			Effect = config.telegraphEffect,
+			EffectSpeed = travelSpeed,
 		})
 	else
 		Combat.MobAttack.FireAll({
@@ -517,6 +795,29 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 			Ranged = config.rangedTelegraph == true,
 		})
 	end
+	-- The swing's sound (hitVFX.soundId), HIT_SOUND_LEAD_SECONDS before the
+	-- hit frame so its whoosh is on the hit (2026-12-01: started at the hit
+	-- frame it read as late), at a pitch of its own each swing so a combo is
+	-- not one sound three times.
+	local swingSoundId = config.soundId or (config.hitVFX and config.hitVFX.soundId)
+	if swingSoundId then
+		GameClock.Delay(math.max(windUpDuration - HIT_SOUND_LEAD_SECONDS, 0), function()
+			local root = getRoot(mobModel)
+			if not root or not mobModel.Parent or mobModel:GetAttribute("AttackInterrupted") == true then
+				return
+			end
+			local pitch = HIT_SOUND_PITCH_MIN + math.random() * (HIT_SOUND_PITCH_MAX - HIT_SOUND_PITCH_MIN)
+			-- hitVFX.soundSpeed: the whole range that much faster or slower.
+			pitch *= (config.hitVFX and config.hitVFX.soundSpeed) or 1
+			playSoundAt(
+				swingSoundId,
+				root.Position,
+				pitch,
+				nil,
+				(config.hitVFX and config.hitVFX.soundVolume) or config.soundVolume
+			)
+		end)
+	end
 	if config.onTelegraph then
 		-- Spawned so a yielding / erroring hook can't stall or break the
 		-- hit-frame timeline. The hook owns its own client replication.
@@ -526,7 +827,36 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 	-- ============================================================
 	-- Phase 2: windup wait (no damage yet)
 	-- ============================================================
-	if windUpDuration > 0 then
+	if follow then
+		-- It rides over `follow` until followLock before the hit, then the
+		-- spot is fixed HERE: the hit is tested there, every client is told
+		-- (TELEGRAPH_LOCK_ATTRIBUTE) and the caller hears (onLock).
+		local tracked = windUpDuration - followLock
+		if tracked > 0 then
+			GameClock.Wait(tracked)
+		end
+		if not mobModel.Parent then
+			return
+		end
+		local followRoot = getRoot(follow)
+		local ground = followRoot and floorUnder(followRoot.Position)
+		if ground then
+			cframe = CFrame.new(ground) * cframe.Rotation
+		end
+		mobModel:SetAttribute(TELEGRAPH_LOCK_ATTRIBUTE, cframe.Position)
+		-- Cleared once the hit is over, so the next one starts unlocked.
+		GameClock.Delay(followLock + hitFrameDuration + TELEGRAPH_LOCK_CLEAR_SECONDS, function()
+			if mobModel.Parent then
+				mobModel:SetAttribute(TELEGRAPH_LOCK_ATTRIBUTE, nil)
+			end
+		end)
+		if config.onLock then
+			task.spawn(config.onLock, cframe)
+		end
+		if followLock > 0 then
+			GameClock.Wait(followLock)
+		end
+	elseif windUpDuration > 0 then
 		GameClock.Wait(windUpDuration)
 	end
 	if not mobModel.Parent then
@@ -540,6 +870,11 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 	-- already fired at windup-start; it self-fades client-side.
 	if mobModel:GetAttribute("AttackInterrupted") == true then
 		return
+	end
+
+	-- The hit frame starts: a BODY hit sets its mob moving here (onHitStart).
+	if config.onHitStart then
+		config.onHitStart()
 	end
 
 	-- ============================================================
@@ -570,6 +905,56 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 		end)
 	end
 
+	-- The swing's own burst (MobData `strikeVFX`), as the hit frame starts.
+	local hitVFX = config.hitVFX
+	if hitVFX then
+		local root = getRoot(mobModel)
+		if root then
+			emitVFXPart(
+				hitVFX.name,
+				root.CFrame * CFrame.new(0, 0, -(hitVFX.forward or 0)) * (hitVFX.turn or CFrame.identity),
+				nil,
+				-- Uncapped: these slashes are authored at the 10-stud editor
+				-- limit, so under the default cap `scale` did nothing to them.
+				-- `color`: the whole burst in one colour. `tint`: its own
+				-- colours multiplied by one (its gradients and darks kept).
+				{
+					Scale = hitVFX.scale or 1,
+					MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS,
+					Color = hitVFX.color,
+					Tint = hitVFX.tint,
+					-- `blacken`: `blackenCount` of its attachments (1 if not
+					-- given), different ones each swing, have every particle of
+					-- their own go from red to black (black from that share of
+					-- its life on).
+					Prepare = if hitVFX.blacken
+						then blackenAttachments(hitVFX.blacken, hitVFX.blackenCount or 1)
+						else nil,
+				}
+			)
+			-- Dust off the floor where the swing lands (`dust`: a prefab name,
+			-- how far ahead of the mob, and its size).
+			local dust = hitVFX.dust
+			if dust then
+				emitVFXPart(dust.name, root.CFrame * CFrame.new(0, 0, -(dust.forward or 0)), nil, {
+					GroundSnapDistance = HIT_DUST_GROUND_SNAP_STUDS,
+					Scale = dust.scale or 1,
+					EmitScale = dust.emitScale or 1,
+					MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS,
+				})
+			end
+			-- A second burst on the floor under it (`feet`, authored with its
+			-- floor FEET_VFX_LIFT_STUDS under its pivot).
+			if hitVFX.feet then
+				local floor = snapToGround(root.Position) or root.Position
+				emitVFXPart(
+					hitVFX.feet,
+					CFrame.new(floor + Vector3.new(0, FEET_VFX_LIFT_STUDS, 0)) * root.CFrame.Rotation
+				)
+			end
+		end
+	end
+
 	-- ============================================================
 	-- Phase 4: hit detection
 	-- ============================================================
@@ -578,26 +963,88 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 		hitFrameDuration = hitFrameDuration,
 		damage = (config.damage :: number) * damageMultiplier(mobModel),
 		canRagdoll = config.canRagdoll,
+		-- Its own push, else the mob's plain one. A ragdoll hit throws the
+		-- player already.
+		pushVelocity = config.pushVelocity or (if config.canRagdoll then nil else defaultPushVelocity(mobModel)),
 	}
 	if spec then
 		-- Data hitbox: each player is tested by where they STAND (their root's
 		-- footprint, mobHitbox.contains), exactly against the shape. Their
 		-- root is handed to the shared loop as the part that was hit.
-		self:_runHitDetection(mobModel, attackInfo, function()
+		-- A travelling hitbox only hits where the dragon IS: the stretch of
+		-- the box around its head, which runs from the end the fill swept
+		-- from (the mob's end unless told) to the other at travelSpeed.
+		local travelStarted = GameClock.Now()
+		local travelLook: Vector3 = cframe.LookVector
+		if travelSpeed then
+			local mobRoot = getRoot(mobModel)
+			local from = config.sweepFrom or (mobRoot and mobRoot.Position)
+			if from and (from - cframe.Position):Dot(travelLook) > 0 then
+				travelLook = -travelLook
+			end
+		end
+		local bodyRadius: number? = config.bodyRadius
+		local function struck(position: Vector3): boolean
+			if bodyRadius then
+				-- A BODY hit (a charge): the mob itself is the hitbox, wherever
+				-- the server has it now. The box is only its warning.
+				local offset = position - config.bodyPosition()
+				return math.abs(offset.Y) <= BODY_HIT_HEIGHT_STUDS
+					and Vector3.new(offset.X, 0, offset.Z).Magnitude <= bodyRadius
+			end
+			if not mobHitbox.contains(cframe, spec, position) then
+				return false
+			end
+			if not travelSpeed then
+				return true
+			end
+			local along = (position - cframe.Position):Dot(travelLook) + spec.size.Z / 2
+			local head = (GameClock.Now() - travelStarted) * travelSpeed
+			-- `travelHitAhead` / `travelHitBehind`: a smaller thing than a dragon.
+			return along <= head + (config.travelHitAhead or TRAVEL_HIT_AHEAD_STUDS)
+				and along >= head - (config.travelHitBehind or TRAVEL_HIT_BEHIND_STUDS)
+		end
+		local function standingInside(): { BasePart }
 			local inside = {}
 			for _, player in Players:GetPlayers() do
 				local root = getRoot.fromPlayer(player)
-				if root and mobHitbox.contains(cframe, spec, root.Position) then
+				if root and struck(root.Position) then
 					table.insert(inside, root)
 				end
 			end
 			for _, root in cloneRoots() do
-				if mobHitbox.contains(cframe, spec, root.Position) then
+				if struck(root.Position) then
 					table.insert(inside, root)
 				end
 			end
 			return inside
-		end)
+		end
+		if travelSpeed then
+			-- A PROJECTILE, like the wizard's (2026-12-01; for an hour the
+			-- mob stood in its hit frame, telegraph lit, for the whole run):
+			-- the dragon is let go here and hits on its own until it has run
+			-- the box, whatever the mob does next (`detached`: its death, a
+			-- Jail or an interrupt no longer stop it). The mob is held only
+			-- for the attack's own short hit frame.
+			local flight = {
+				hitFrameDuration = spec.size.Z / travelSpeed,
+				damage = attackInfo.damage,
+				canRagdoll = attackInfo.canRagdoll,
+				-- THE DRAGON SHOVES (2026-12-03; it pushed nobody before): a
+				-- player it hits is knocked back a little, the mob's plain
+				-- push, away from him. Not carried down the lane as the player
+				-- spell carries a mob. Only the dragon: the Orb Spiral's orbs,
+				-- which fly the same way, push nobody.
+				pushVelocity = if config.telegraphEffect == WATER_DRAGON_EFFECT then attackInfo.pushVelocity else nil,
+				detached = true,
+			}
+			task.spawn(self._runHitDetection, self, mobModel, flight, standingInside)
+			if hitFrameDuration > 0 then
+				GameClock.Wait(hitFrameDuration)
+			end
+		else
+			self:_runHitDetection(mobModel, attackInfo, standingInside)
+		end
 	else
 		-- No / invalid hitboxName: telegraph-only (already fired).
 		local hitboxTemplate = config.hitboxName and self:_resolveHitboxTemplate(config.hitboxName)
@@ -648,8 +1095,18 @@ end
 -- visual + damage timeline). Blocks for (wind-up + hitFrameDuration); the
 -- caller owns recoveryDuration after. `windUpOverride` is a follow-up
 -- strike's shorter wind-up (MobData `strikes` / `followUpWindUpDuration`).
-function MobService.ExecuteMobAttack(self: typeof(MobService), mobModel: Model, attack, windUpOverride: number?)
+-- `strike` is which swing of the attack this is (1 first): it picks the
+-- swing's burst from MobData `strikeVFX`, going round the list.
+function MobService.ExecuteMobAttack(
+	self: typeof(MobService),
+	mobModel: Model,
+	attack,
+	windUpOverride: number?,
+	strike: number?
+)
 	local cframe: any = attack.hitboxCFrame
+	local strikeVFX = attack.strikeVFX
+	local hitVFX = if strikeVFX and #strikeVFX > 0 then strikeVFX[((strike or 1) - 1) % #strikeVFX + 1] else nil
 	-- A fan (MobData `fanAngles`): the same hitbox again at each angle,
 	-- rotated about the mob, telegraphed and hit together with the main one.
 	if attack.fanAngles then
@@ -669,6 +1126,7 @@ function MobService.ExecuteMobAttack(self: typeof(MobService), mobModel: Model, 
 					windUpDuration = windUpOverride or attack.windUpDuration,
 					hitFrameDuration = attack.hitFrameDuration,
 					rangedTelegraph = attack.rangedTelegraph,
+					telegraphEffect = attack.telegraphEffect,
 				}
 				task.spawn(self.SpawnHitbox, self, mobModel, config)
 			end
@@ -683,8 +1141,12 @@ function MobService.ExecuteMobAttack(self: typeof(MobService), mobModel: Model, 
 		windUpDuration = windUpOverride or attack.windUpDuration,
 		hitFrameDuration = attack.hitFrameDuration,
 		lungeDistance = attack.lungeDistance,
+		soundVolume = attack.soundVolume,
+		pushVelocity = attack.pushVelocity,
 		onTelegraph = attack.onTelegraph,
 		rangedTelegraph = attack.rangedTelegraph,
+		telegraphEffect = attack.telegraphEffect,
+		hitVFX = hitVFX,
 	})
 end
 
@@ -772,47 +1234,101 @@ end
 --[ Hidden Mist Ambush (Runic Executioner) ]--
 
 -- How long the body takes to dissolve into the mist, and to come back out.
-local MIST_FADE_OUT_SECONDS = 0.3
-local MIST_FADE_IN_SECONDS = 0.2
+-- 0.3 and 0.2 until 2026-12-01: he blinks out on the spot now, like a
+-- perfect dodge, and is back in sight as he starts to fall.
+local MIST_FADE_OUT_SECONDS = 0.1
+local MIST_FADE_IN_SECONDS = 0.1
+-- The dust he kicks up as he vanishes and again as he lands, and his
+-- landing burst (GameAssets.VFX.ZabuzaMoveset.LandingVFX, authored with its
+-- floor MIST_LANDING_LIFT studs under its pivot).
+local MIST_DUST_VFX = "GroundDust"
+local MIST_DUST_GROUND_SNAP_STUDS = 10
+local MIST_LANDING_VFX = "ZabuzaMoveset/LandingVFX"
+-- The burst a PERFECT DODGE plays on a player (RelicController, the same
+-- GameAssets.VFX.DodgeVFXPart), on him as he vanishes, EXACTLY as a player
+-- gets it (see emitVanishBurst; 2.4 times the size, six times the
+-- particles and a stud higher until 2026-12-03). (Only the dust played at
+-- first, which did not read as the dodge at all.)
+local MIST_VANISH_VFX = "DodgeVFXPart"
+-- His sounds: three together as he vanishes, one as he lands. (The jump was
+-- 117648889501183, then the perfect dodge's own; the landing 76727846056681
+-- with 74054153559436.) Each is in MobController MOB_WORLD_SOUND_IDS.
+local MIST_JUMP_SOUND_IDS = { 137594339683318, 100130858076942, 74818885604525 }
+local MIST_LANDING_SOUND_IDS = { 74149238738530 }
+local MIST_VANISH_DEFAULT_EMIT = 25
+-- SIZED TO THE MOB, AND HELD LONGER (2026-12-03). The dodge burst is made
+-- for a player: 2-stud particles that live a twentieth of a second. On the
+-- Executioner at 2.4 times that it showed; on the Nine Tailed Beast, 1.65
+-- times his size, it was inside the body and gone in three frames, so
+-- nobody saw it. Two fixes were tried and both made it far too big (the
+-- user's call): growing it with the mob, and letting its particles live
+-- five times as long. The second was the worse: these particles FLY, so
+-- five times the life was five times the spread, whatever the size said.
+-- It is exactly the Executioner's burst on every mob again (2.4 times a
+-- player's, its own lifetime), only raised with a taller mob.
+local MIST_LANDING_LIFT = 2.5
 
--- Where around the target the mob reappears: behind them first (relative
--- to the way they face), then either side, then in front. The first spot
--- with a clear line from the target and a floor under it wins.
-local MIST_REAPPEAR_SIDES = { 0, 90, -90, 180 }
-
--- A floor spot `distance` studs from the target in each MIST_REAPPEAR_SIDES
--- direction, or the target's own floor when every side is walled off.
-local function mistReappearGround(targetRoot: BasePart, distance: number): Vector3?
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { workspace.IgnoreInstances, targetRoot.Parent :: Instance }
-	local behind = -targetRoot.CFrame.LookVector
-	behind = Vector3.new(behind.X, 0, behind.Z)
-	behind = if behind.Magnitude > 0.01 then behind.Unit else Vector3.zAxis
-	for _, degrees in MIST_REAPPEAR_SIDES do
-		local direction = CFrame.Angles(0, math.rad(degrees), 0):VectorToWorldSpace(behind) * distance
-		if not workspace:Raycast(targetRoot.Position, direction, params) then
-			local ground = snapToGround(targetRoot.Position + direction)
-			if ground then
-				return ground
-			end
+-- The burst a vanishing mob leaves where it stood (see MIST_VANISH_*).
+-- EXACTLY THE PLAYER'S PERFECT-DODGE BURST (2026-12-03, the user's call:
+-- "100% identical"; it was played 2.4 times the size with six times the
+-- particles before). This is RelicController._playPerfectDodgeBurst line
+-- for line, run here because that one is told a PLAYER and a mob is not
+-- one: the prefab at its own size on the root, every emitter switched on
+-- and burst by its own EmitCount (25 without one), switched off after
+-- the same quarter second, gone after the same three. Keep the two the
+-- same.
+local PERFECT_DODGE_ACTIVE_SECONDS = 0.25
+local PERFECT_DODGE_LIFETIME = 3
+local function emitVanishBurst(_mobModel: Model, root: BasePart)
+	local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
+	local vfxFolder = gameAssets and gameAssets:FindFirstChild("VFX")
+	local template = vfxFolder and vfxFolder:FindFirstChild(MIST_VANISH_VFX)
+	if not template or not template:IsA("BasePart") then
+		return
+	end
+	local clone = template:Clone()
+	clone.Anchored = true
+	clone.CanCollide = false
+	clone.CanQuery = false
+	clone.CanTouch = false
+	clone.CFrame = root.CFrame
+	local ignoreInstances = workspace:FindFirstChild("IgnoreInstances")
+	clone.Parent = (ignoreInstances and ignoreInstances:FindFirstChild("ArcaneSpells")) or workspace
+	local emitters: { ParticleEmitter } = {}
+	for _, descendant in clone:GetDescendants() do
+		if descendant:IsA("ParticleEmitter") then
+			descendant.Enabled = true
+			local count = descendant:GetAttribute("EmitCount")
+			descendant:Emit(if typeof(count) == "number" then count else MIST_VANISH_DEFAULT_EMIT)
+			table.insert(emitters, descendant)
 		end
 	end
-	return snapToGround(targetRoot.Position)
+	GameClock.Delay(PERFECT_DODGE_ACTIVE_SECONDS, function()
+		for _, emitter in emitters do
+			if emitter.Parent then
+				emitter.Enabled = false
+			end
+		end
+	end)
+	GameClock.Debris(clone, PERFECT_DODGE_LIFETIME)
 end
 
 -- The Runic Executioner's signature (MobData uniqueAttacks): a short cue,
--- the body dissolves into mist and turns untargetable, then reappears
--- beside the target and cleaves a circle around itself. Blocks for the
--- whole move; MobBase applies the recovery after.
+-- he blinks out on the spot and turns untargetable, a circle opens under
+-- the target and follows them, and he drops out of the sky onto it.
+-- Blocks for the whole move; MobBase applies the recovery after.
 --
 -- config:
 --   cueDuration       seconds of wind-up before he vanishes
---   vanishDuration    seconds spent vanished (invulnerable, unseen)
---   reappearDistance  studs from the target he reappears
---   hitbox            the cleave's data hitbox (centred on him)
---   damage, windUpDuration, hitFrameDuration   the cleave (SpawnHitbox)
---   animation         the swing played as he reappears (Animation?); every
+--   vanishDuration    seconds vanished before the circle appears
+--   vanishAnimation   the roll he starts as he vanishes (Animation?)
+--   hitbox            the drop's data hitbox (centred where he lands)
+--   damage, windUpDuration, hitFrameDuration   the drop (SpawnHitbox)
+--   lockSeconds       how long before the hit the circle stops following
+--   fallSeconds       how long his fall takes, ending on the hit (default
+--                     lockSeconds)
+--   fallHeight        studs above the circle he falls from
+--   animation         the swing played as he falls (Animation?); every
 --                     other track stops first, and MobBase settles him into
 --                     idle once the move is done
 --
@@ -876,7 +1392,19 @@ function MobService.RunMistAmbush(self: typeof(MobService), mobModel: Model, tar
 		return
 	end
 
-	-- Vanish: dissolve on every client, untargetable on the server.
+	-- VANISH, ON THE SPOT (2026-12-01; a slow dissolve into mist before):
+	-- the dodge roll starts, dust kicks up off the floor under him and he
+	-- is gone, the way a perfect dodge blinks out. Untargetable on the
+	-- server from here.
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	if animator and config.vanishAnimation then
+		animator:LoadAnimation(config.vanishAnimation):Play(0.05)
+	end
+	emitVFXPart(MIST_DUST_VFX, root.CFrame, nil, { GroundSnapDistance = MIST_DUST_GROUND_SNAP_STUDS })
+	emitVanishBurst(mobModel, root)
+	for _, soundId in MIST_JUMP_SOUND_IDS do
+		playSoundAt(soundId, root.Position, nil, true)
+	end
 	local InvulnerabilityService = require(ServerScriptService.Services.InvulnerabilityService) :: any
 	local window = InvulnerabilityService:OpenWindow(mobModel, "Cutscene")
 	Combat.MobFade.FireAll({ Mob = mobModel, Phase = "Out", Duration = MIST_FADE_OUT_SECONDS })
@@ -890,7 +1418,12 @@ function MobService.RunMistAmbush(self: typeof(MobService), mobModel: Model, tar
 			part.CanTouch = false
 		end
 	end
+	local revealed = false
 	local function reveal()
+		if revealed then
+			return
+		end
+		revealed = true
 		for part, saved in hiddenParts do
 			part.CanQuery = saved.canQuery
 			part.CanTouch = saved.canTouch
@@ -907,49 +1440,102 @@ function MobService.RunMistAmbush(self: typeof(MobService), mobModel: Model, tar
 		return
 	end
 
-	-- Reappear beside where the target is NOW, facing them.
+	-- THE DROP (2026-12-01; he reappeared beside the target and cleaved a
+	-- square round himself before). A circle opens on the floor UNDER the
+	-- target and follows them while it fills (SpawnHitbox `follow`). It
+	-- locks `lockSeconds` before the hit, and at that moment he comes back
+	-- into sight `fallHeight` studs above its centre and falls onto it,
+	-- gathering speed, landing as the hit frame starts.
 	local liveTargetRoot = getRoot(target)
-	if liveTargetRoot then
-		local ground = mistReappearGround(liveTargetRoot, config.reappearDistance)
-		if ground then
-			local rootPosition = ground + Vector3.new(0, rootHeight, 0)
-			local flatTarget = Vector3.new(liveTargetRoot.Position.X, rootPosition.Y, liveTargetRoot.Position.Z)
-			local facing = if (flatTarget - rootPosition).Magnitude > 0.05
-				then CFrame.lookAt(rootPosition, flatTarget)
-				else CFrame.new(rootPosition) * root.CFrame.Rotation
-			mobModel:PivotTo(facing)
-		end
-	end
-	reveal()
-
-	-- Out of the mist mid-swing: nothing else plays (no walk carried over
-	-- from the chase), only the attack.
-	local animator = humanoid:FindFirstChildOfClass("Animator")
-	if animator then
-		for _, track in animator:GetPlayingAnimationTracks() do
-			track:Stop(0)
-		end
-		if config.animation then
-			animator:LoadAnimation(config.animation):Play()
-		end
-	end
-
-	-- The cleave: a circle round where he stands, telegraphed at once.
-	local cleaveGround = snapToGround(root.Position) or (root.Position - Vector3.new(0, rootHeight, 0))
-	local cleave: any = {
+	local dropGround = (liveTargetRoot and floorUnder(liveTargetRoot.Position)) or startGround
+	local wasAnchored = root.Anchored
+	local falling = false
+	local drop: any = {
 		hitbox = config.hitbox,
-		cframe = CFrame.new(cleaveGround) * root.CFrame.Rotation,
+		cframe = CFrame.new(dropGround),
 		damage = config.damage,
 		canRagdoll = false,
 		windUpDuration = config.windUpDuration,
 		hitFrameDuration = config.hitFrameDuration,
+		-- It lands on the player, away from where he stood: always shown.
+		rangedTelegraph = true,
+		follow = target,
+		followLockSeconds = config.lockSeconds,
+		onLock = function(lockCFrame: CFrame)
+			if cancelled() then
+				return
+			end
+			falling = true
+			-- The circle is locked; he only shows for the fall at its end.
+			local fallSeconds = math.clamp(config.fallSeconds or config.lockSeconds, 0.05, config.lockSeconds)
+			if config.lockSeconds > fallSeconds then
+				GameClock.Wait(config.lockSeconds - fallSeconds)
+				if cancelled() then
+					falling = false
+					reveal()
+					return
+				end
+			end
+			local facing = root.CFrame.Rotation
+			local landing = lockCFrame.Position + Vector3.new(0, rootHeight, 0)
+			local above = landing + Vector3.new(0, config.fallHeight, 0)
+			root.Anchored = true
+			mobModel:PivotTo(CFrame.new(above) * facing)
+			reveal()
+			-- Nothing else plays as he comes down (no roll carried over).
+			if animator then
+				for _, track in animator:GetPlayingAnimationTracks() do
+					track:Stop(0)
+				end
+				if config.animation then
+					animator:LoadAnimation(config.animation):Play()
+				end
+			end
+			-- THE FALL IS DRAWN BY EACH CLIENT (Combat.MobLeap with Fall;
+			-- 2026-12-02). Stepped here it reached clients as a string of
+			-- position updates and could stutter, as the Nine Tailed Beast's
+			-- leap did. He is held anchored at the top and written once, at
+			-- the landing.
+			Combat.MobLeap.FireAll({
+				Mob = mobModel,
+				From = above,
+				To = landing,
+				StartTime = GameClock.Now(),
+				Duration = fallSeconds,
+				Height = 0,
+				Fall = true,
+			})
+			GameClock.Wait(fallSeconds)
+			falling = false
+			if not mobModel.Parent then
+				return
+			end
+			mobModel:PivotTo(CFrame.new(landing) * facing)
+			root.Anchored = wasAnchored
+			emitVFXPart(MIST_LANDING_VFX, CFrame.new(lockCFrame.Position + Vector3.new(0, MIST_LANDING_LIFT, 0)))
+			emitVFXPart(MIST_DUST_VFX, CFrame.new(landing), nil, { GroundSnapDistance = MIST_DUST_GROUND_SNAP_STUDS })
+			for _, soundId in MIST_LANDING_SOUND_IDS do
+				playSoundAt(soundId, landing)
+			end
+		end,
 	}
-	self:SpawnHitbox(mobModel, cleave)
+	self:SpawnHitbox(mobModel, drop)
+	-- Cut short before the lock (a phase change, a Jail): back where he
+	-- vanished. Mid-fall the drop's own loop finishes the landing.
+	if not falling then
+		reveal()
+		if mobModel.Parent and root.Anchored ~= wasAnchored then
+			root.Anchored = wasAnchored
+		end
+	end
 end
 
 --[ Tidal Requiem ]--
 
 local TIDAL_LEAP_FADE_SECONDS = 0.25
+-- A lane's dragon flies between these many times the usual speed.
+local TIDAL_SPEED_SCALE_MIN = 0.8
+local TIDAL_SPEED_SCALE_MAX = 1.5
 local TIDAL_ROOM_ATTRIBUTE = "RoomId"
 
 -- The arena the mob fights in: its room model's bounding box, flattened
@@ -979,7 +1565,7 @@ end
 -- read as too fast). Blocks for the whole move.
 --
 -- config: laneWidth, arenaInset, waves, firstWindUp, waveGap, wavePause?,
--- hitFrameDuration, damage, animation?
+-- hitFrameDuration, damage, animation?, speedScale?
 export type TidalRequiemConfig = {
 	laneWidth: number,
 	arenaInset: number,
@@ -990,6 +1576,8 @@ export type TidalRequiemConfig = {
 	hitFrameDuration: number,
 	damage: number,
 	animation: Animation?,
+	-- Every lane's dragon this many times faster (Nightmare).
+	speedScale: number?,
 }
 
 function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, config: TidalRequiemConfig)
@@ -1050,9 +1638,16 @@ function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, c
 			break
 		end
 		local windUp = if wave == 1 then config.firstWindUp else config.waveGap
+		-- EVERY LANE'S DRAGON AT A SPEED OF ITS OWN (2026-12-02): rolled per
+		-- lane, per wave, so they cross in a ragged line and not as a wall.
+		local slowest = TIDAL_SPEED_SCALE_MAX * (config.speedScale or 1)
 		-- Odd lanes on odd waves, even lanes on even waves.
 		for lane = 1, laneCount do
 			if lane % 2 == wave % 2 then
+				local speedScale = (
+					TIDAL_SPEED_SCALE_MIN + math.random() * (TIDAL_SPEED_SCALE_MAX - TIDAL_SPEED_SCALE_MIN)
+				) * (config.speedScale or 1)
+				slowest = math.min(slowest, speedScale)
 				task.spawn(function()
 					local strike: any = {
 						hitbox = laneSpec,
@@ -1063,17 +1658,820 @@ function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, c
 						hitFrameDuration = config.hitFrameDuration,
 						rangedTelegraph = true,
 						sweepFrom = laneSweepFrom(lane, wave),
+						-- His red Water Dragon down each lane (2026-12-01).
+						telegraphEffect = WATER_DRAGON_EFFECT,
+						travelSpeedScale = speedScale,
 					}
 					self:SpawnHitbox(mobModel, strike)
 				end)
 			end
 		end
 		-- This wave hits and clears; a breather, then the next one's flash.
-		GameClock.Wait(windUp + config.hitFrameDuration)
+		-- (Each lane's hit lasts its dragon's run down it: SpawnHitbox. The
+		-- wave is over when its slowest dragon is across.)
+		GameClock.Wait(windUp + depth / (waterDragonSpeed() * slowest))
 		if wave < config.waves then
 			GameClock.Wait(config.wavePause or 0)
 		end
 	end
+	InvulnerabilityService:CloseWindow(window)
+end
+
+--[ Nine Tailed Beast ]--
+
+-- The final boss's moves (MobData uniqueAttacks, 2026-12-02). Each blocks
+-- for the whole move; MobBase applies the recovery after. Hitboxes and
+-- telegraphs only for now: no model, animation or effect exists yet.
+
+type AlivePlayer = { player: Player, character: Model, root: BasePart, humanoid: Humanoid }
+
+-- Every player who can be hit right now.
+local function alivePlayers(): { AlivePlayer }
+	local alive = {}
+	for _, player in Players:GetPlayers() do
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local root = character and getRoot(character)
+		if
+			character
+			and humanoid
+			and root
+			and humanoid.Health > 0
+			and character:GetAttribute(Attributes.Death) ~= true
+		then
+			table.insert(alive, { player = player, character = character, root = root, humanoid = humanoid })
+		end
+	end
+	return alive
+end
+
+-- A leaping mob stops this far short of a wall.
+local POUNCE_WALL_MARGIN_STUDS = 4
+-- The Tail Barrage's blast (GameAssets.VFX.Ninetails.BarrageBlast,
+-- 2026-12-03; on the Orb Volley for an hour, wrongly): one on each circle
+-- as it goes off. The burst is authored about 28 studs across, so it is
+-- sized by the circle's radius (0.65 at the 6.5 studs of today; 0.5 at
+-- first), and sits this far over the floor. Red, as his claws are, with a
+-- little ground dust under it and its own sound at a pitch of its own
+-- each time.
+local BARRAGE_BLAST_VFX = "Ninetails/BarrageBlast"
+local BARRAGE_BLAST_SCALE_PER_RADIUS_STUD = 0.75 / 6.5 -- 0.65, then 15% more
+local BARRAGE_BLAST_LIFT_STUDS = 1
+local BARRAGE_BLAST_COLOR = Color3.fromRGB(255, 45, 40)
+local BARRAGE_DUST_VFX = "GroundDust"
+local BARRAGE_DUST_SCALE = 1.2
+local BARRAGE_SOUND_ID = 86580255667832
+-- A landing burst (config.landingVFX) is authored with the floor this far
+-- under its pivot, at scale 1.
+local POUNCE_LANDING_LIFT_STUDS = 2.25
+
+-- POUNCE STOMP: the wolf's pounce (MobSimService._runPounce) for a server
+-- mob. A circle opens where `target` stands as the move starts (at most
+-- `maxDistance` away, short of a wall) and fills over the wind-up; he
+-- crouches, then leaps onto its centre over the last `airSeconds` on a
+-- quadratic Bezier `height` studs high, and everyone in the circle as he
+-- lands is hit.
+--
+-- config: radius, maxDistance, airSeconds, height, damage, windUpDuration,
+-- hitFrameDuration, mistSounds?, landingVFX?, landingVFXScale?, landingVFXLift? (how far
+-- under its pivot the burst was authored with its floor; 2.25 if not given)
+function MobService.RunPounce(self: typeof(MobService), mobModel: Model, target: Model, config: any)
+	local root = getRoot(mobModel)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	local targetRoot = getRoot(target)
+	if not root or not humanoid or not targetRoot then
+		return
+	end
+	local function cancelled(): boolean
+		return not mobModel.Parent
+			or humanoid.Health <= 0
+			or mobModel:GetAttribute("AttackInterrupted") == true
+			or mobModel:GetAttribute(Attributes.Jailed) == true
+	end
+
+	local startGround = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	local rootHeight = root.Position.Y - startGround.Y
+	local toTarget = (targetRoot.Position - root.Position) * Vector3.new(1, 0, 1)
+	local direction = if toTarget.Magnitude > 0.05 then toTarget.Unit else root.CFrame.LookVector
+	local distance = math.min(toTarget.Magnitude, config.maxDistance)
+	local wallParams = RaycastParams.new()
+	wallParams.FilterType = Enum.RaycastFilterType.Include
+	wallParams.FilterDescendantsInstances = { workspace.IgnoreInstances.Map }
+	local wall = workspace:Raycast(root.Position, direction * distance, wallParams)
+	if wall then
+		distance = math.max((wall.Position - root.Position).Magnitude - POUNCE_WALL_MARGIN_STUDS, 0)
+	end
+	local landing = floorUnder(startGround + direction * distance + Vector3.new(0, 4, 0)) or startGround
+
+	local windUp: number = config.windUpDuration
+	local airSeconds = math.clamp(config.airSeconds, 0.1, windUp)
+	task.spawn(function()
+		GameClock.Wait(windUp - airSeconds)
+		if cancelled() then
+			return
+		end
+		local from = root.Position
+		local to = landing + Vector3.new(0, rootHeight, 0)
+		local level = Vector3.new(to.X, from.Y, to.Z)
+		local facing = if (level - from).Magnitude > 0.05
+			then CFrame.lookAt(from, level).Rotation
+			else root.CFrame.Rotation
+		-- DRAWN BY EACH CLIENT (Combat.MobLeap, MobController), not stepped
+		-- here: the server stepping it reached clients as a string of
+		-- position updates and stuttered. He is held anchored where he left,
+		-- turned to face the landing, and written ONCE at the landing when
+		-- the leap is over.
+		local wasAnchored = root.Anchored
+		root.Anchored = true
+		mobModel:PivotTo(CFrame.new(from) * facing)
+		-- `mistSounds`: the three sounds the Mist Ambush leaves on, as he
+		-- leaves the ground.
+		if config.mistSounds then
+			for _, soundId in MIST_JUMP_SOUND_IDS do
+				playSoundAt(soundId, from, nil, true)
+			end
+		end
+		Combat.MobLeap.FireAll({
+			Mob = mobModel,
+			From = from,
+			To = to,
+			StartTime = GameClock.Now(),
+			Duration = airSeconds,
+			Height = config.height,
+		})
+		GameClock.Wait(airSeconds)
+		if mobModel.Parent then
+			mobModel:PivotTo(CFrame.new(to) * facing)
+			root.Anchored = wasAnchored
+		end
+	end)
+
+	local stomp: any = {
+		hitbox = { shape = "circle", size = Vector3.new(config.radius * 2, 0, config.radius * 2) },
+		cframe = CFrame.new(landing),
+		damage = config.damage,
+		canRagdoll = false,
+		windUpDuration = windUp,
+		hitFrameDuration = config.hitFrameDuration,
+		-- It lands on the player, away from where he stood: always shown.
+		rangedTelegraph = true,
+		sweepFrom = landing,
+		-- The dust where he comes down (the wolf's, sized to his circle).
+		onHitStart = function()
+			-- ... and the Mist Ambush's landing sound as he comes down.
+			if config.mistSounds and not cancelled() then
+				for _, soundId in MIST_LANDING_SOUND_IDS do
+					playSoundAt(soundId, landing)
+				end
+			end
+			if config.landingVFX and not cancelled() then
+				local scale: number = config.landingVFXScale or 1
+				local lift: number = (config.landingVFXLift or POUNCE_LANDING_LIFT_STUDS) * scale
+				emitVFXPart(
+					config.landingVFX,
+					CFrame.new(landing + Vector3.new(0, lift, 0)),
+					nil,
+					{ Scale = scale, MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS }
+				)
+			end
+		end,
+	}
+	self:SpawnHitbox(mobModel, stomp)
+end
+
+-- TAIL BARRAGE: his tails come up under the players. `count` circles, one
+-- every `interval` seconds, each under a living player (taken in turn, so a
+-- party shares them out and a lone player gets them all) where they stand
+-- at that moment, each with its own wind-up. The answer is to keep moving.
+--
+-- config: count, interval, radius, damage, windUpDuration, hitFrameDuration
+function MobService.RunTailBarrage(self: typeof(MobService), mobModel: Model, config: any)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+	local function cancelled(): boolean
+		return not mobModel.Parent
+			or humanoid.Health <= 0
+			or mobModel:GetAttribute("AttackInterrupted") == true
+			or mobModel:GetAttribute(Attributes.Jailed) == true
+	end
+	for index = 1, config.count do
+		if cancelled() then
+			return
+		end
+		local victims = alivePlayers()
+		if #victims == 0 then
+			return
+		end
+		local victim = victims[(index - 1) % #victims + 1]
+		local ground = floorUnder(victim.root.Position)
+		if ground then
+			local eruption: any = {
+				hitbox = { shape = "circle", size = Vector3.new(config.radius * 2, 0, config.radius * 2) },
+				cframe = CFrame.new(ground),
+				damage = config.damage,
+				canRagdoll = false,
+				windUpDuration = config.windUpDuration,
+				hitFrameDuration = config.hitFrameDuration,
+				rangedTelegraph = true,
+				sweepFrom = ground,
+				onHitStart = function()
+					emitVFXPart(
+						BARRAGE_BLAST_VFX,
+						CFrame.new(ground + Vector3.new(0, BARRAGE_BLAST_LIFT_STUDS, 0)),
+						nil,
+						{
+							Scale = config.radius * BARRAGE_BLAST_SCALE_PER_RADIUS_STUD,
+							MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS,
+							Color = BARRAGE_BLAST_COLOR,
+						}
+					)
+					emitVFXPart(BARRAGE_DUST_VFX, CFrame.new(ground + Vector3.new(0, 1, 0)), nil, {
+						GroundSnapDistance = HIT_DUST_GROUND_SNAP_STUDS,
+						Scale = BARRAGE_DUST_SCALE,
+					})
+					playSoundAt(
+						BARRAGE_SOUND_ID,
+						ground,
+						HIT_SOUND_PITCH_MIN + math.random() * (HIT_SOUND_PITCH_MAX - HIT_SOUND_PITCH_MIN)
+					)
+				end,
+			}
+			task.spawn(self.SpawnHitbox, self, mobModel, eruption)
+		end
+		GameClock.Wait(config.interval)
+	end
+	-- The last one lands before he moves on.
+	GameClock.Wait(config.windUpDuration + config.hitFrameDuration)
+end
+
+-- CLOSING RINGS (Hard and up, 2026-12-03): `rings` bands about where he
+-- stands, the first a disc under him and each next one the band outside
+-- the last, hitting one after another every `interval` seconds. Standing
+-- still is a hit and so is running straight out (the next band is where
+-- that leads): the way through is to step across each line just after its
+-- band has gone off. He does not move. Each band is a ring hitbox
+-- (mobHitbox: a circle with a hole, size.Y).
+--
+-- config: rings, bandWidth, interval, damage, windUpDuration,
+-- hitFrameDuration
+local CLOSING_RINGS_SOUND_IDS = { 140726534248280, 116960797667774 }
+
+function MobService.RunClosingRings(self: typeof(MobService), mobModel: Model, config: any)
+	local root = getRoot(mobModel)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid then
+		return
+	end
+	local function cancelled(): boolean
+		return not mobModel.Parent
+			or humanoid.Health <= 0
+			or mobModel:GetAttribute("AttackInterrupted") == true
+			or mobModel:GetAttribute(Attributes.Jailed) == true
+	end
+	local ground = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	local width: number = config.bandWidth
+	for index = 1, config.rings do
+		if cancelled() then
+			return
+		end
+		local ring: any = {
+			hitbox = {
+				shape = "circle",
+				size = Vector3.new(index * width * 2, (index - 1) * width * 2, index * width * 2),
+			},
+			cframe = CFrame.new(ground),
+			damage = config.damage,
+			canRagdoll = false,
+			windUpDuration = config.windUpDuration,
+			hitFrameDuration = config.hitFrameDuration,
+			-- The outer bands land far from him: always shown.
+			rangedTelegraph = true,
+			sweepFrom = ground,
+			-- Its two sounds, together and at one pitch, as each band goes off.
+			onHitStart = function()
+				local pitch = MOB_SOUND_PITCH_MIN + math.random() * (MOB_SOUND_PITCH_MAX - MOB_SOUND_PITCH_MIN)
+				for _, soundId in CLOSING_RINGS_SOUND_IDS do
+					playSoundAt(soundId, ground, pitch)
+				end
+			end,
+		}
+		task.spawn(self.SpawnHitbox, self, mobModel, ring)
+		GameClock.Wait(config.interval)
+	end
+	-- The last one lands before he moves on.
+	GameClock.Wait(config.windUpDuration + config.hitFrameDuration)
+end
+
+local SPIRIT_ORB_FADE_SECONDS = 0.25
+local SPIRIT_ORB_BLAST_VFX = "Ninetails/SpiritBomb"
+local SPIRIT_ORB_BLAST_LIFT_STUDS = 0.5
+-- SMALLER, WITH MORE OF IT (2026-12-03): the burst is authored with
+-- particles up to 140 studs across, wider than the game's camera sees,
+-- so most of it was off screen or one flat wash. At 0.4 its largest are
+-- about 56 studs, with half as many particles again.
+local SPIRIT_ORB_BLAST_SCALE = 0.4
+-- STILL HARD TO SEE (the same day): it went off over a floor that had just
+-- turned white (the hit flash of the floor-wide telegraph) and behind a
+-- white flash of the whole screen. So: three times the particles (1.5
+-- before), living half as long again; tinted RED, as his claws and tails
+-- are; the floor's white flash cut to SPIRIT_ORB_FLOOR_FLASH_SECONDS; and
+-- the screen's flash turned well down (CameraShakeController).
+local SPIRIT_ORB_BLAST_EMIT_SCALE = 3
+local SPIRIT_ORB_BLAST_LIFETIME_SCALE = 1.5
+local SPIRIT_ORB_BLAST_TINT = Color3.fromRGB(255, 55, 45)
+local SPIRIT_ORB_FLOOR_FLASH_SECONDS = 0.1
+-- 120 since the prefab got its LARGE pieces (2026-12-03: a blast twice
+-- the size and floor rings four times the size, so the wipe reads from a
+-- corner of the room too; at the old 60 they would all have been clamped
+-- back to the size of the ones they were made to dwarf).
+local SPIRIT_ORB_BLAST_MAX_PARTICLE_STUDS = 120
+-- The ground dust under it (the Executioner's, GameAssets.VFX.GroundDust;
+-- the claw's is 2.2 times its size, a Tail Barrage blast's 1.2).
+local SPIRIT_ORB_DUST_VFX = "GroundDust"
+-- 3 times its size, not 6: the dust is made with particles 20 studs
+-- across, so at 6 they were all at the 60-stud cap and flung six times as
+-- far, a thin haze. Six times the particles, living half as long again.
+local SPIRIT_ORB_DUST_SCALE = 3
+local SPIRIT_ORB_DUST_EMIT_SCALE = 6
+-- CameraShakePresets.SpiritBlast: its own, stronger and longer than Large
+-- (Medium, then Large, before).
+local SPIRIT_ORB_BLAST_SHAKE = "SpiritBlast"
+-- THE CHARGE (2026-12-03, GameAssets.VFX.Ninetails, from the artist's
+-- workspace.Ninetails.ChargeSpiritOrb). Both are STREAMS: their emitters
+-- are switched on for the charge and off at its end, never burst.
+--   ChargeParticles  on the floor round him (its emitters hang
+--                    SPIRIT_ORB_CHARGE_FLOOR_STUDS under its pivot);
+--   ChargeBomb       on the orb itself.
+-- THE ORB IS A PLACEHOLDER: a plain glowing ball over him that grows for
+-- the whole charge, until the real one is made.
+-- ITS SOUND: one 6 s clip whose explosion is 5 s in, started with the
+-- charge at its true pitch, so the explosion is the hit (MobData
+-- SPIRIT_ORB chargeSeconds is 5 on every difficulty for this).
+local SPIRIT_ORB_CHARGE_SOUND_ID = 83680922290300
+local SPIRIT_ORB_CHARGE_FOLDER = "Ninetails"
+local SPIRIT_ORB_CHARGE_FLOOR_VFX = "ChargeParticles"
+local SPIRIT_ORB_CHARGE_ORB_VFX = "ChargeBomb"
+local SPIRIT_ORB_CHARGE_FLOOR_STUDS = 2.25
+-- The orb's centre over his root, and its size from start to full.
+-- SMALLER AND SEE-THROUGH (2026-12-03; 11 studs at 0.25 at first: a solid
+-- white ball, and the ChargeBomb stream at its centre could not be seen
+-- for it). The streams are also played LARGER than they were made, with
+-- more particles: at their own size they were lost in a boss arena.
+local SPIRIT_ORB_HEIGHT_STUDS = 10
+local SPIRIT_ORB_START_STUDS = 1
+local SPIRIT_ORB_FULL_STUDS = 7
+local SPIRIT_ORB_COLOR = Color3.fromRGB(150, 210, 255)
+local SPIRIT_ORB_TRANSPARENCY = 0.7
+local SPIRIT_ORB_FLOOR_STREAM_SCALE = 2.5
+local SPIRIT_ORB_FLOOR_STREAM_RATE_SCALE = 2
+local SPIRIT_ORB_ORB_STREAM_SCALE = 1.5
+-- THE SCREEN (CameraShakeController): for the charge every client turns
+-- the world's contrast inside out and holds a low rumble, off this
+-- two attributes of workspace: when the charge started and when it ends,
+-- on the game clock. The END is cleared when the charge is over or cut
+-- short, and is the one clients listen to (so the start is written
+-- first). TWO NUMBERS, not one Vector2 (as it was for an hour): the game
+-- clock is seconds since 1970, and a Vector2 holds 32-bit floats, good to
+-- about two minutes at that size. No client ever saw a charge.
+local SPIRIT_ORB_CHARGE_START_ATTRIBUTE = "SpiritOrbChargeStart"
+local SPIRIT_ORB_CHARGE_END_ATTRIBUTE = "SpiritOrbChargeEnd"
+-- The sound's explosion is 4 s into the clip (heard in play; 5 s was the
+-- brief), and the charge is 5 s: played this much slower, it is the hit.
+local SPIRIT_ORB_CHARGE_SOUND_SPEED = 0.8
+-- How long a stream's last particles are given to die once it is off.
+local SPIRIT_ORB_CHARGE_LINGER_SECONDS = 3
+
+-- Starts one of the charge streams at `cframe`. Returns what stops it
+-- (its emitters go off, and the part is removed once they have died out).
+-- `scale`: its particles (size, speed, where its emitters hang) this many
+-- times as made. `rateScale`: this many times as many of them.
+local function startChargeStream(name: string, cframe: CFrame, scale: number, rateScale: number): () -> ()
+	local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
+	local vfx = gameAssets and gameAssets:FindFirstChild("VFX")
+	local folder = vfx and vfx:FindFirstChild(SPIRIT_ORB_CHARGE_FOLDER)
+	local template = folder and folder:FindFirstChild(name)
+	if not template or not template:IsA("BasePart") then
+		return function() end
+	end
+	local clone = template:Clone()
+	clone.Anchored = true
+	clone.CanCollide = false
+	clone.CanQuery = false
+	clone.CanTouch = false
+	clone.CFrame = cframe
+	for _, descendant in clone:GetDescendants() do
+		if descendant:IsA("Attachment") then
+			descendant.Position = descendant.Position * scale
+		elseif descendant:IsA("ParticleEmitter") then
+			local sizes = {}
+			for _, keypoint in descendant.Size.Keypoints do
+				table.insert(
+					sizes,
+					NumberSequenceKeypoint.new(keypoint.Time, keypoint.Value * scale, keypoint.Envelope * scale)
+				)
+			end
+			descendant.Size = NumberSequence.new(sizes)
+			descendant.Speed = NumberRange.new(descendant.Speed.Min * scale, descendant.Speed.Max * scale)
+			descendant.Rate = descendant.Rate * rateScale
+		end
+	end
+	local ignoreInstances = workspace:FindFirstChild("IgnoreInstances")
+	clone.Parent = (ignoreInstances and ignoreInstances:FindFirstChild("ArcaneSpells")) or workspace
+	for _, emitter in clone:GetDescendants() do
+		if emitter:IsA("ParticleEmitter") then
+			emitter.Enabled = true
+		end
+	end
+	return function()
+		for _, emitter in clone:GetDescendants() do
+			if emitter:IsA("ParticleEmitter") then
+				emitter.Enabled = false
+			end
+		end
+		GameClock.Debris(clone, SPIRIT_ORB_CHARGE_LINGER_SECONDS)
+	end
+end
+-- Tries at a spot for a safe zone before any floor point will do.
+local SPIRIT_ORB_PLACE_TRIES = 30
+-- A hit that kills whatever the player's health.
+local SPIRIT_ORB_LETHAL_HEALTHS = 100
+
+-- ORB SPIRAL (2026-12-03, in the Orb Volley's place: four aimed strips
+-- before). He stands and charges for `chargeSeconds`, then throws `shots`
+-- orbs one every `interval` seconds, each `360 / perRotation` degrees round
+-- from the last, so the fire sweeps round him like a radar arm; every full
+-- turn starts `rotationOffsetDegrees` further on, so a gap that was safe
+-- on one pass has an orb down it on the next.
+-- EACH ORB IS A TRAVELLING HITBOX (SpawnHitbox `travelSpeed`), not one of
+-- the Wizard's projectiles: those are each bound to ONE player (only that
+-- player can be hit, and their client reports the hit), which is no use
+-- for a ring thrown at a whole party. Here the server flies each orb down
+-- its lane and hits whoever its head reaches; the lane shows as a thin
+-- strip for `windUpDuration` first, and every client flies the Wizard's
+-- orb down it (MobController, Effect "WizardOrb").
+--
+-- config: chargeSeconds, shots, perRotation, rotationOffsetDegrees,
+-- interval, width, length, speed, damage, windUpDuration
+local ORB_SPIRAL_EFFECT = "WizardOrb"
+-- How far from his middle each lane starts, and how close to an orb's
+-- middle (along its lane) a player must be for it to hit.
+local ORB_SPIRAL_START_STUDS = 2
+local ORB_SPIRAL_HIT_AHEAD_STUDS = 2
+local ORB_SPIRAL_HIT_BEHIND_STUDS = 2.5
+-- The height its wall ray runs at (the height the orb is drawn at), and
+-- the shortest a lane may be (he cast with his back to a wall).
+local ORB_SPIRAL_WALL_RAY_HEIGHT_STUDS = 3
+local ORB_SPIRAL_MIN_LENGTH_STUDS = 4
+-- ITS SOUNDS (2026-12-03). A wind that fades in over the charge, holds
+-- through the cast and fades out when the last orb has left; and the
+-- Wizard's cast sound on every orb, quieter than a mob sound is (twenty
+-- a second).
+local ORB_SPIRAL_WIND_SOUND_ID = 138164652526396
+local ORB_SPIRAL_WIND_VOLUME = 0.5
+local ORB_SPIRAL_WIND_FADE_OUT_SECONDS = 0.8
+local ORB_SPIRAL_ORB_SOUND_ID = 130293516985070
+local ORB_SPIRAL_ORB_VOLUME = 0.2
+local ORB_SPIRAL_ORB_SOUND_SKIP_EVERY = 2
+-- The burst on each orb as it leaves: the player Rasenshuriken's release,
+-- smaller (it is made for one throw, and this is twenty a second).
+local ORB_SPIRAL_RELEASE_VFX = "Rasenshuriken/Release"
+local ORB_SPIRAL_RELEASE_SCALE = 0.6
+
+function MobService.RunOrbSpiral(self: typeof(MobService), mobModel: Model, config: any)
+	local root = getRoot(mobModel)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid then
+		return
+	end
+	local function cancelled(): boolean
+		return not mobModel.Parent
+			or humanoid.Health <= 0
+			or mobModel:GetAttribute("AttackInterrupted") == true
+			or mobModel:GetAttribute(Attributes.Jailed) == true
+	end
+	local ground = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	-- The charge round his feet, for the charge and the cast (the Spirit
+	-- Orb's floor stream, at its own size).
+	local stopCharge = startChargeStream(
+		SPIRIT_ORB_CHARGE_FLOOR_VFX,
+		CFrame.new(ground + Vector3.new(0, SPIRIT_ORB_CHARGE_FLOOR_STUDS, 0)),
+		1,
+		2
+	)
+	local windHolder = Instance.new("Attachment")
+	windHolder.WorldPosition = root.Position
+	windHolder.Parent = workspace.Terrain
+	local wind = Instance.new("Sound")
+	wind.SoundId = "rbxassetid://" .. tostring(ORB_SPIRAL_WIND_SOUND_ID)
+	wind.Looped = true
+	wind.Volume = 0
+	wind.RollOffMode = Enum.RollOffMode.Linear
+	wind.RollOffMinDistance = 20
+	wind.RollOffMaxDistance = 140
+	wind.Parent = windHolder
+	wind:Play()
+	local fadeIn = TweenInfo.new(math.max(config.chargeSeconds, 0.05), Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+	GameClock.Tween(wind, fadeIn, { Volume = ORB_SPIRAL_WIND_VOLUME }):Play()
+	local function fadeWind()
+		GameClock.Tween(wind, TweenInfo.new(ORB_SPIRAL_WIND_FADE_OUT_SECONDS), { Volume = 0 }):Play()
+		GameClock.Debris(windHolder, ORB_SPIRAL_WIND_FADE_OUT_SECONDS + 0.5)
+	end
+	GameClock.Wait(config.chargeSeconds)
+
+	local wallParams = RaycastParams.new()
+	wallParams.FilterType = Enum.RaycastFilterType.Include
+	wallParams.FilterDescendantsInstances = { workspace.IgnoreInstances.Map.DungeonRooms }
+
+	-- Round from where he is facing.
+	local look = root.CFrame.LookVector
+	local baseAngle = math.atan2(look.X, look.Z)
+	local step = math.pi * 2 / config.perRotation
+	local offset = math.rad(config.rotationOffsetDegrees or 0)
+	for index = 0, config.shots - 1 do
+		if cancelled() then
+			break
+		end
+		local angle = baseAngle + index * step + math.floor(index / config.perRotation) * offset
+		local direction = Vector3.new(math.sin(angle), 0, math.cos(angle))
+		local from = ground + direction * ORB_SPIRAL_START_STUDS
+		-- IT FLIES UNTIL A WALL, as the Wizard's orb does (2026-12-03; it
+		-- vanished 45 studs out before): `length` is only the furthest it may
+		-- go where nothing stops it.
+		local length: number = config.length
+		local wall = workspace:Raycast(
+			from + Vector3.new(0, ORB_SPIRAL_WALL_RAY_HEIGHT_STUDS, 0),
+			direction * length,
+			wallParams
+		)
+		if wall then
+			length = math.max(wall.Distance, ORB_SPIRAL_MIN_LENGTH_STUDS)
+		end
+		local centre = from + direction * (length / 2)
+		local orb: any = {
+			hitbox = { shape = "box", size = Vector3.new(config.width, 0, length) },
+			cframe = CFrame.lookAt(centre, centre + direction),
+			damage = config.damage,
+			canRagdoll = false,
+			windUpDuration = config.windUpDuration,
+			-- The orb is let go and flies on by itself; he is not held for it.
+			hitFrameDuration = 0,
+			telegraphHitFrameDuration = 0.15,
+			rangedTelegraph = true,
+			sweepFrom = from,
+			telegraphEffect = ORB_SPIRAL_EFFECT,
+			travelSpeed = config.speed,
+			travelHitAhead = ORB_SPIRAL_HIT_AHEAD_STUDS,
+			travelHitBehind = ORB_SPIRAL_HIT_BEHIND_STUDS,
+		}
+		task.spawn(self.SpawnHitbox, self, mobModel, orb)
+		-- Every other orb makes the sound (every one, then three in four, at
+		-- first: too much).
+		if index % ORB_SPIRAL_ORB_SOUND_SKIP_EVERY ~= ORB_SPIRAL_ORB_SOUND_SKIP_EVERY - 1 then
+			playSoundAt(ORB_SPIRAL_ORB_SOUND_ID, from, nil, nil, ORB_SPIRAL_ORB_VOLUME)
+		end
+		-- The Rasenshuriken's release burst where the orb leaves, facing the
+		-- way it goes (GameAssets.VFX.Rasenshuriken.Release).
+		local muzzle = from + Vector3.new(0, ORB_SPIRAL_WALL_RAY_HEIGHT_STUDS, 0)
+		emitVFXPart(ORB_SPIRAL_RELEASE_VFX, CFrame.lookAt(muzzle, muzzle + direction), nil, {
+			Scale = ORB_SPIRAL_RELEASE_SCALE,
+			MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS,
+		})
+		GameClock.Wait(config.interval)
+	end
+	stopCharge()
+	fadeWind()
+	-- The last orb leaves before he moves on (they fly on without him).
+	if not cancelled() then
+		GameClock.Wait(config.windUpDuration)
+	end
+end
+
+-- SPIRIT ORB: his gimmick, and the lesson of this boss: to live through a
+-- hit that takes the whole room, stand in the safe zone. He goes to the
+-- arena's centre, untargetable, and the whole floor fills as a hit over
+-- `chargeSeconds`. SAFE ZONES appear only now (nothing to camp between
+-- casts): one per living player, up to `maxZones`, `safeRadius` wide, at
+-- random spots at least `minFromCentre` from him and apart from each other.
+-- When the charge ends, every living player outside all of them takes
+-- `damageFraction` of their maximum health (as fixed damage: armour and
+-- reductions do not soften it), or dies when `lethal`. A dodge roll does not
+-- save them: only the zone does.
+--
+-- config: chargeSeconds, safeRadius, maxZones, minFromCentre, arenaInset,
+-- damageFraction?, lethal?, hitFrameDuration
+function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, config: any)
+	local root = getRoot(mobModel)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid then
+		return
+	end
+	local arenaCFrame, arenaSize = arenaOf(mobModel)
+	if not arenaCFrame or not arenaSize then
+		return
+	end
+	local function cancelled(): boolean
+		return not mobModel.Parent
+			or humanoid.Health <= 0
+			or mobModel:GetAttribute("AttackInterrupted") == true
+			or mobModel:GetAttribute(Attributes.Jailed) == true
+	end
+
+	-- To the centre: fade out, move, fade in, untargetable throughout.
+	local InvulnerabilityService = require(ServerScriptService.Services.InvulnerabilityService) :: any
+	local window = InvulnerabilityService:OpenWindow(mobModel, "Cutscene")
+	local startGround = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	local rootHeight = root.Position.Y - startGround.Y
+	-- He leaves as the Runic Executioner does for his Mist Ambush
+	-- (2026-12-03): the same dust, burst and three sounds where he stood.
+	emitVFXPart(MIST_DUST_VFX, root.CFrame, nil, { GroundSnapDistance = MIST_DUST_GROUND_SNAP_STUDS })
+	emitVanishBurst(mobModel, root)
+	for _, soundId in MIST_JUMP_SOUND_IDS do
+		playSoundAt(soundId, root.Position, nil, true)
+	end
+	Combat.MobFade.FireAll({ Mob = mobModel, Phase = "Out", Duration = SPIRIT_ORB_FADE_SECONDS })
+	GameClock.Wait(SPIRIT_ORB_FADE_SECONDS)
+	if cancelled() then
+		Combat.MobFade.FireAll({ Mob = mobModel, Phase = "In", Duration = SPIRIT_ORB_FADE_SECONDS })
+		InvulnerabilityService:CloseWindow(window)
+		return
+	end
+	mobModel:PivotTo(arenaCFrame + Vector3.new(0, rootHeight, 0))
+	Combat.MobFade.FireAll({ Mob = mobModel, Phase = "In", Duration = SPIRIT_ORB_FADE_SECONDS })
+	-- And arrives as he lands: his landing burst, dust and sound at the
+	-- arena's centre.
+	local arrival = arenaCFrame.Position
+	emitVFXPart(MIST_LANDING_VFX, CFrame.new(arrival + Vector3.new(0, MIST_LANDING_LIFT, 0)))
+	emitVFXPart(MIST_DUST_VFX, CFrame.new(arrival + Vector3.new(0, rootHeight, 0)), nil, {
+		GroundSnapDistance = MIST_DUST_GROUND_SNAP_STUDS,
+	})
+	for _, soundId in MIST_LANDING_SOUND_IDS do
+		playSoundAt(soundId, arrival + Vector3.new(0, rootHeight, 0))
+	end
+
+	-- The safe zones.
+	local radius: number = config.safeRadius
+	local centre = arenaCFrame.Position
+	local halfX = math.max(arenaSize.X / 2 - config.arenaInset - radius, 0)
+	local halfZ = math.max(arenaSize.Y / 2 - config.arenaInset - radius, 0)
+	local zones: { Vector3 } = {}
+	local wanted = math.clamp(#alivePlayers(), 1, config.maxZones)
+	for _ = 1, wanted do
+		local placed: Vector3? = nil
+		for attempt = 1, SPIRIT_ORB_PLACE_TRIES do
+			local spot = arenaCFrame * CFrame.new((math.random() * 2 - 1) * halfX, 6, (math.random() * 2 - 1) * halfZ)
+			local ground = floorUnder(spot.Position)
+			if not ground then
+				continue
+			end
+			-- The last few tries take any floor point at all.
+			local strict = attempt <= SPIRIT_ORB_PLACE_TRIES - 5
+			local clear = ((ground - centre) * Vector3.new(1, 0, 1)).Magnitude >= config.minFromCentre
+			for _, other in zones do
+				if ((ground - other) * Vector3.new(1, 0, 1)).Magnitude < radius * 2.5 then
+					clear = false
+				end
+			end
+			if clear or not strict then
+				placed = ground
+				break
+			end
+		end
+		if placed then
+			table.insert(zones, placed)
+		end
+	end
+
+	-- The warnings: the whole floor as the hit, and each zone in green over
+	-- it (on a dark pad the red cannot show through). Drawn only (Mob.MobTelegraph): the hit below is this function's
+	-- own, so that a dodge roll is no answer to it.
+	local chargeSeconds: number = config.chargeSeconds
+	local hitFrame: number = config.hitFrameDuration
+	local startedAt = GameClock.Now()
+	-- A CIRCLE swelling from him to the far corners (the blast), drawn only
+	-- inside the arena's own box (Clip): none of it shows through a wall.
+	local floorX = arenaSize.X - config.arenaInset * 2
+	local floorZ = arenaSize.Y - config.arenaInset * 2
+	local across = math.sqrt(floorX * floorX + floorZ * floorZ)
+	MobNetwork.MobTelegraph.FireAll({
+		Mob = mobModel,
+		Shape = "Circle",
+		Size = Vector3.new(across, 0, across),
+		Clip = Vector3.new(floorX, 0, floorZ),
+		CFrame = arenaCFrame,
+		StartTime = startedAt,
+		WindUpDuration = chargeSeconds,
+		-- Its white flash is short, so the blast is not lost on a white floor.
+		HitFrameDuration = math.min(hitFrame, SPIRIT_ORB_FLOOR_FLASH_SECONDS),
+		Ranged = true,
+	})
+	for _, zone in zones do
+		MobNetwork.MobTelegraph.FireAll({
+			Mob = mobModel,
+			Shape = "Circle",
+			Size = Vector3.new(radius * 2, 0, radius * 2),
+			CFrame = CFrame.new(zone),
+			StartTime = startedAt,
+			WindUpDuration = chargeSeconds,
+			HitFrameDuration = hitFrame,
+			Ranged = true,
+			Safe = true,
+		})
+	end
+	for _, alive in alivePlayers() do
+		local head = alive.character:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			TextIndicatorService:ShowIndicator(alive.player, head, "Get to the Runic Safezone!")
+		end
+	end
+
+	-- The charge: the stream on the floor round him, and the orb growing
+	-- over him with its own stream on it (see SPIRIT_ORB_CHARGE_*).
+	local floorCentre = arenaCFrame.Position
+	playSoundAt(SPIRIT_ORB_CHARGE_SOUND_ID, floorCentre + Vector3.new(0, rootHeight, 0), SPIRIT_ORB_CHARGE_SOUND_SPEED)
+	workspace:SetAttribute(SPIRIT_ORB_CHARGE_START_ATTRIBUTE, startedAt)
+	workspace:SetAttribute(SPIRIT_ORB_CHARGE_END_ATTRIBUTE, startedAt + chargeSeconds)
+	local orbCentre = floorCentre + Vector3.new(0, rootHeight + SPIRIT_ORB_HEIGHT_STUDS, 0)
+	local floorStreamLift = SPIRIT_ORB_CHARGE_FLOOR_STUDS * SPIRIT_ORB_FLOOR_STREAM_SCALE
+	local stopFloorStream = startChargeStream(
+		SPIRIT_ORB_CHARGE_FLOOR_VFX,
+		CFrame.new(floorCentre + Vector3.new(0, floorStreamLift, 0)),
+		SPIRIT_ORB_FLOOR_STREAM_SCALE,
+		SPIRIT_ORB_FLOOR_STREAM_RATE_SCALE
+	)
+	local stopOrbStream =
+		startChargeStream(SPIRIT_ORB_CHARGE_ORB_VFX, CFrame.new(orbCentre), SPIRIT_ORB_ORB_STREAM_SCALE, 1)
+	local orb = Instance.new("Part")
+	orb.Name = "SpiritOrb"
+	orb.Shape = Enum.PartType.Ball
+	orb.Material = Enum.Material.Neon
+	orb.Color = SPIRIT_ORB_COLOR
+	orb.Transparency = SPIRIT_ORB_TRANSPARENCY
+	orb.Size = Vector3.one * SPIRIT_ORB_START_STUDS
+	orb.CFrame = CFrame.new(orbCentre)
+	orb.Anchored = true
+	orb.CanCollide = false
+	orb.CanQuery = false
+	orb.CanTouch = false
+	orb.CastShadow = false
+	local ignoreInstances = workspace:FindFirstChild("IgnoreInstances")
+	orb.Parent = (ignoreInstances and ignoreInstances:FindFirstChild("ArcaneSpells")) or workspace
+	GameClock.Tween(orb, TweenInfo.new(chargeSeconds, Enum.EasingStyle.Linear), {
+		Size = Vector3.one * SPIRIT_ORB_FULL_STUDS,
+	}):Play()
+
+	GameClock.Wait(chargeSeconds)
+	stopFloorStream()
+	stopOrbStream()
+	orb:Destroy()
+	workspace:SetAttribute(SPIRIT_ORB_CHARGE_END_ATTRIBUTE, nil)
+	if not cancelled() then
+		-- The blast (GameAssets.VFX.Ninetails.SpiritBomb, 2026-12-03): he
+		-- throws the orb down at his feet, so it goes off ON THE FLOOR at the
+		-- arena's centre (at his root's height at first), and every screen
+		-- shakes.
+		emitVFXPart(
+			SPIRIT_ORB_BLAST_VFX,
+			CFrame.new(floorCentre + Vector3.new(0, SPIRIT_ORB_BLAST_LIFT_STUDS, 0)),
+			nil,
+			{
+				Scale = SPIRIT_ORB_BLAST_SCALE,
+				EmitScale = SPIRIT_ORB_BLAST_EMIT_SCALE,
+				MaxParticleSize = SPIRIT_ORB_BLAST_MAX_PARTICLE_STUDS,
+				LifetimeScale = SPIRIT_ORB_BLAST_LIFETIME_SCALE,
+				Tint = SPIRIT_ORB_BLAST_TINT,
+			}
+		)
+		-- Dust off the floor under it, sized to the blast.
+		emitVFXPart(SPIRIT_ORB_DUST_VFX, CFrame.new(floorCentre + Vector3.new(0, 1, 0)), nil, {
+			GroundSnapDistance = HIT_DUST_GROUND_SNAP_STUDS,
+			Scale = SPIRIT_ORB_DUST_SCALE,
+			EmitScale = SPIRIT_ORB_DUST_EMIT_SCALE,
+			MaxParticleSize = SPIRIT_ORB_BLAST_MAX_PARTICLE_STUDS,
+			LifetimeScale = SPIRIT_ORB_BLAST_LIFETIME_SCALE,
+		})
+		local cameraShakeService = Blitz.OptionalService("CameraShakeService")
+		if cameraShakeService then
+			for _, player in Players:GetPlayers() do
+				cameraShakeService:Shake(player, SPIRIT_ORB_BLAST_SHAKE)
+			end
+		end
+		for _, alive in alivePlayers() do
+			local sheltered = false
+			for _, zone in zones do
+				if ((alive.root.Position - zone) * Vector3.new(1, 0, 1)).Magnitude <= radius then
+					sheltered = true
+					break
+				end
+			end
+			if not sheltered then
+				local share = if config.lethal then SPIRIT_ORB_LETHAL_HEALTHS else (config.damageFraction or 0.5)
+				DamageService:PlayerTakeDamage(alive.player, mobModel, alive.humanoid.MaxHealth * share, false, true)
+			end
+		end
+	end
+	GameClock.Wait(hitFrame)
 	InvulnerabilityService:CloseWindow(window)
 end
 
@@ -1115,6 +2513,9 @@ function MobService.FireMobRangedAttack(self: typeof(MobService), mobModel: Mode
 		hitRadius = attack.hitRadius or 4,
 		explosionRadius = attack.explosionRadius or 10,
 		expireToken = expireToken,
+		-- For a reflection (_reflectProjectile).
+		projectileName = attack.projectileName,
+		speed = attack.projectileSpeed or 40,
 	}
 
 	-- Stale-cast cleanup: if the impact callback never arrives (player
@@ -1143,30 +2544,60 @@ function MobService.FireMobRangedAttack(self: typeof(MobService), mobModel: Mode
 	local travelDistance = (attack.projectileSpeed or 40) * lifetime
 	local targetPosition = originCFrame.Position + flatFacing * travelDistance
 
-	-- A Shadow Clone the shot reaches takes it (2026-11-07). The server
-	-- flies the same straight line, step by step, and the first clone it
-	-- touches (within CLONE_SHOT_REACH of the shot's line, the same test
-	-- each client's copy breaks on) takes the hit; the cast is then spent,
-	-- so the player behind it is not hit by the same shot, and every
-	-- client's copy is told to stop. Flown live, not predicted at the
-	-- throw: a clone that walks into the shot later used to break it on
-	-- screen without the hit counting.
+	-- THE SERVER FLIES THE SHOT TOO (2026-12-02, the security pass; it only
+	-- did for Shadow Clones before). The same straight line, step by step:
+	--   * what it knows of the flight is kept on the cast, so a client's
+	--     report can be checked against it (projectileNear);
+	--   * a wall ends it;
+	--   * a Shadow Clone it reaches takes it (2026-11-07);
+	--   * the BACKSTOP: when the shot has sat on its target for
+	--     PROJECTILE_BACKSTOP_SECONDS and the target's client has said
+	--     nothing, the server lands the hit itself. Whether a shot hit was
+	--     the target client's word alone before: a client that never
+	--     reported was never hit. An honest client reports first, so it
+	--     still plays as its own screen showed.
 	local clonesService = Blitz.OptionalService("ShadowCloneService")
-	if clonesService and #clonesService:GetClones() > 0 then
-		local reach = (attack.hitRadius or 4) + CLONE_SHOT_REACH
-		local speed = math.max(attack.projectileSpeed or 40, 1)
-		local origin = originCFrame.Position
-		task.spawn(function()
-			local startedAt = GameClock.Now()
-			while true do
-				GameClock.Wait(CLONE_SHOT_STEP)
-				local entry = self._pendingRangedCasts[castUuid]
-				-- Spent (it hit the player, or expired): nothing left to fly.
-				if not entry or entry.expireToken ~= expireToken then
-					return
-				end
-				local travelled = math.min((GameClock.Now() - startedAt) * speed, travelDistance)
-				local shotAt = origin + flatFacing * travelled
+	local hitRadius: number = attack.hitRadius or 4
+	local reach = hitRadius + CLONE_SHOT_REACH
+	local speed = math.max(attack.projectileSpeed or 40, 1)
+	local origin = originCFrame.Position
+	local startedAt = GameClock.Now()
+	local flight = self._pendingRangedCasts[castUuid]
+	flight.origin = origin
+	flight.direction = flatFacing
+	flight.startedAt = startedAt
+	flight.travelDistance = travelDistance
+	local wallParams = RaycastParams.new()
+	wallParams.FilterType = Enum.RaycastFilterType.Include
+	wallParams.FilterDescendantsInstances = { workspace.IgnoreInstances.Map.DungeonRooms }
+	task.spawn(function()
+		local flown = 0
+		local onTargetSince: number? = nil
+		while true do
+			GameClock.Wait(CLONE_SHOT_STEP)
+			local entry = self._pendingRangedCasts[castUuid]
+			-- Spent (it hit the player, or expired): nothing left to fly.
+			if not entry or entry.expireToken ~= expireToken then
+				return
+			end
+			local now = GameClock.Now()
+			local travelled = math.min((now - startedAt) * speed, travelDistance)
+			local shotAt = origin + flatFacing * travelled
+			-- A wall: the cast is over (every client stops its copy there too).
+			-- Not within PROJECTILE_MUZZLE_CLEARANCE_STUDS of the muzzle, where
+			-- the clients' copies ignore walls as well (a mob casting from
+			-- against one).
+			if
+				travelled > flown
+				and travelled > PROJECTILE_MUZZLE_CLEARANCE_STUDS
+				and workspace:Raycast(origin + flatFacing * flown, flatFacing * (travelled - flown), wallParams)
+			then
+				self._pendingRangedCasts[castUuid] = nil
+				Combat.MobProjectileDespawn.FireAll(castUuid)
+				return
+			end
+			flown = travelled
+			if clonesService then
 				for _, clone in clonesService:GetClones() do
 					if not clone.alive then
 						continue
@@ -1179,11 +2610,53 @@ function MobService.FireMobRangedAttack(self: typeof(MobService), mobModel: Mode
 						return
 					end
 				end
-				if travelled >= travelDistance then
+			end
+			-- The backstop (see above). Tighter than the real radius, and a
+			-- dodging target is left to its own report (the perfect dodge).
+			local targetRoot = getRoot.fromPlayer(entry.target)
+			local targetCharacter = entry.target.Character
+			local overlapping = false
+			if targetRoot and targetCharacter and targetCharacter:GetAttribute(Attributes.IsDodging) ~= true then
+				local offset = targetRoot.Position - shotAt
+				overlapping = math.abs(offset.Y) <= PROJECTILE_BACKSTOP_HEIGHT_STUDS
+					and Vector3.new(offset.X, 0, offset.Z).Magnitude
+						<= math.max(hitRadius - PROJECTILE_BACKSTOP_TIGHTEN_STUDS, PROJECTILE_BACKSTOP_MIN_STUDS)
+			end
+			if overlapping then
+				local since = onTargetSince or now
+				onTargetSince = since
+				if now - since >= PROJECTILE_BACKSTOP_SECONDS then
+					self:_onMobProjectileHit(entry.target, castUuid, CFrame.new(shotAt), true)
 					return
 				end
+			else
+				onTargetSince = nil
 			end
+			if travelled >= travelDistance then
+				return
+			end
+		end
+	end)
+
+	-- Its cast sound (MobData `castSoundId`), where the shot leaves.
+	-- `castSoundDelay`: that long after the shot (after its burst's own sound).
+	if attack.castSoundId then
+		local castAt = originCFrame.Position
+		GameClock.Delay(attack.castSoundDelay or 0, function()
+			playSoundAt(attack.castSoundId, castAt, nil, nil, attack.castSoundVolume)
 		end)
+	end
+	-- ... and its cast burst (MobData `castVFX`, a GameAssets.VFX prefab;
+	-- `castVFXScale` its size), facing the way the shot goes.
+	if attack.castVFX then
+		emitVFXPart(attack.castVFX, CFrame.lookAt(origin, origin + flatFacing), nil, {
+			Scale = attack.castVFXScale or 1,
+			MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS,
+		})
+		-- The burst's own sound (`castVFXSoundId`), with it.
+		if attack.castVFXSoundId then
+			playSoundAt(attack.castVFXSoundId, origin)
+		end
 	end
 
 	Combat.MobRangedAttack.FireAll({
@@ -1214,6 +2687,27 @@ end
 --
 -- After damage applies, the registry entry is cleared so a second
 -- callback for the same uuid is a no-op.
+-- Is `position` where the server has this cast's shot, give or take a
+-- client's latency? The server flies every shot (FireMobRangedAttack):
+-- along its line the place may be anywhere the shot has been, or up to
+-- PROJECTILE_REPORT_LEAD_SECONDS ahead of it; across the line, within the
+-- shot's radius plus PROJECTILE_REPORT_SLACK_STUDS.
+local function projectileNear(entry: any, position: Vector3): boolean
+	local origin: Vector3? = entry.origin
+	local direction: Vector3? = entry.direction
+	if not origin or not direction then
+		return false
+	end
+	local speed = math.max(entry.speed or 40, 1)
+	local travelled = math.min((GameClock.Now() - entry.startedAt) * speed, entry.travelDistance)
+	local offset = (position - origin) * Vector3.new(1, 0, 1)
+	local along = offset:Dot(direction)
+	local across = (offset - direction * along).Magnitude
+	return across <= (entry.hitRadius or 4) + PROJECTILE_REPORT_SLACK_STUDS
+		and along >= -PROJECTILE_REPORT_SLACK_STUDS
+		and along <= travelled + speed * PROJECTILE_REPORT_LEAD_SECONDS + PROJECTILE_REPORT_SLACK_STUDS
+end
+
 -- Client → server perfect-dodge notification. Fired by the projectile
 -- client module when the local player is in their dodge i-frames at the
 -- moment the projectile would have overlapped them. Unlike
@@ -1249,6 +2743,13 @@ function MobService._onMobProjectilePerfectDodged(self: typeof(MobService), play
 	if not character then
 		return
 	end
+	-- The shot must actually be ON them (2026-12-02): any roll while a cast
+	-- aimed at them was in the air, however far off, used to count as a
+	-- perfect dodge of it (a free relic proc per roll).
+	local dodgerRoot = getRoot.fromPlayer(player)
+	if not dodgerRoot or not projectileNear(entry, dodgerRoot.Position) then
+		return
+	end
 	if character:GetAttribute(Attributes.IsDodging) ~= true then
 		-- Client claimed a dodge but server doesn't see one. Drop the
 		-- signal — Jetpack:Invoke would also no-op via its own guards,
@@ -1266,8 +2767,121 @@ function MobService._onMobProjectilePerfectDodged(self: typeof(MobService), play
 	-- FireMobRangedAttack.
 end
 
+-- Sends a mob's projectile back toward it from where it reached `player`
+-- (the Rotation's mark, 2026-12-01). It is a REAL projectile: the server
+-- flies it in a straight, level line toward where the mob stood, and it
+-- hits the FIRST mob it reaches (within REFLECT_HIT_RADIUS of its line;
+-- any mob, not only the one that fired), stops on a wall, and dies out
+-- after REFLECT_RANGE studs. The mob it hits takes the Rotation's
+-- `reflectDamage` as a spell hit of the player's (VFXService's spell-hit
+-- path, so Arcane Rank and the spell relics apply). Every client draws
+-- the same shot (Combat.MobRangedAttack with Reflected set: it hits no
+-- player) and is told the moment it ends.
+-- (For its first hour it was a timed hit, not a projectile: the firing
+-- mob took the damage when the trip's time was up, wherever it had gone
+-- and whatever stood in the way.)
+function MobService._reflectProjectile(
+	_self: typeof(MobService),
+	player: Player,
+	entry: { [string]: any },
+	hitCFrame: CFrame
+)
+	local mobModel: Model = entry.mob
+	local mobRoot = getRoot(mobModel)
+	if not mobRoot then
+		return
+	end
+	local from = hitCFrame.Position
+	local toMob = (mobRoot.Position - from) * Vector3.new(1, 0, 1)
+	local direction = if toMob.Magnitude > 0.05 then toMob.Unit else Vector3.zAxis
+	local speed = math.max(entry.speed or 40, 1)
+	local castUuid = HttpService:GenerateGUID(false)
+	Combat.MobRangedAttack.FireAll({
+		Mob = mobModel,
+		ProjectileName = entry.projectileName,
+		OriginCFrame = CFrame.lookAt(from, from + direction),
+		TargetPosition = from + direction * REFLECT_RANGE,
+		CastUuid = castUuid,
+		Speed = speed,
+		Lifetime = REFLECT_RANGE / speed,
+		HitRadius = entry.hitRadius,
+		ExplosionRadius = 0,
+		Reflected = true,
+	})
+	local head = player.Character and player.Character:FindFirstChild("Head")
+	if head and head:IsA("BasePart") then
+		TextIndicatorService:ShowIndicator(player, head, "Reflected!")
+	end
+	local data = ArcaneData[ROTATION_SPELL]
+	local damage = data and data.reflectDamage
+	if type(damage) ~= "number" or damage <= 0 then
+		return
+	end
+	local card = table.clone(data)
+	card.damage = damage
+	card.knockbackStuds = data.reflectKnockbackStuds or 0
+	local wallParams = RaycastParams.new()
+	wallParams.FilterType = Enum.RaycastFilterType.Include
+	wallParams.FilterDescendantsInstances = { workspace.IgnoreInstances.Map.DungeonRooms }
+	local mobsFolder = workspace.IgnoreInstances:FindFirstChild("Mobs")
+	task.spawn(function()
+		local travelled = 0
+		local last = GameClock.Now()
+		while travelled < REFLECT_RANGE and player.Parent do
+			GameClock.Wait(CLONE_SHOT_STEP)
+			local now = GameClock.Now()
+			local step = math.min(speed * (now - last), REFLECT_RANGE - travelled)
+			last = now
+			local at = from + direction * travelled
+			if workspace:Raycast(at, direction * step, wallParams) then
+				break
+			end
+			travelled += step
+			at = from + direction * travelled
+			-- The first living mob the shot has reached.
+			local struck: Model? = nil
+			local nearest = math.huge
+			for _, model in if mobsFolder then mobsFolder:GetChildren() else {} do
+				local humanoid = model:FindFirstChildOfClass("Humanoid")
+				local root = model:FindFirstChild("HumanoidRootPart")
+				if
+					not model:IsA("Model")
+					or not humanoid
+					or humanoid.Health <= 0
+					or not root
+					or not root:IsA("BasePart")
+				then
+					continue
+				end
+				local offset = (root.Position - at) * Vector3.new(1, 0, 1)
+				local gap = offset.Magnitude - root.Size.X / 2
+				if gap <= REFLECT_HIT_RADIUS and gap < nearest then
+					struck = model
+					nearest = gap
+				end
+			end
+			if struck then
+				local vfxService = Blitz.OptionalService("VFXService")
+				if vfxService then
+					vfxService:_spellHit(struck, CFrame.new(at - direction * 2), player, ROTATION_SPELL, card)
+				end
+				break
+			end
+		end
+		-- Over (a mob, a wall, or its range): every client's copy stops.
+		Combat.MobProjectileDespawn.FireAll(castUuid)
+	end)
+end
+
 -- Combat.MobProjectileHit handler (was a client-callable method).
-function MobService._onMobProjectileHit(self: typeof(MobService), player: Player, castUuid: string, hitCFrame: CFrame)
+function MobService._onMobProjectileHit(
+	self: typeof(MobService),
+	player: Player,
+	castUuid: string,
+	hitCFrame: CFrame,
+	-- The server's own word (the backstop): not checked against itself.
+	trusted: boolean?
+)
 	local registry = self._pendingRangedCasts
 	local entry = registry[castUuid]
 	if not entry then
@@ -1276,6 +2890,15 @@ function MobService._onMobProjectileHit(self: typeof(MobService), player: Player
 
 	-- Anti-spoof: only the registered target can report this cast's hit.
 	if player ~= entry.target then
+		return
+	end
+	-- WHERE it says the shot landed must be where the server has the shot
+	-- (2026-12-02). The place was taken on trust, and both the blast and a
+	-- Rotation reflection are worked out from it: a client could report a
+	-- hit across the room to step out of its own blast (and spend the
+	-- cast), or to start a reflection beside the mob. A false report is
+	-- dropped and the cast stays live for the backstop.
+	if not trusted and (typeof(hitCFrame) ~= "CFrame" or not projectileNear(entry, hitCFrame.Position)) then
 		return
 	end
 
@@ -1288,12 +2911,19 @@ function MobService._onMobProjectileHit(self: typeof(MobService), player: Player
 		return
 	end
 
-	-- Single-shot overlap check at the reported impact position. We
-	-- TRUST the client's reported CFrame here (same trust model as
-	-- VFXService:OnVFXHitboxRequested — clients can technically
-	-- manipulate the hit position, but with damage capped at the
-	-- attack's `damage` field there's no exploit value beyond "make
-	-- the projectile hit at a slightly different angle").
+	-- REFLECTED (2026-12-01): a player standing in an Eight Trigrams
+	-- Rotation mark (anyone's: they carry its timed reduction while inside
+	-- it) takes nothing from a projectile; it is sent back at the mob that
+	-- fired it.
+	if DamageService:HasTimedReduction(player, ROTATION_SPELL) then
+		self:_reflectProjectile(player, entry, hitCFrame)
+		Combat.MobProjectileDespawn.FireAll(castUuid)
+		registry[castUuid] = nil
+		return
+	end
+
+	-- Single-shot overlap check at the impact position (checked above
+	-- against the server's own flight of the shot).
 	local localOverlapParams = OverlapParams.new()
 	localOverlapParams.FilterType = Enum.RaycastFilterType.Exclude
 	localOverlapParams.FilterDescendantsInstances = { workspace.IgnoreInstances }
@@ -1352,6 +2982,11 @@ function MobService._onMobProjectileHit(self: typeof(MobService), player: Player
 	-- else watched it sail straight through them and keep going until its
 	-- 60s lifetime or a wall.
 	--
+	-- (THAT WAS THE RULE UNTIL 2026-12-03. The orb now flies on through its
+	-- target on every screen, until a wall or its lifetime ends each
+	-- client's copy: nobody is told to remove it here any more. A reflected
+	-- shot, above, still is.)
+	--
 	-- Fired AFTER damage resolution so the despawn can't race the hit.
 	--
 	-- `self.Client`, NOT `self.Client`: this is a Client-table method,
@@ -1361,7 +2996,6 @@ function MobService._onMobProjectileHit(self: typeof(MobService), player: Player
 	-- different meaning depending on which table the method hangs off. Note
 	-- the `self._pendingRangedCasts` read at the top of this very
 	-- function for the matching idiom.
-	Combat.MobProjectileDespawn.FireAll(castUuid)
 
 	-- One impact per cast — clear the registry.
 	registry[castUuid] = nil

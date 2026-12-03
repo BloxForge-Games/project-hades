@@ -104,7 +104,7 @@ Blitz: header now states the real guarantee. `AwaitStart` / `OnStart` resume whe
 
 ## Other things done in the same window
 
-- Relic slots: 10 open by default, 15 max, five shop rungs (250 Common, 500 Uncommon, 750 Rare, 1000 Epic, 1250 Legendary) in `RelicSlotShopData`; the merchant refuses buys at the relic cap.
+- Relic slots: the cap comes from the run's tier (`DifficultyData` `relicSlots`, 4 / 5 / 6 / 7), enforced by `RelicService.CanAcceptRelic` and stamped on the Player as `Attributes.RelicSlots`; the shop's slot stand (`RelicSlotShopData`) is retired.
 - Loading screen = tile sweep: `ScreenSweepController` snaps tiles on at boot, loading text + bar draw over them, landing controllers fade the bar then Cascade off. Extraction covers with Swirl. Presets and timings in `ScreenSweepData`.
 - Pickup bursts: `CollectRelicVFX` at the relic, `CollectRelicVFXCharacter` on the collector, rarity-tinted, played by every client off `CollectedById`. Gear uses the same pair. The old Collected attachments are gone from relics and gear.
 - Sword slash flicker: `warmSwordSlashTextures` keeps the nine flipbook textures GPU-resident (tiny black clones in front of the camera) during swings and casts.

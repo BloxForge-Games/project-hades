@@ -43,7 +43,6 @@ local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local Breakable = require(script.Parent.Parent.Components.Breakable)
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
-local AuraNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.AuraNames)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 
@@ -248,10 +247,14 @@ function VFXService._spellHit(
 	vfxName: string,
 	arcaneIndexData: { [any]: any }
 )
+	-- Where the mob stood, read BEFORE the damage (2026-11-28): a hit that
+	-- kills takes the body away, and the gimmicks that land on the spot
+	-- (the Frost Zone, the hailstorm) then had nowhere to go.
+	local hitAt = model:GetPivot().Position
 	onHitboxDamage(model, cframe, activePlayer, arcaneIndexData, true, false)
 	local gimmicks = Blitz.OptionalService("RelicGimmickService")
 	if gimmicks then
-		gimmicks:OnSpellHit(activePlayer, vfxName, model)
+		gimmicks:OnSpellHit(activePlayer, vfxName, model, hitAt)
 	end
 end
 
@@ -265,8 +268,6 @@ local function shouldResetHitRegistry(vfxName: string): boolean
 		or vfxName == ArcaneNames["Ghost Dragon"]
 		or vfxName == ArcaneNames["Susanoo Armor"]
 		or vfxName == ArcaneNames["Domain Expansion"]
-		-- One burst per cast (2026-11-08): a fresh registry each time.
-		or vfxName == ArcaneNames["Sand Armor"]
 end
 
 function VFXService._checkVFXOwned(_self: typeof(VFXService), player: Player, vfxName: string): boolean
@@ -774,18 +775,8 @@ function VFXService._onCastRequested(self: typeof(VFXService), player: Player, v
 	-- cast precheck and the toolbar grey-out, and a drift here means the
 	-- UI lies about affordability:
 	local manaCostMultiplier = 1
-	--   * Wizard Orb (2026-10-30): data.frostburstManaDiscount off while
-	--     Frostburst.
-	local discountRoot = getRoot.fromPlayer(player)
-	if
-		discountRoot
-		and discountRoot:FindFirstChild(AuraNames.Frostburst)
-		and getRelicService():GetSpecificRelicRegistry(player, RelicNames["Wizard Orb"]) > 0
-	then
-		local orb = RelicData[RelicNames["Wizard Orb"]]
-		manaCostMultiplier *= 1 - ((orb and orb.data and orb.data.frostburstManaDiscount) or 0.20)
-	end
-
+	--   (Wizard Orb's Frostburst discount left when the relic came back as
+	--   plain +20% Arcane Damage, 2026-11-30.)
 	--   * Mana Cost Reduction gear lines (BonusStatData), stamped as the
 	--     replicated ManaCostReductionPercent attribute by PlayerStatsService.
 	manaCostMultiplier *= 1 - ((player:GetAttribute("ManaCostReductionPercent") :: number?) or 0)
@@ -1134,10 +1125,13 @@ function VFXService._onSweepHitboxRequested(
 	-- At most SWEEP_MAX_QUERIES steps over the travel line (the loop below
 	-- is inclusive of both ends), never coarser than the hitbox radius.
 	local stepDistance = math.max(authoredStep, math.min(hitboxRadius, travelDistance / (SWEEP_MAX_QUERIES - 1)))
-	-- The old loop advanced ONE authored step per task.wait(0.01), i.e. one
-	-- frame; waiting that many frames per (larger) step keeps the damage
-	-- front moving at the speed the client's beam was tuned against.
-	local framesPerStep = math.max(1, math.round(stepDistance / authoredStep))
+	-- BY THE CLOCK (2026-11-30): the damage front is authoredStep * 60 studs
+	-- a second of game time down the line, the speed the client's orb flies
+	-- (VFXController/HollowPurple, on the same clock). It waited a count of
+	-- Heartbeats per step before: right only at a steady 60 Hz, slower on a
+	-- busy server, and blind to slow motion.
+	local sweepSpeed = authoredStep * 60
+	local sweepStarted = GameClock.Now()
 
 	-- ONE cast shake up front (players around the launch point feel it the
 	-- moment the beam fires). The per-step CreateHitbox calls below skip
@@ -1156,7 +1150,7 @@ function VFXService._onSweepHitboxRequested(
 	end
 
 	for distance = 0, travelDistance, stepDistance do
-		for _ = 1, framesPerStep do
+		while (GameClock.Now() - sweepStarted) * sweepSpeed < distance do
 			RunService.Heartbeat:Wait()
 		end
 
@@ -1326,7 +1320,15 @@ end
 -- Counts a committed cast (a free one restarts the count) and restamps
 -- the client's preview attribute.
 function VFXService._commitCast(self: typeof(VFXService), player: Player, wasFree: boolean)
-	self._spellCastCounts[player.UserId] = if wasFree then 0 else (self._spellCastCounts[player.UserId] or 0) + 1
+	-- Counted only while the Staff is owned (audit 2026-11-28): casts made
+	-- before picking it up used to count, so the first cast after could be
+	-- the free one.
+	local relicService = getRelicService()
+	local ownsStaff = relicService ~= nil
+		and (relicService:GetSpecificRelicRegistry(player, RelicNames["Korblox Mage Staff"]) or 0) > 0
+	self._spellCastCounts[player.UserId] = if wasFree or not ownsStaff
+		then 0
+		else (self._spellCastCounts[player.UserId] or 0) + 1
 	player:SetAttribute(NEXT_SPELL_FREE_ATTRIBUTE, self:_isNextCastFree(player))
 end
 

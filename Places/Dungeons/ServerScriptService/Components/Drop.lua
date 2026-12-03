@@ -19,6 +19,14 @@ local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 -- 10); this is that with margin for the trigger's latency (QA 2026-10-21,
 -- P0 #3).
 local PICKUP_REACH = 29
+-- Pot Of Gold auto-collects these from anywhere (the same types as
+-- DropPickupSweepController's COMPASS_DROP_TYPES; Crystals since 2026-12-03).
+local POT_OF_GOLD = "Pot Of Gold"
+local POT_OF_GOLD_TYPES: { [string]: boolean } = {
+	[DropTypes.Coins] = true,
+	[DropTypes.Gems] = true,
+	[DropTypes.ArcaneCrystals] = true,
+}
 -- Coins and Ore (and room-bound drops outside a run) fade this long
 -- after they spawn.
 local DESTROY_DELAY = 25
@@ -203,9 +211,18 @@ function Drop:Start()
 		if LifeService:IsDeathState(player) then
 			return
 		end
-		-- A vacuumed drop (the room was cleared) is taken from anywhere.
+		-- A vacuumed drop (the room was cleared) is taken from anywhere, and
+		-- so is a Pot Of Gold owner's Coins and Gems: their client collects
+		-- those from any distance (DropPickupSweepController), and without
+		-- this the server refused every one past PICKUP_REACH after the
+		-- client had already shown it collected (audit 2026-11-28).
+		local relicService: any = Blitz.OptionalService("RelicService")
+		local autoCollected = POT_OF_GOLD_TYPES[self._dropType] == true
+			and relicService ~= nil
+			and (relicService:GetSpecificRelicRegistry(player, POT_OF_GOLD) or 0) > 0
 		if
 			self.Instance:GetAttribute(VACUUM_ATTRIBUTE) ~= true
+			and not autoCollected
 			and not withinPickupReach(player, self.Instance, PICKUP_REACH)
 		then
 			return

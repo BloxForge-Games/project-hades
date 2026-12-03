@@ -84,6 +84,9 @@ local GateService = {
 		FogOfWarService,
 		UserNotificationService,
 	} :: { any },
+	-- Bumped by AbandonGateCycles: a gate cycle started under an older
+	-- number stops watching for crossings.
+	_cycleGeneration = 0,
 }
 
 --[ Constants ]--
@@ -613,6 +616,30 @@ end
 -- Nil = the classic relic-shopping hold. The event exit uses this so a
 -- shop between two combat rooms behaves EXACTLY like a combat gate
 -- once its own 25s / all-interacted hold resolves.
+-- EVERY RUNNING GATE CYCLE LETS GO (2026-12-03, for /fight). A cycle parks
+-- each living player who has not walked through its gate under
+-- workspace.DesyncedPlayers, where no mob targets them, on every poll
+-- until all of them have crossed. A player TELEPORTED past the gate never
+-- crosses it: after "/fight miniboss" and then "/fight boss", the cleared
+-- miniboss room's gate opened 15 s later and parked the player while they
+-- stood in the boss arena, and the boss, with nobody it could target,
+-- wandered off (reported three times as the boss "going idle"). The debug
+-- teleport calls this first: the cycles stop where they are, and anyone
+-- parked goes back to workspace.Players.
+function GateService.AbandonGateCycles(self: typeof(GateService))
+	self._cycleGeneration += 1
+	local desyncedFolder = workspace:FindFirstChild(DESYNCED_PLAYERS_FOLDER_NAME)
+	if not desyncedFolder then
+		return
+	end
+	for _, player in Players:GetPlayers() do
+		local character = player.Character
+		if character and character.Parent == desyncedFolder then
+			character.Parent = workspace.Players
+		end
+	end
+end
+
 function GateService._startGateCycle(
 	self: typeof(GateService),
 	lastChunk: Room,
@@ -625,6 +652,8 @@ function GateService._startGateCycle(
 	end
 
 	local dungeon = DungeonService:GetActiveDungeon()
+	-- Abandoned (AbandonGateCycles) once this is no longer the number.
+	local generation = self._cycleGeneration
 
 	-- 1) + 2) Highlight, billboard and countdown: the hold driver. The
 	-- classic rules end the hold EARLY once every alive player has collected
@@ -656,7 +685,7 @@ function GateService._startGateCycle(
 	if relicConnection then
 		relicConnection:Disconnect()
 	end
-	if not held then
+	if not held or generation ~= self._cycleGeneration then
 		return
 	end
 
@@ -707,7 +736,7 @@ function GateService._startGateCycle(
 		return lateral.Magnitude <= doorwayHalfSpan
 	end
 
-	while DungeonService:GetActiveDungeon() == dungeon and gate.Parent do
+	while DungeonService:GetActiveDungeon() == dungeon and gate.Parent and generation == self._cycleGeneration do
 		local eligible = 0
 		local allCrossed = true
 
@@ -794,7 +823,7 @@ function GateService._startGateCycle(
 
 	-- 5) FINALIZE: everyone's through — make the closed state authoritative
 	-- (matches each crosser's local gate) and stop tracking.
-	if DungeonService:GetActiveDungeon() == dungeon and gate.Parent then
+	if DungeonService:GetActiveDungeon() == dungeon and gate.Parent and generation == self._cycleGeneration then
 		gate.CanCollide = true
 		self:_setGateState(gate, "sealed")
 	end
@@ -1178,6 +1207,29 @@ function GateService.Start(self: typeof(GateService))
 			FogOfWarService:LeaveRoomsBehind(nil, self:_roomsUpTo(room.id - 1), ARENA_LEAVE_BEHIND_DELAY_SECONDS, false)
 		end
 	end)
+
+	-- NO TRAPS IN AN ARENA (2026-12-03, the user's call): every trap in a
+	-- Miniboss or Boss room is taken out as the floor is built, whatever
+	-- the room's template carries. The fights have their own floor to read
+	-- (telegraphs, safe zones); spikes underfoot were only noise there.
+	local function removeArenaTraps(dungeon: any)
+		for _, room in dungeon.rooms do
+			local model = room.model
+			if not model or (room.roomType ~= RoomTypes.Miniboss and room.roomType ~= RoomTypes.Boss) then
+				continue
+			end
+			for _, descendant in model:GetDescendants() do
+				if descendant:IsA("Model") and CollectionService:HasTag(descendant, TRAP_TAG) then
+					descendant:Destroy()
+				end
+			end
+		end
+	end
+	DungeonService.Signals.OnFloorReady:Connect(removeArenaTraps)
+	local current = DungeonService:GetActiveDungeon()
+	if current then
+		removeArenaTraps(current)
+	end
 
 	-- The arena is won: its traps go inert right away, not only when the
 	-- gate opens later (the miniboss gate waits on chests / a countdown,

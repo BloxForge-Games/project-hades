@@ -212,11 +212,23 @@ function Trap:Start()
 	)
 
 	-- ── Mob tracking (existing) ─────────────────────────────
+	-- Only what the zone can track: a part, or a model with a Humanoid.
+	-- The tag is also on the mob TEMPLATES in ReplicatedStorage, and the
+	-- Boar and Wolf templates (skinned rigs, no Humanoid) made trackItem
+	-- throw, which stopped every trap from starting (2026-12-02).
+	local function trackable(mob: Instance): boolean
+		return mob:IsA("BasePart") or (mob:IsA("Model") and mob:FindFirstChildOfClass("Humanoid") ~= nil)
+	end
 	for _, mob in ipairs(CollectionService:GetTagged(TagList.Zombie)) do
-		self._zone:trackItem(mob)
+		if trackable(mob) then
+			self._zone:trackItem(mob)
+		end
 	end
 
 	self._janitor:Add(CollectionService:GetInstanceAddedSignal(TagList.Zombie):Connect(function(mob)
+		if not trackable(mob) then
+			return
+		end
 		self._zone:trackItem(mob)
 	end))
 

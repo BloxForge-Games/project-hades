@@ -12,12 +12,15 @@
 	                          on the enemy; after `fuseSeconds` it detonates
 	                          for the callback's share of that hit in
 	                          `radius`, Shocking everything there.
-	  Witches Brew            (Venom) every `everyShots` gun SHOT (2026-11-04;
-	                          landed hits before) throws a potion WITH the
-	                          shot, straight along its aim (Lib/relicShots,
-	                          no homing); it bursts where it lands (a mob,
-	                          a wall, or the end of the gun's range):
-	                          per-level damage in
+	  Witches Brew            (Venom) A TIMED BUFF (2026-11-30; every
+	                          `everyShots` gun shot before): `everySeconds`
+	                          after the last bottle the next gun shot
+	                          throws one WITH
+	                          the shot, in a high tumbling lob (2026-11-27;
+	                          a shallow shot along the aim before) onto the
+	                          enemy the shot was aimed at, or `throwDistance`
+	                          down the aim with none; it bursts where it
+	                          lands: per-level damage in
 	                          `radius`, Poison, and a puddle that Poisons
 	                          whatever stands in it for `puddleSeconds`.
 
@@ -41,28 +44,16 @@ local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local CHARGE = RelicNames["Rubber Chicken Launcher"]
 local MORTAR = RelicNames["Witches Brew"]
 
--- How long the bubble flies.
--- The potion's studs a game second (2026-11-04).
-local POTION_SPEED = 60
 -- How often a puddle looks for enemies standing in it.
 local PUDDLE_SCAN_SECONDS = 0.5
 
 local Ranged = {}
 
-local mortarShots: { [Player]: number } = {}
+-- Witches Brew: when each owner last threw a bottle (GameClock.Now). Nil:
+-- not yet, so the next shot throws one.
+local mortarLastThrow: { [Player]: number } = {}
 -- [player][model] = a charge is already ticking there (one at a time).
 local charges: { [Player]: { [Model]: boolean } } = {}
-
--- Counts a shot for one of the every-Nth relics; true on the Nth.
-local function countShot(counts: { [Player]: number }, player: Player, every: number): boolean
-	local count = (counts[player] or 0) + 1
-	if count >= every then
-		counts[player] = 0
-		return true
-	end
-	counts[player] = count
-	return false
-end
 
 -- A relic-burst splash at `position`: damage, and `status` when given.
 local function splash(player: Player, position: Vector3, radius: number, damage: number, status: string?)
@@ -136,6 +127,35 @@ local function burstPotion(player: Player, position: Vector3)
 	end)
 end
 
+-- The Brew's throw: a lob (no sweep: it flies over whatever is between)
+-- onto the enemy the shot was aimed at, where that enemy stands now, or
+-- `throwDistance` down the aim with none. The flight takes the distance at
+-- `throwSpeed`, held between throwMinSeconds and throwMaxSeconds; the
+-- clients draw the arc (RelicShotVFXController.Throw, the relic's data).
+local function throwPotion(player: Player, origin: Vector3, direction: Vector3)
+	local target = relicShots.aimTarget(origin, direction, helpers.data(MORTAR, "throwRange", 45))
+	local landing: Vector3
+	if target then
+		landing = target.Position
+	else
+		local aim = Vector3.new(direction.X, 0, direction.Z)
+		aim = if aim.Magnitude > 0.05 then aim.Unit else direction.Unit
+		landing = origin + aim * helpers.data(MORTAR, "throwDistance", 24)
+	end
+	landing = snapToGround(landing, { mapOnly = true }) or landing
+	local seconds = math.clamp(
+		(landing - origin).Magnitude / helpers.data(MORTAR, "throwSpeed", 40),
+		helpers.data(MORTAR, "throwMinSeconds", 0.6),
+		helpers.data(MORTAR, "throwMaxSeconds", 1.1)
+	)
+	helpers.fx("BrewShot", origin, landing, 0, seconds, player)
+	GameClock.Delay(seconds, function()
+		if player.Parent then
+			burstPotion(player, landing)
+		end
+	end)
+end
+
 --[ Handlers ]--
 
 function Ranged.onRangedHit(player: Player, model: Model, dealt: number, wasCrit: boolean)
@@ -148,32 +168,54 @@ function Ranged.onRangedHit(player: Player, model: Model, dealt: number, wasCrit
 	end
 end
 
--- Every gun shot, the moment it is fired: the Brew's count. The Nth
--- throws the potion with it.
-function Ranged.onRangedFire(player: Player, origin: Vector3, direction: Vector3, weaponName: string)
+-- True when `player`'s next gun shot throws a bottle: everySeconds or more
+-- since their last (or none yet).
+local function brewReady(player: Player): boolean
+	local last = mortarLastThrow[player]
+	return last == nil or GameClock.Now() - last >= helpers.data(MORTAR, "everySeconds", 5)
+end
+
+-- Every gun shot, the moment it is fired. A TIMED BUFF (2026-11-30; every
+-- Nth shot before): everySeconds after the last bottle the next shot, hit
+-- or miss, throws one with it. Shots in between change nothing; the timer
+-- runs on with the gun put away. The trigger glow comes back when ready.
+function Ranged.onRangedFire(player: Player, origin: Vector3, direction: Vector3, _weaponName: string)
 	if not helpers.owns(player, MORTAR) then
-		mortarShots[player] = nil
+		mortarLastThrow[player] = nil
 		relicTriggers.set(player, MORTAR, false)
 		return
 	end
-	local needed = helpers.data(MORTAR, "everyShots", 5)
-	if countShot(mortarShots, player, needed) then
-		relicShots.fire(player, "BrewShot", origin, direction, weaponName, POTION_SPEED, function(position)
-			burstPotion(player, position)
-		end)
+	if not brewReady(player) then
+		return
 	end
-	relicTriggers.set(player, MORTAR, (mortarShots[player] or 0) == needed - 1)
+	local now = GameClock.Now()
+	mortarLastThrow[player] = now
+	relicTriggers.set(player, MORTAR, false)
+	throwPotion(player, origin, direction)
+	GameClock.Delay(helpers.data(MORTAR, "everySeconds", 5), function()
+		-- Still this bottle's wait, and still owned.
+		if mortarLastThrow[player] == now and player.Parent and helpers.owns(player, MORTAR) then
+			relicTriggers.set(player, MORTAR, true)
+		end
+	end)
 end
 
--- The gun was put away: the Brew's count starts over.
-function Ranged.onWeaponStowed(player: Player, lane: string)
-	if lane == "Ranged" then
-		mortarShots[player] = nil
+-- Once a second: a Brew that is ready shows its glow (the one just picked
+-- up, or after a respawn cleared the glows), and one that was dropped
+-- loses it.
+function Ranged.onTick(player: Player)
+	if helpers.owns(player, MORTAR) then
+		if brewReady(player) then
+			relicTriggers.set(player, MORTAR, true)
+		end
+	elseif mortarLastThrow[player] ~= nil then
+		mortarLastThrow[player] = nil
+		relicTriggers.set(player, MORTAR, false)
 	end
 end
 
 function Ranged.onPlayerRemoved(player: Player)
-	mortarShots[player] = nil
+	mortarLastThrow[player] = nil
 	charges[player] = nil
 end
 
