@@ -475,7 +475,57 @@ beats a Level 2 one of the same quality.
     26% of the time and any one weapon 5.2% on Easy, 2.6% from Normal up. 3 Legendary uniques (Runeforge Greataxe, Runeshade
     Reavers, Runestorm Claymore) split the Legendary roll evenly (Hard 0.5%, Nightmare 1% of a
     drop). The Stormforge Breaker no longer drops (the Runeforge Greataxe is the same axe).
-- **No character stats**, ever. What a stat point would do, a gear line does.
+- **Skill tree** (2026-12-02; character stats from 2026-11-19, "No character stats, ever" until
+  then). See "Skill tree" below.
+
+### Skill tree
+
+Built 2026-12-02. It replaced the four character stats of 2026-11-19 (Strength, Dexterity,
+Intellect, Endurance at +1% a point), which were never play-tested. A level-up still gives the
+player a choice, and a build has an identity before any gear says so. Untested in play and untuned.
+`Shared/Data/SkillTreeData` holds every node and number; `StatPointService` is the one writer of
+`profile.SkillTree`; the Skills window opens from the hub menu.
+
+| Branch | For | Nodes give |
+|---|---|---|
+| Might | Weapon builds | Weapon Damage, Critical Hit Chance, Critical Damage, Boss Damage, Movement Speed |
+| Sorcery | Spell builds | Arcane Damage, Cooldown Reduction, Mana Regen, Mana Cost Reduction, Mana from Orbs, Boss Damage |
+| Vigor | Tanks | Max Health, Defense, Orb Potency, Movement Speed |
+| Fortune | Farming | Gold, EXP, Luck, Arcane Crystals |
+
+- **Shape:** every branch is the same: ten nodes in five tiers, 32 points to fill. A node holds 1,
+  3 or 5 points and opens when any one node before it is full. The last node is the branch's
+  keystone (one point, two or three stats at once). The shortest line to a keystone is 17 points.
+- **Melee and bow are one stat.** Might gives Weapon Damage, whichever weapon is drawn. The old
+  Strength / Dexterity split only punished a player who changed weapon.
+- **Points:** one per player level, 100 at most, so three branches can be filled and the fourth
+  cannot. Levels go on past the last point and give no more.
+- **Respec:** 2 Gold a point handed back, in the hub. Points are spent in the hub only.
+- **Every node is a stat the game already applies** (the trait, race and enchantment keys in
+  `PlayerStatsService`), so no node has code of its own. This reverses the 2026-11-19 rule of
+  "no crit, speed, cooldown, luck or gold stat": the tree now gives all of them, on top of the
+  trait caps, like a race's perk. The per-rank numbers are small for that reason (a full Might
+  branch is +15% Weapon Damage, +6% crit chance, +23% crit damage, +12% Boss Damage).
+- **Fortune is a full branch** (a full one is +25% Gold, +23% EXP, +17% Luck, +12% Arcane
+  Crystals). Known risk: with a cheap respec, players may swap into it to farm and out of it for
+  hard runs, and a Fortune player in a squad leans on the others. Watch for it in play-tests.
+- **Balance rules:**
+  - The damage nodes add into the same bucket as the Weapon Damage and Arcane Damage traits; they
+    do not multiply on top of them.
+  - Mobs pay for it, gear numbers stay: each tier's mobs are scaled for the points a player of the
+    middle of its level range holds (`DifficultyData.StatPointScale`, `SkillTreeData.MobScale`),
+    on an assumed split of about 60% damage and 40% survival at about 1% a point. The scale is
+    carried over from the four stats and is not yet matched to the tree's real nodes.
+  - Triggered relics follow the hit, so they follow the tree. Relics and DoTs that scale off Power
+    do not, unless that is added.
+- **Saved data:** `profile.SkillTree = { [nodeId] = rank }`. Migration v9 drops the old
+  `StatPoints`; every point spent there comes back unspent, free.
+- **Level cap:** the game is designed for level 100; the beta stops at 20 (`ExperienceService`
+  `MAX_LEVEL`), so 19 points: one keystone, or two branches started. EXP past the cap fills the
+  bar and is not banked.
+- **Still needed:** a play-test of all four difficulties, painted node art (the nodes are round
+  plates with a text tag) and a painted menu icon, keystones with an effect of their own rather
+  than bigger stats, and the EXP curve past level 20.
 
 ### Enchantment tiers
 
