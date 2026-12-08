@@ -85,8 +85,9 @@ local RelicOfferService = {
 	Dependencies = { PlayerEventService, TextIndicatorService, RelicService, LifeService } :: { any },
 
 	Signals = {
-		-- (player, relicName?, source) -- how a hand ended: the name that was
-		-- taken, or nil for a Skip.
+		-- (player, relicName?, source, how) -- how a hand ended: the name that
+		-- was taken, or nil for a Skip; `how` is "Chosen", "Auto" (the timer
+		-- picked), "Skipped" or "Auto Skipped" (AnalyticsService logs it).
 		OnOfferResolved = Signal.new(),
 	},
 
@@ -188,15 +189,21 @@ function RelicOfferService._autoPick(self: typeof(RelicOfferService), offer: Off
 		end
 	end
 	if #acceptable == 0 then
-		self:_resolve(offer, nil, "Skipped")
+		self:_resolve(offer, nil, "Skipped", true)
 		return
 	end
-	self:_resolve(offer, acceptable[math.random(1, #acceptable)], "Taken")
+	self:_resolve(offer, acceptable[math.random(1, #acceptable)], "Taken", true)
 end
 
 -- Closes the open offer: grants or skips, tells the player and everyone
 -- who watches, then deals the next queued hand if there is one.
-function RelicOfferService._resolve(self: typeof(RelicOfferService), offer: Offer, relicName: string?, outcome: string)
+function RelicOfferService._resolve(
+	self: typeof(RelicOfferService),
+	offer: Offer,
+	relicName: string?,
+	outcome: string,
+	auto: boolean?
+)
 	local player = offer.player
 	if self._pending[player.UserId] ~= offer then
 		return
@@ -238,7 +245,11 @@ function RelicOfferService._resolve(self: typeof(RelicOfferService), offer: Offe
 			if granted then " (" .. granted .. ")" else ""
 		)
 	)
-	self.Signals.OnOfferResolved:Fire(player, granted, offer.source)
+	local how = if granted then "Chosen" else "Skipped"
+	if auto then
+		how = if granted then "Auto" else "Auto Skipped"
+	end
+	self.Signals.OnOfferResolved:Fire(player, granted, offer.source, how)
 
 	-- The next hand, if one queued up behind this one.
 	local queue = self._queued[player.UserId]

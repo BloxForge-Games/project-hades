@@ -3,8 +3,8 @@
 	Module: Server/Services/DamageService/Jail.lua
 	Description:
 	Portable Justice on-hit module. Fired by DamageService:_postDamage
-	after EVERY damage instance -- weapon, arcane, relic bursts and DoT
-	ticks ("All damage", 2026-10-25). Rolls per-mob jail
+	after a WEAPON hit only (2026-12-03; Arcane, relic bursts and DoT
+	ticks rolled it too from 2026-10-25 until then). Rolls per-mob jail
 	chance and, on success, locks the mob's Jailed attribute on for
 	JAIL_DURATION. MobBase's _resyncWalkSpeed listener freezes
 	movement; the attack-pipeline gates added in MobBase / MobService
@@ -53,8 +53,7 @@ local function justiceData(field: string, fallback: number): number
 end
 
 -- `procCoefficient`: a bullet's (getGunProcCoefficient), 1 otherwise.
--- `isMagic`: an Arcane hit rolls data.arcaneJailChance instead.
-return function(player: Player, humanoid: Humanoid, procCoefficient: number?, isMagic: boolean?)
+return function(player: Player, humanoid: Humanoid, procCoefficient: number?)
 	-- Relic ownership check. Reads the count rather than the callback,
 	-- which returns a bare 1 (the relic's old +25% Weapon Damage half left
 	-- with its rework -- Jail is now its whole effect).
@@ -87,8 +86,7 @@ return function(player: Player, humanoid: Humanoid, procCoefficient: number?, is
 		return
 	end
 
-	local chance = if isMagic then justiceData("arcaneJailChance", 0.5) else justiceData("jailChance", 0.20)
-	if math.random() > chance * (procCoefficient or 1) then
+	if math.random() > justiceData("jailChance", 0.20) * (procCoefficient or 1) then
 		return
 	end
 	local jailSeconds = justiceData("jailSeconds", 3)

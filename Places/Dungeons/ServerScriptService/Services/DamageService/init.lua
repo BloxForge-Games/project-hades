@@ -1138,8 +1138,11 @@ function DamageService._postDamage(
 	-- selects which of its two chances applies.
 	self:_tryLightningOrbStormcharge(player, wasCrit, procCoefficient)
 
-	-- "All damage" relics (2026-10-25): every damage instance rolls them.
-	self._onDamageModules["Jail"](player, humanoid, procCoefficient, isMagic == true)
+	-- Portable Justice: Weapon Damage only (2026-12-03). Arcane, relic
+	-- bursts and DoT ticks rolled it too until then.
+	if not isRelicSourced and isMagic ~= true then
+		self._onDamageModules["Jail"](player, humanoid, procCoefficient)
+	end
 	-- (Lightning Horn's strike rolled here until 2026-11-28: a chance per
 	-- hit by source, and every Critical Strike. It is a dodge relic now,
 	-- RelicGimmickService/Storm's thunder trail.)

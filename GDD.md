@@ -329,7 +329,7 @@ turns Health Orbs off, so Earth plus Teddy is a dead pair by design.
 | Midnight Sword | Epic | Your Weapon damage restores 2% of your Mana. |
 | Volleyball | Epic | Every 3rd Ranged shot spikes a Volleyball for 100% of the shot's damage. (Shots counted, hit or miss, since 2026-11-04: the ball flies with the shot, straight along its aim, and hits the first mob in its path. A share of the gun's damage since 2026-11-02; 2x Power before.) |
 | Magenta Paintball Gun | Epic | Every 2nd Ranged shot fires a Paintball that deals +75% of the shot's damage as Arcane Damage. (Every 4th shot at 100% until 2026-11-28; the Paint status left it on 2026-11-05.) |
-| Portable Justice | Epic | Your damage has a 15% chance to Jail enemies for 3s (Arcane hits rolled 45% until 2026-12-03). |
+| Portable Justice | Epic | Your Weapon Damage has a 20% chance to Jail enemies for 3s; minibosses and bosses cannot be Jailed (all damage rolled it, at 15%, until 2026-12-03). |
 | Ban Hammer | Legendary | Enemies below 20% health are executed by a falling Ban Hammer that deals damage. |
 
 **Cursed** (Cursed Shrine only)
