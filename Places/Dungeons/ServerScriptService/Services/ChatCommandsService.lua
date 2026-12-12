@@ -1641,6 +1641,44 @@ COMMANDS = {
 		end,
 	},
 
+	autoplay = {
+		usage = "/autoplay [on|off]",
+		description = "AFK Phase 0 test: turns the AFK bot on or off for everyone in this server. No argument flips it.",
+		handler = function(_player: Player, args: { string }): string?
+			local afk = Blitz.OptionalService("AfkRunService")
+			if not afk then
+				return "AfkRunService isn't running in this place."
+			end
+			local enabled = not afk:IsAutoPlay()
+			if args[1] == "on" then
+				enabled = true
+			elseif args[1] == "off" then
+				enabled = false
+			end
+			afk:SetAutoPlay(enabled)
+			return if enabled then "Auto-play on." else "Auto-play off."
+		end,
+	},
+
+	afkhop = {
+		usage = "/afkhop <minutes|off>",
+		description = "AFK Phase 0 test: hops you to a fresh reserved server of this place every <minutes>, so you can check that a teleport resets the 20-minute idle disconnect. Live servers only.",
+		handler = function(player: Player, args: { string }): string?
+			local afk = Blitz.OptionalService("AfkRunService")
+			if not afk then
+				return "AfkRunService isn't running in this place."
+			end
+			if args[1] == "off" then
+				return afk:StopHopTest(player)
+			end
+			local minutes = tonumber(args[1])
+			if not minutes then
+				return "Usage: /afkhop <minutes|off>"
+			end
+			return afk:StartHopTest(player, minutes)
+		end,
+	},
+
 	help = {
 		usage = "/help",
 		description = "Lists every command.",

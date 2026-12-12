@@ -57,6 +57,7 @@ local MatchmakingData = require(ReplicatedStorage.Submodules.Core.Shared.Data.Ma
 local getPlayerLevel = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Player.getPlayerLevel)
 
 local PartyService = require(script.Parent.PartyService)
+local reserveRunServer = require(ServerScriptService.Submodules.Core.Source.Functions.reserveRunServer)
 
 -- Seconds the "Match found" pill shows before the teleport.
 local LAUNCH_DELAY = 1.5
@@ -549,25 +550,15 @@ function MatchmakingService._reserve(
 	local placeId = DungeonData[dungeonId].placeId
 	local accessCode = ""
 	if not RunService:IsStudio() then
-		local ok, code, privateServerId = pcall(function()
-			return TeleportService:ReserveServer(placeId)
-		end)
-		if not ok then
-			warn(("[MatchmakingService] ReserveServer failed: %s"):format(tostring(code)))
+		local code = reserveRunServer(placeId, {
+			userIds = userIds,
+			leaderUserId = leaderUserId,
+			difficulty = difficulty,
+		})
+		if not code then
 			return nil
 		end
 		accessCode = code
-		local rosterOk, err = pcall(function()
-			MemoryStoreService:GetSortedMap(MatchmakingData.ROSTER_MAP):SetAsync(privateServerId, {
-				userIds = userIds,
-				leaderUserId = leaderUserId,
-				difficulty = difficulty,
-			}, MatchmakingData.ROSTER_SECONDS)
-		end)
-		if not rosterOk then
-			-- The dungeon falls back to admitting its first arrivals.
-			warn(("[MatchmakingService] Roster write failed: %s"):format(tostring(err)))
-		end
 	end
 	return {
 		matchId = matchId or HttpService:GenerateGUID(false),
