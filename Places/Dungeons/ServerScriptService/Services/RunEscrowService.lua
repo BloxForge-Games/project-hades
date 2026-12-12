@@ -2,10 +2,20 @@
 --[[
 	Module: Server/Services/RunEscrowService.lua
 	Description:
-	The run-scoped ESCROW for the three run currencies. Since 2026-10-31
-	GEAR IS NOT ESCROWED: a gear drop banks into the profile the moment it
-	is picked up (AddItem), win or lose, so a run can never take a weapon
-	back (GDD.md, "A normal run"). What rides the escrow:
+	The run-scoped ESCROW: the run's gear and the three run currencies.
+	What rides it:
+
+	  * GEAR -- RUN-BOUND AGAIN since 2026-12-08 (it banked at pickup from
+	    2026-10-31 until then). A picked-up piece goes into the player's
+	    RUN BAG, at most the tier's bagSlots of them; a pickup past that is
+	    refused ("Run bag full!") and the drop stays on the floor. The bag
+	    banks into the profile only on the walk-out through the exit portal
+	    (or a leave / death after the clear). A FULL DEATH (the revive bar
+	    ran out) SPILLS the whole bag round the body as PUBLIC drops, like
+	    Minecraft: a teammate can carry them out, or the player after a
+	    paid revive. A downed player keeps the bag until then, and a
+	    leaver spills it where they stood. The Run Bag window
+	    (RunInventoryInterfaceController) shows it and can drop a piece.
 
 	  * GEMS -- the run currency. Mobs drop them, the Merchant and the
 	    Relic Slot stand spend them, and they are DISCARDED when the run
@@ -19,10 +29,9 @@
 	How a run ends decides the share (design call, 2026-10-30):
 	  * CLEAR (the exit portal, :ClaimRewards; or a leave / death after the
 	    final boss is down): ALL the Coins and Crystals bank.
-	  * FULL DEATH, WIPE or LEAVE before the clear: ALL of it banks too
-	    (OUT_OF_RUN_KEEP = 1 since 2026-10-31; half from 2026-10-30 until
-	    then). Nothing a player picks up is ever lost; the run ending early
-	    only costs the chests not yet opened. The bank still waits for
+	  * FULL DEATH, WIPE or LEAVE before the clear: ALL the Coins and
+	    Crystals bank too (OUT_OF_RUN_KEEP = 1 since 2026-10-31; half from
+	    2026-10-30 until then); only the bag's gear is at risk. The bank still waits for
 	    LifeService.OnPlayerFullyDied for a DOWNED player, so a revive
 	    keeps the run intact.
 	  * Gems die with the run on every path (and no longer drop: Gems have
@@ -38,11 +47,12 @@
 	the table, the EscrowData property and the attribute never disagree.
 
 	Replication: EscrowData is per-player (SetFor) --
-	  { gems = number, coins = number, arcaneCrystals = number }
-	ToolBarInterface's currency readouts render straight from it.
+	  { items = { EscrowItem }, gems = number, coins = number,
+	    arcaneCrystals = number }
+	ToolBarInterface's currency readouts and the Run Bag render from it.
 
-	The bag cap still applies at pickup (InventoryCapData): a drop that
-	would overfill the bag is refused and stays on the floor.
+	The owned-gear cap still applies at pickup (InventoryCapData): owned
+	plus carried, so banking the bag can never overfill the inventory.
 ]]
 
 local Players = game:GetService("Players")
@@ -64,10 +74,14 @@ local GearTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.GearTyp
 local CurrencyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.CurrencyTypes)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 local FriendBonusData = require(ReplicatedStorage.Submodules.Core.Shared.Data.FriendBonusData)
 local NotificationColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.NotificationColors)
 local UserNotificationService = require(ServerScriptService.Submodules.Core.Source.Services.UserNotificationService)
+
+-- { gearType, armorSlot?, item = <inventory entry> }: GearDrop's pickup.
+type EscrowItem = { [string]: any }
 
 local RunEscrowService = {
 	Name = "RunEscrowService",
@@ -79,14 +93,25 @@ local RunEscrowService = {
 RunEscrowService._escrowProperty = RemoteProperty.Server({
 	changed = PlayerNetwork.EscrowDataChanged,
 	get = PlayerNetwork.GetEscrowData,
-}, { gems = 0, coins = 0, arcaneCrystals = 0 })
+}, { items = {}, gems = 0, coins = 0, arcaneCrystals = 0 })
 
 --[ Constants ]--
+
+-- The Run Bag's size follows the run's tier since later on 2026-12-08
+-- (DifficultyData.BagSlotsFor: 5 / 6 / 7 / 8, the relic cap's numbers; a
+-- flat 8 and 5 earlier that day, 15 until 2026-10-31). Sent to the client
+-- as the snapshot's `capacity`.
+-- The death spill's ring: each item lands in its own wedge round the body,
+-- between MIN and MAX studs out, with this much of the wedge as jitter.
+local DEATH_SPILL_MIN_RADIUS = 3
+local DEATH_SPILL_MAX_RADIUS = 5
+local DEATH_SPILL_ANGLE_JITTER = 0.6
 
 --[ Properties ]--
 
 RunEscrowService._escrow = {} :: {
 	[number]: {
+		items: { EscrowItem },
 		gems: number,
 		coins: number,
 		arcaneCrystals: number,
@@ -113,10 +138,17 @@ local function runIsCleared(): boolean
 	return dungeonService ~= nil and dungeonService:IsRunCleared() == true
 end
 
+-- The Run Bag's size this run (the tier's; the default outside a run).
+local function bagSlots(): number
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	local run = dungeonService and dungeonService:GetRun()
+	return DifficultyData.BagSlotsFor(run and run.difficulty)
+end
+
 function RunEscrowService._getOrCreate(self: typeof(RunEscrowService), player: Player)
 	local entry = self._escrow[player.UserId]
 	if not entry then
-		entry = { gems = 0, coins = 0, arcaneCrystals = 0 }
+		entry = { items = {}, gems = 0, coins = 0, arcaneCrystals = 0 }
 		self._escrow[player.UserId] = entry
 	end
 	return entry
@@ -125,6 +157,8 @@ end
 function RunEscrowService._replicate(self: typeof(RunEscrowService), player: Player)
 	local entry = self:_getOrCreate(player)
 	self._escrowProperty:SetFor(player, {
+		items = entry.items,
+		capacity = bagSlots(),
 		gems = entry.gems or 0,
 		coins = entry.coins,
 		arcaneCrystals = entry.arcaneCrystals,
@@ -160,59 +194,68 @@ end
 -- the old one; the coin wipe then republishes through _commitCoins like
 -- any other coin change.
 function RunEscrowService._clearEscrow(self: typeof(RunEscrowService), player: Player)
-	self._escrow[player.UserId] = { gems = 0, coins = 0, arcaneCrystals = 0 }
+	self._escrow[player.UserId] = { items = {}, gems = 0, coins = 0, arcaneCrystals = 0 }
 	self:_commitCoins(player, 0)
 end
 
 --[ Public API ]--
 
--- Banks a picked-up gear entry straight into the profile (2026-10-31;
--- it sat in the escrow until the walk-out before). Returns false, and the
--- drop stays on the floor, when the bag is full (InventoryCapData).
--- `escrowItem` = { gearType, armorSlot?, item } where `item` is the
--- fully-built inventory entry (GearDrop:_buildInventoryEntry shape) --
--- it goes into the profile verbatim, so the stats the player saw on the
--- floor are exactly what they keep. One SetProfileValue write, so the
--- loadout refresh, the bag and Power all see it as a single update.
-function RunEscrowService.AddItem(
-	self: typeof(RunEscrowService),
-	player: Player,
-	escrowItem: { [string]: any }
-): boolean
-	local profile = DataService and DataService:GetProfileData(player)
-	if not profile or not profile.Inventory then
-		warn(("[RunEscrowService] Pickup refused -- no inventory profile for %s"):format(player.Name))
-		return false
+-- Floats a short red line over the player's head (a refused pickup).
+local function refuse(player: Player, text: string)
+	local character = player.Character
+	if TextIndicatorService and character then
+		TextIndicatorService:ShowIndicator(
+			player,
+			((character:FindFirstChild("Head") :: BasePart?) or character.PrimaryPart) :: BasePart,
+			text,
+			Color3.fromRGB(255, 90, 90),
+			true
+		)
 	end
+end
 
-	if countOwnedGear(profile) >= InventoryCapData.BASE_SLOTS then
-		local character = player.Character
-		if TextIndicatorService and character then
-			TextIndicatorService:ShowIndicator(
-				player,
-				((character:FindFirstChild("Head") :: BasePart?) or character.PrimaryPart) :: BasePart,
-				"Bag full!",
-				Color3.fromRGB(255, 90, 90),
-				true
-			)
-		end
-		return false
-	end
-
+-- Puts one carried piece into the profile's inventory table (not saved:
+-- the caller writes the table once). False for a malformed entry.
+local function routeIntoInventory(player: Player, inventory: { [string]: any }, escrowItem: EscrowItem): boolean
 	if escrowItem.gearType == GearTypes.Weapon then
-		if not profile.Inventory[InventoryType.Weapon] then
-			profile.Inventory[InventoryType.Weapon] = {}
+		if not inventory[InventoryType.Weapon] then
+			inventory[InventoryType.Weapon] = {}
 		end
-		table.insert(profile.Inventory[InventoryType.Weapon], escrowItem.item)
+		table.insert(inventory[InventoryType.Weapon], escrowItem.item)
+		return true
 	elseif escrowItem.gearType == GearTypes.Armor and escrowItem.armorSlot then
-		if not profile.Inventory[InventoryType.Gear] then
-			profile.Inventory[InventoryType.Gear] = {}
+		if not inventory[InventoryType.Gear] then
+			inventory[InventoryType.Gear] = {}
 		end
-		if not profile.Inventory[InventoryType.Gear][escrowItem.armorSlot] then
-			profile.Inventory[InventoryType.Gear][escrowItem.armorSlot] = {}
+		if not inventory[InventoryType.Gear][escrowItem.armorSlot] then
+			inventory[InventoryType.Gear][escrowItem.armorSlot] = {}
 		end
-		table.insert(profile.Inventory[InventoryType.Gear][escrowItem.armorSlot], escrowItem.item)
-	else
+		table.insert(inventory[InventoryType.Gear][escrowItem.armorSlot], escrowItem.item)
+		return true
+	end
+	warn(
+		("[RunEscrowService] Skipping malformed run item for %s (gearType=%s)"):format(
+			player.Name,
+			tostring(escrowItem.gearType)
+		)
+	)
+	return false
+end
+
+-- Puts a picked-up gear entry into the player's RUN BAG (2026-12-08; it
+-- banked straight into the profile from 2026-10-31 until then). Returns
+-- false, and the drop stays on the floor, when the bag holds
+-- the tier's bagSlots already or owned + carried would overfill the inventory
+-- (InventoryCapData). `escrowItem` = { gearType, armorSlot?, item } where
+-- `item` is the fully-built inventory entry (GearDrop:_buildInventoryEntry
+-- shape): banking inserts it verbatim, so the stats the player saw on the
+-- floor are exactly what they keep.
+function RunEscrowService.AddItem(self: typeof(RunEscrowService), player: Player, escrowItem: EscrowItem): boolean
+	local entry = self:_getOrCreate(player)
+	if
+		escrowItem.gearType ~= GearTypes.Weapon
+		and not (escrowItem.gearType == GearTypes.Armor and escrowItem.armorSlot)
+	then
 		warn(
 			("[RunEscrowService] Refusing malformed pickup for %s (gearType=%s)"):format(
 				player.Name,
@@ -221,19 +264,60 @@ function RunEscrowService.AddItem(
 		)
 		return false
 	end
-	DataService:SetProfileValue(player, "Inventory", profile.Inventory)
+	if
+		countOwnedGear(DataService and DataService:GetProfileData(player)) + #entry.items >= InventoryCapData.BASE_SLOTS
+	then
+		refuse(player, "Bag full!")
+		return false
+	end
+	local capacity = bagSlots()
+	if #entry.items >= capacity then
+		refuse(player, string.format("Run bag full! (%d)", capacity))
+		return false
+	end
 
-	-- Ticked only on an ACCEPTED pickup, so an item refused by the cap
+	table.insert(entry.items, escrowItem)
+	-- Ticked only on an ACCEPTED pickup, so an item refused by the caps
 	-- above never reads as a gain. Monotonic: it answers "something was
 	-- just picked up" (SpiritCompanion), not "how much is carried".
 	player:SetAttribute(Attributes.GearGained, ((player:GetAttribute(Attributes.GearGained) or 0) :: number) + 1)
-	-- The end-of-run summary's gear list (2026-11-08).
-	local summaries = Blitz.OptionalService("RunSummaryService")
-	if summaries then
-		summaries:NoteGear(player, escrowItem.item)
-	end
 	self:_replicate(player)
 	return true
+end
+
+-- How many pieces the player is carrying (the Run Bag).
+function RunEscrowService.GetItemCount(self: typeof(RunEscrowService), player: Player): number
+	local entry = self._escrow[player.UserId]
+	return if entry then #entry.items else 0
+end
+
+-- Banks the Run Bag into the profile (one SetProfileValue write) and
+-- empties it. The end-of-run summary lists what was banked: gear that
+-- spilled on a death was never the player's to keep.
+function RunEscrowService.BankItems(self: typeof(RunEscrowService), player: Player)
+	local entry = self._escrow[player.UserId]
+	if not entry or #entry.items == 0 then
+		return
+	end
+	local profile = DataService and DataService:GetProfileData(player)
+	if not profile or not profile.Inventory then
+		warn(("[RunEscrowService] Gear bank failed -- no inventory profile for %s"):format(player.Name))
+		return
+	end
+	local summaries = Blitz.OptionalService("RunSummaryService")
+	local banked = 0
+	for _, escrowItem in entry.items do
+		if routeIntoInventory(player, profile.Inventory, escrowItem) then
+			banked += 1
+			if summaries then
+				summaries:NoteGear(player, escrowItem.item)
+			end
+		end
+	end
+	entry.items = {}
+	DataService:SetProfileValue(player, "Inventory", profile.Inventory)
+	self:_replicate(player)
+	Log.debug(("[RunEscrowService] Banked %d run items for %s"):format(banked, player.Name))
 end
 
 -- Credits Gems (post-multiplier value from DropService's credit path).
@@ -293,15 +377,16 @@ function RunEscrowService.GetCoins(self: typeof(RunEscrowService), player: Playe
 	return self:_getOrCreate(player).coins
 end
 
--- Banks the whole escrow at a CLEAR: all the Coins and Crystals into the
--- profile (gear already banked at pickup), the Gems discarded.
+-- Banks the whole escrow at a CLEAR: the Run Bag and all the Coins and
+-- Crystals into the profile, the Gems discarded.
 function RunEscrowService.BankAll(self: typeof(RunEscrowService), player: Player)
 	local entry = self._escrow[player.UserId]
-	if not entry or (entry.coins == 0 and (entry.arcaneCrystals or 0) == 0) then
+	if not entry or (#entry.items == 0 and entry.coins == 0 and (entry.arcaneCrystals or 0) == 0) then
 		-- Gems alone are nothing to bank: they die with the run.
 		self:_clearEscrow(player)
 		return
 	end
+	self:BankItems(player)
 	self:BankCurrencies(player, 1)
 	Log.debug(("[RunEscrowService] Banked the run for %s (%d gems discarded)"):format(player.Name, entry.gems or 0))
 	self:_clearEscrow(player)
@@ -398,7 +483,7 @@ function RunEscrowService.ClaimRewards(self: typeof(RunEscrowService), player: P
 	end
 
 	local entry = self._escrow[player.UserId]
-	if not entry or (entry.coins == 0 and (entry.arcaneCrystals or 0) == 0) then
+	if not entry or (#entry.items == 0 and entry.coins == 0 and (entry.arcaneCrystals or 0) == 0) then
 		-- Nothing to bank; Gems (if any) die with the run.
 		self:_clearEscrow(player)
 		return false
@@ -410,15 +495,22 @@ end
 
 -- Ends the escrow -- a party WIPE, or disconnect mid-run. The Coins and
 -- Arcane Crystals are BANKED first (BankCurrencies: all of them after a
--- clear, OUT_OF_RUN_KEEP before one); the Gems die. A single death does
--- NOT land here (see Start): a revive would otherwise bring the player
--- back with nothing to show for the run so far.
+-- clear, OUT_OF_RUN_KEEP before one); the Gems die, and so does any gear
+-- still in the bag (a full death spilled it first; after a clear it
+-- banks). A single death does NOT land here (see Start): a revive would
+-- otherwise bring the player back with nothing to show for the run.
 function RunEscrowService.Discard(self: typeof(RunEscrowService), player: Player, reason: string?)
 	local entry = self._escrow[player.UserId]
-	if not entry or (entry.coins == 0 and (entry.arcaneCrystals or 0) == 0 and (entry.gems or 0) == 0) then
+	if
+		not entry
+		or (#entry.items == 0 and entry.coins == 0 and (entry.arcaneCrystals or 0) == 0 and (entry.gems or 0) == 0)
+	then
 		return
 	end
 
+	if runIsCleared() then
+		self:BankItems(player)
+	end
 	self:BankCurrencies(player, if runIsCleared() then 1 else OUT_OF_RUN_KEEP)
 
 	Log.debug(
@@ -432,18 +524,135 @@ function RunEscrowService.Discard(self: typeof(RunEscrowService), player: Player
 	self:_clearEscrow(player)
 end
 
+--[ The spills ]--
+
+-- Takes the bag's `index`-th piece out and puts it on the floor as a
+-- PUBLIC drop (GearDropService.DropExistingGear, which keeps its rolled
+-- stats for whoever picks it up). The bag is written FIRST so a duplicate
+-- request cannot drop the same piece twice, and the piece goes back if
+-- nothing could spawn.
+function RunEscrowService._dropItemAt(
+	self: typeof(RunEscrowService),
+	player: Player,
+	index: number,
+	origin: Vector3,
+	landing: Vector3?,
+	silentPop: boolean?
+): boolean
+	local gearDropService = Blitz.OptionalService("GearDropService")
+	if not gearDropService then
+		return false
+	end
+	local entry = self:_getOrCreate(player)
+	local dropped = table.remove(entry.items, index)
+	if not dropped then
+		return false
+	end
+	self:_replicate(player)
+	if not gearDropService:DropExistingGear(player, origin, dropped, landing, silentPop) then
+		table.insert(entry.items, math.min(index, #entry.items + 1), dropped)
+		self:_replicate(player)
+		return false
+	end
+	return true
+end
+
+-- The Run Bag's drop button (PlayerNetwork.DropRunItem), by uuid: the
+-- piece lands by the player. Not while dead or downed.
+function RunEscrowService._onDropItem(self: typeof(RunEscrowService), player: Player, uuid: string): boolean
+	if typeof(uuid) ~= "string" or uuid == "" or LifeService:IsDeathState(player) then
+		return false
+	end
+	local character = player.Character
+	local hrp = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not hrp then
+		return false
+	end
+	local entry = self:_getOrCreate(player)
+	for index, escrowItem in entry.items do
+		if type(escrowItem.item) == "table" and escrowItem.item.uuid == uuid then
+			return self:_dropItemAt(player, index, hrp.Position)
+		end
+	end
+	return false
+end
+
+-- Where a spill starts: the body's root, else the recorded death spot.
+function RunEscrowService._spillOrigin(_self: typeof(RunEscrowService), player: Player): Vector3?
+	local character = player.Character
+	local hrp = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if hrp then
+		return hrp.Position
+	end
+	return LifeService:GetDeathPosition(player)
+end
+
+-- THE SPILL (a full death or a leave): the whole bag out of `player` in
+-- ONE burst, every piece in its own wedge of a ring round the body, as
+-- public drops. One pop for the burst: the rest are stamped silent.
+function RunEscrowService.SpillAll(self: typeof(RunEscrowService), player: Player, reason: string)
+	local entry = self._escrow[player.UserId]
+	if not entry or #entry.items == 0 then
+		return
+	end
+	local origin = self:_spillOrigin(player)
+	if not origin then
+		warn(
+			("[RunEscrowService] %s %s with %d run items but no body or death spot: nothing spilled"):format(
+				player.Name,
+				reason,
+				#entry.items
+			)
+		)
+		return
+	end
+	local wedge = (2 * math.pi) / #entry.items
+	local ringStart = math.random() * 2 * math.pi
+	local slot = 0
+	local dropped = 0
+	while self._escrow[player.UserId] == entry and #entry.items > 0 and player.Parent ~= nil do
+		local angle = ringStart + slot * wedge + (math.random() - 0.5) * wedge * DEATH_SPILL_ANGLE_JITTER
+		local radius = DEATH_SPILL_MIN_RADIUS + math.random() * (DEATH_SPILL_MAX_RADIUS - DEATH_SPILL_MIN_RADIUS)
+		local landing = origin + Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
+		slot += 1
+		if self:_dropItemAt(player, 1, origin, landing, dropped > 0) then
+			dropped += 1
+		else
+			-- It went back into the bag: leave it and the rest.
+			break
+		end
+	end
+	Log.debug(("[RunEscrowService] %s %s: spilled %d run items"):format(player.Name, reason, dropped))
+end
+
 --[ Lifecycle ]--
 
 function RunEscrowService.Start(self: typeof(RunEscrowService))
-	-- Every FULL death banks half the run's Coins and Crystals and loses
-	-- the rest (OUT_OF_RUN_KEEP); the gear was banked at pickup, so a
-	-- death costs currency only (design call, 2026-10-31). Deliberately
-	-- NOT OnPlayerDied (= downed): while the revive window is open a
-	-- revive bought in time keeps everything.
+	PlayerNetwork.DropRunItem.On(function(player: Player, uuid: string): boolean
+		return self:_onDropItem(player, uuid)
+	end)
+
+	-- The bag's size follows the run's tier: re-send everyone's snapshot
+	-- once a floor is up, so the Bag tab shows the right capacity before
+	-- the first pickup.
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	if dungeonService then
+		dungeonService.Signals.OnFloorReady:Connect(function()
+			for _, player in Players:GetPlayers() do
+				self:_replicate(player)
+			end
+		end)
+	end
+
+	-- Every FULL death (the revive bar ran out) SPILLS the Run Bag round
+	-- the body as public drops (2026-12-08) and banks the Coins and
+	-- Crystals (OUT_OF_RUN_KEEP). Deliberately NOT OnPlayerDied (= downed):
+	-- while the revive window is open a revive bought in time keeps the
+	-- bag. The body does not move between the two phases.
 	--
 	-- A WIPE (every player fully dead, the run over, the lobby teleport
-	-- following) THEN discards every player's escrow. (Death Defiance
-	-- charges absorb earlier hits without firing this.)
+	-- following) spills too, THEN discards every player's escrow. (Death
+	-- Defiance charges absorb earlier hits without firing this.)
 	LifeService.OnPlayerFullyDied:Connect(function(player: Player, isWipe: boolean?)
 		task.spawn(function()
 			-- A CLEARED run (final boss down, design call 2026-10: no
@@ -452,6 +661,7 @@ function RunEscrowService.Start(self: typeof(RunEscrowService))
 			if runIsCleared() then
 				return
 			end
+			self:SpillAll(player, "died")
 			self:BankCurrencies(player, OUT_OF_RUN_KEEP)
 			if isWipe then
 				for _, otherPlayer in Players:GetPlayers() do
@@ -492,13 +702,19 @@ function RunEscrowService.Start(self: typeof(RunEscrowService))
 		self:ClaimRewards(player)
 	end)
 
-	-- Disconnect mid-run: the Coins and Crystals are banked (half before a
-	-- clear, all after), THEN the entry is dropped. On
+	-- Disconnect mid-run: the bag spills where the player stood (a
+	-- teammate can carry it on; after a clear it banks), the Coins and
+	-- Crystals are banked, THEN the entry is dropped. On
 	-- PlayerEventService.OnPlayerLeaving, the edge that runs BEFORE the
 	-- profile release and the currency registry teardown (both on
 	-- OnPlayerRemoved): on raw PlayerRemoving this raced them, and a
 	-- leaver carrying Coins or Crystals lost them (QA 2026-10-21, P0 #1).
 	PlayerEventService.OnPlayerLeaving:Connect(function(player: Player)
+		if runIsCleared() then
+			self:BankItems(player)
+		else
+			self:SpillAll(player, "left")
+		end
 		self:BankCurrencies(player, if runIsCleared() then 1 else OUT_OF_RUN_KEEP)
 		self._escrow[player.UserId] = nil
 	end)

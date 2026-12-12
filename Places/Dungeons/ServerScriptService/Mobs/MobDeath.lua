@@ -48,7 +48,6 @@ local RelicNetwork = require(ServerScriptService.Submodules.Core.Source.Network.
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local DropTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.DropTypes)
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
-local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local relicProcColors = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.relicProcColors)
 local recolorSaturated = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.recolorSaturated)
 local EnemyType = require(ReplicatedStorage.Submodules.Core.Shared.Enums.EnemyTypes)
@@ -395,17 +394,9 @@ local function runPoisonCloud(context: Context, player: Player)
 	end
 	RelicService:SetRelicLimitRegistry(limitKey, liveClouds + 1)
 
-	-- A mob that died Poisoned (or in Death Venom) leaves a cloud twice as
-	-- wide (2026-11-05).
-	local statusService = StatusConditionService :: any
-	local wasPoisoned = statusService:IsStatusActive(context.model, StatusConditions.Poison)
-		or statusService:IsStatusActive(context.model, StatusConditions.NoxiousVenom)
+	-- Every cloud one size (2026-12-08; twice as wide from a mob that died
+	-- Poisoned before).
 	local cloudRadius = MOB_BOMB_CLOUD_RADIUS
-		* (
-			if wasPoisoned
-				then (RelicData[RelicNames["Foul Poison Fowl"]].data or {}).poisonedRadiusMultiplier or 2
-				else 1
-		)
 
 	local cloudTemplate = ReplicatedStorage.GameAssets.VFX:FindFirstChild("PoisonCloud")
 	local cloudPosition = context.rootPart.Position
@@ -669,6 +660,19 @@ function MobDeath.RunTakedownRewards(context: Context, killer: Player?)
 		end
 		lobBombs(context, player, FUSE_BOMBS)
 		runPoisonCloud(context, player)
+		-- The takedown relics (2026-12-07), while the mob's statuses are
+		-- still on it (handleAssists below spends its Fracture).
+		local gimmicks: any = Blitz.OptionalService("RelicGimmickService")
+		if gimmicks and context.rootPart then
+			gimmicks:OnTakedown(
+				player,
+				context.model,
+				context.rootPart.Position,
+				if DamageService
+					then DamageService:LastHitKind(context.model, player.Name, ASSIST_WINDOW_SECONDS)
+					else nil
+			)
+		end
 		-- The Codex and the relic unlocks' takedown counts (2026-11-06).
 		local unlocks = Blitz.OptionalService("RelicUnlockService")
 		if unlocks then

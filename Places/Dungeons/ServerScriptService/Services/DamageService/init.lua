@@ -282,7 +282,7 @@ local LIGHTNING_STRIKE_RADIUS = 11
 -- latched so an AoE crit refunds once.
 local SHURIKEN_FANOUT_SECONDS = 0.1
 
--- 0.25 -> 0.5 (2026-10-30): guns kept a quarter against the Robombie,
+-- 0.25 -> 0.5 (2026-10-30): guns kept a quarter against the Sentinel,
 -- the one Elite, which read as a dead weapon class on floors 2+.
 local PROJECTILE_RESISTANCE_SCALAR = 0.5
 
@@ -675,6 +675,12 @@ function DamageService._tallyDealt(self: typeof(DamageService), player: Player?,
 	if player and amount > 0 then
 		self._runDamageDealt[player.UserId] = (self._runDamageDealt[player.UserId] or 0) + amount
 	end
+end
+
+-- How far `player`'s melee weapon pushes a mob, studs (its type's, or the
+-- default): the revive landing's push is a multiple of it.
+function DamageService.GetMeleeKnockbackStuds(_self: typeof(DamageService), player: Player): number
+	return KNOCKBACK_MELEE_STUDS_BY_TYPE[getEquippedMeleeType(player) or ""] or KNOCKBACK_MELEE_STUDS
 end
 
 -- The run's damage dealt and taken by `player` (RunSummaryService).
@@ -1457,7 +1463,6 @@ function DamageService._sumTargetConditionalBonuses(
 	local bonus = 0
 
 	local isBurning = statuses.isBurning
-	local isPoisoned = statuses.isPoisoned
 	local isChilled = statuses.isChilled
 
 	-- Blaze payoffs (burning family — Black Flame counts).
@@ -1471,10 +1476,8 @@ function DamageService._sumTargetConditionalBonuses(
 		bonus += (DamageService.RelicEffect(snapshot, RelicNames["Fire Breathing Dragon Friend"]) or 1) - 1
 	end
 
-	-- Venom payoffs.
-	if isPoisoned and DamageService.RelicCount(snapshot, RelicNames["Poisonous Butterfly"]) > 0 then
-		bonus += (DamageService.RelicEffect(snapshot, RelicNames["Poisonous Butterfly"]) or 1) - 1
-	end
+	-- (Poisonous Butterfly's +25% to Poisoned enemies left 2026-12-07: the
+	-- name is a Venom Dart relic now, RelicGimmickService/Venom.)
 
 	-- Frost payoffs. Frozen Flail is ARCANE-only per its card.
 	if isChilled and isMagic and DamageService.RelicCount(snapshot, RelicNames["Frozen Flail"]) > 0 then

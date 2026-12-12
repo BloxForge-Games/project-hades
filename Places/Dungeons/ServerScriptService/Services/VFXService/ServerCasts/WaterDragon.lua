@@ -35,6 +35,11 @@
 	ENDS: on a wall or at `travelDistance`. It breaks what it passes over.
 	A mob that cannot be carried (mid-attack, an encounter enemy) is
 	shoved `passKnockbackStuds` down the lane instead.
+	AN EMPTY RUN GOES FURTHER (2026-12-08): until the head reaches a mob
+	it runs on to `emptyTravelDistance` (54, 20% past the 45). The first
+	mob it reaches brings the end back to `travelDistance` (or to where
+	the head is, when that is already past it). The carry always ends at
+	`travelDistance`.
 	A mob a Rasenshuriken vortex holds (its VortexHeldUntil) is NOT
 	carried: the vortex pulls it back every tick, and the two fought. It
 	takes the pass damage and stays. A mob the dragon brings INTO a vortex
@@ -130,7 +135,9 @@ return function(vfxService: any, player: Player, cframe: CFrame)
 	local origin = cframe.Position
 	local look = flat(cframe.LookVector)
 	look = if look.Magnitude > 0.01 then look.Unit else Vector3.zAxis
-	local total = data.travelDistance or 40
+	-- The lane with a mob in it, and the longer one it runs while empty.
+	local hitRun = data.travelDistance or 40
+	local total = math.max(data.emptyTravelDistance or hitRun, hitRun)
 	local speed = math.max(data.dragonSpeed or 60, 1)
 	local halfWidth = (data.hitboxSize and data.hitboxSize.X or 6) / 2
 	local explosionRadius = data.explosionRadius or 10
@@ -163,9 +170,10 @@ return function(vfxService: any, player: Player, cframe: CFrame)
 		carryCard.knockbackStuds = 0
 		local mobSim = Blitz.OptionalService("MobSimService")
 		-- Where the run will end, known up front so a mob can be carried
-		-- there in one leg: the first wall down the lane, or its length.
-		local runEnd = total
-		local ahead = workspace:Raycast(origin, look * total, params)
+		-- there in one leg: the first wall down the lane, or its length
+		-- (the run with a mob in it).
+		local runEnd = hitRun
+		local ahead = workspace:Raycast(origin, look * hitRun, params)
 		if ahead then
 			runEnd = math.max(flat(ahead.Position - origin).Magnitude - 1, 0)
 		end
@@ -237,6 +245,8 @@ return function(vfxService: any, player: Player, cframe: CFrame)
 						continue
 					end
 					passed[mob.model] = true
+					-- It has hit something: the run ends at the shorter lane.
+					total = math.max(math.min(total, hitRun), travelled)
 					local heldUntil = mob.model:GetAttribute(VORTEX_HELD_ATTRIBUTE)
 					local inVortex = type(heldUntil) == "number" and GameClock.Now() < heldUntil
 					-- Carried to the end of the run, at the dragon's pace.
@@ -248,7 +258,9 @@ return function(vfxService: any, player: Player, cframe: CFrame)
 					-- From just behind it, so a shove is down the lane.
 					local from = CFrame.new(mob.root.Position - look * PASS_PUSH_FROM_STUDS)
 					local card = if carried or inVortex then carryCard else passCard
-					vfxService:_spellHit(mob.model, from, player, SPELL, card)
+					-- Not the spell's impact (false): that is the explosion at the
+					-- end of the run, where a Frost Zone goes.
+					vfxService:_spellHit(mob.model, from, player, SPELL, card, false)
 					table.insert(swept, { mob = mob, tries = 0, nextTry = now + CARRY_RETRY_SECONDS })
 				end
 			end

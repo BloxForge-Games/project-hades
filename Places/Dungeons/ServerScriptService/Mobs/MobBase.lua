@@ -258,6 +258,11 @@ type AttackPoolEntry = {
 	-- health first falls to each fraction; `healthIndex` is the next one.
 	autoAtHealth: { number }?,
 	healthIndex: number,
+	-- MobData `autoAtHealthGap` (2026-12-05): the fewest seconds from the
+	-- END of one firing to the next. A threshold passed sooner waits for
+	-- it (`healthReadyAt`) instead of chaining straight on.
+	autoAtHealthGap: number?,
+	healthReadyAt: number,
 	-- MobData `autoFirst` = { min, max } (2026-11-02): the FIRST firing,
 	-- counted from the moment the fight starts (the first auto check with
 	-- a target), instead of autoEvery from spawn.
@@ -290,6 +295,8 @@ local function poolEntry(kind: string, attack: any, genericIndex: number?): Atta
 		autoQuickEvery = attack.autoQuickEvery,
 		autoAtHealth = attack.autoAtHealth,
 		healthIndex = 1,
+		autoAtHealthGap = attack.autoAtHealthGap,
+		healthReadyAt = 0,
 		autoFirst = attack.autoFirst,
 		firstArmed = false,
 		targetFarthest = attack.targetFarthest,
@@ -943,7 +950,7 @@ function MobBase._hasLineOfSight(self: MobBase): boolean
 	-- BELOW the root and run dead flat at that height, so across a room it
 	-- grazed the floor: a step, a root, the next chunk's floor at a
 	-- different elevation all read as "blocked" (measured 2026-10-20: a
-	-- Robombie's ray hit a Floor part 71 studs out), which sent every
+	-- Sentinel's ray hit a Floor part 71 studs out), which sent every
 	-- distant chase down the pathfinder and, when that found no path,
 	-- left the mob standing until the player walked up to it.
 	local rayOrigin = self._rootPart.Position
@@ -1370,6 +1377,10 @@ function MobBase._runAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 		elseif chosenAttack.kind == "unique" then
 			self:_runUniqueAttack(chosenAttack)
 		end
+		-- The gap to the next health firing counts from here, the move's end.
+		if chosenAttack.autoAtHealthGap then
+			chosenAttack.healthReadyAt = GameClock.Now() + chosenAttack.autoAtHealthGap
+		end
 
 		if self._attackGeneration ~= generation then
 			return
@@ -1549,7 +1560,13 @@ function MobBase._tryAutoAttack(self: MobBase): boolean
 		if fractions then
 			local nextFraction = fractions[entry.healthIndex]
 			local health = self._humanoid.Health / math.max(self._humanoid.MaxHealth, 1)
-			if not nextFraction or health > nextFraction or health <= 0 or not self._currentTarget then
+			if
+				not nextFraction
+				or health > nextFraction
+				or health <= 0
+				or not self._currentTarget
+				or now < entry.healthReadyAt
+			then
 				continue
 			end
 			while fractions[entry.healthIndex] and health <= fractions[entry.healthIndex] do

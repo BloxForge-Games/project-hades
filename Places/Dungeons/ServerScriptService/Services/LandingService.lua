@@ -89,6 +89,15 @@ local LANDING_SPREAD_STUDS = 5
 -- Horizontal drift from the landing spot past which the server snaps the
 -- root back during the fall (see _holdLandingPosition).
 local LANDING_HOLD_TOLERANCE_STUDS = 2
+-- A revive's landing keeps the controls this long past the join's end.
+local REVIVE_LANDED_HOLD_SECONDS = 0.5
+-- The landing animation holds its first (+25-stud) frame, unchanged, for
+-- its first 0.667 s; the fall starts after it. A revive plays that hold
+-- out WHILE the player aims (hidden) and parks on this frame, still in
+-- it, so the fall starts the moment the aim ends (2026-12-08, the user's
+-- call: the drop came late). Same animation, same speed, nothing skipped
+-- that shows.
+local REVIVE_PARK_FRAME = 0.6
 
 -- Transition landings (dungeon 2+): screen stays black through generation
 -- and the teleport, then holds this long ON the new start room before the
@@ -415,7 +424,17 @@ end
 -- are back; false when the character went away. Unlike the join landing
 -- it teleports nobody, drops no vending machine and does not mark the
 -- player as landed.
-function LandingService.RunReviveLanding(self: typeof(LandingService), player: Player, holdSeconds: number): boolean
+-- `beforeDrop` (2026-12-08, the revive's aim) runs once the body is posed
+-- and gone, before the hold: LifeService steers the landing circle there
+-- and moves the root onto the chosen spot. `onImpact` runs on the impact
+-- frame, after the burst (the revive landing's hit).
+function LandingService.RunReviveLanding(
+	self: typeof(LandingService),
+	player: Player,
+	holdSeconds: number,
+	beforeDrop: (() -> ())?,
+	onImpact: (() -> ())?
+): boolean
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	local hrp = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
@@ -434,21 +453,45 @@ function LandingService.RunReviveLanding(self: typeof(LandingService), player: P
 	-- Controls locked and the cinematic bars up, as on a join.
 	DungeonNetwork.LandingStart.Fire(player, hrp.CFrame)
 
+	-- Play the still hold out meanwhile, and park in it (REVIVE_PARK_FRAME).
+	local dropped = false
+	if track then
+		track:AdjustSpeed(LANDING_DROP_SPEED)
+		task.delay(REVIVE_PARK_FRAME / LANDING_DROP_SPEED, function()
+			if not dropped and track.IsPlaying then
+				track:AdjustSpeed(0)
+			end
+		end)
+	end
+	if beforeDrop then
+		beforeDrop()
+	end
 	task.wait(holdSeconds)
+	dropped = true
 	if not character.Parent or not hrp.Parent then
 		DungeonNetwork.LandingEnd.Fire(player)
 		return false
 	end
+	-- The join's drop exactly (its speed, its impact beat and its end),
+	-- less the part of the hold already played.
+	local played = 0
 	if track then
+		played = math.clamp(track.TimePosition, 0, REVIVE_PARK_FRAME) / LANDING_DROP_SPEED
 		track:AdjustSpeed(LANDING_DROP_SPEED)
 	end
-	task.delay(LANDING_IMPACT_DELAY, function()
+	task.delay(math.max(LANDING_IMPACT_DELAY - played, 0), function()
 		if character.Parent then
 			self:_onLandingImpact(player)
 			DungeonNetwork.LandingImpact.FireAll(player)
+			if onImpact then
+				onImpact()
+			end
 		end
 	end)
-	task.wait(LANDING_DURATION)
+	-- Held REVIVE_LANDED_HOLD_SECONDS past the join's end (2026-12-08, the
+	-- user's call: a revived player could run off the instant they touched
+	-- down): the controls come back only then.
+	task.wait(math.max(LANDING_DURATION - played, 0) + REVIVE_LANDED_HOLD_SECONDS)
 	if character.Parent then
 		character:SetAttribute(Attributes.Landing, nil)
 	end

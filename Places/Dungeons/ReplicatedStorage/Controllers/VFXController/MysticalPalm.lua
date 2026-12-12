@@ -24,8 +24,8 @@
 --     the sanctuary, spinning; the spin slows, the leaves unfold, then the
 --     petals, and from there it only turns slowly, its leaves and petals
 --     fluttering a little as in a light wind (no pulse on the heals).
---   4 HEALING  on every heal tick a ring runs out across the sanctuary and
---     green runs along each root. Motes drift up meanwhile.
+--   4 HEALING  on every heal tick green runs along each root (a ring ran
+--     out across the sanctuary too until 2026-12-08). Motes drift up meanwhile.
 --   5 DISSIPATION  (CONFIG.dissipateSeconds, when the channel ends or the
 --     caster dies or is downed) the roots sink back tip first, the lotus
 --     closes and sinks into the ground in a puff of petals, the seal
@@ -34,6 +34,7 @@
 -- The caster is rooted for `castSeconds` only (their own client moves
 -- their body), then walks free while the sanctuary stays where it was cast.
 -- There is no kneeling animation yet: the stock cast pose is held instead.
+local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -44,6 +45,9 @@ local ArcaneNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Arcan
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local loadOneShotAnimation = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.loadOneShotAnimation)
+local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
+local vfxFade = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.vfxFade)
+local resolveAnimation = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Weapon.resolveAnimation)
 local claimWalkSpeed = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Movement.claimWalkSpeed)
 local restoreWalkSpeed = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Movement.restoreWalkSpeed)
 
@@ -65,7 +69,10 @@ local CONFIG = {
 	activationSeconds = 0.4,
 	-- Phase 2: when the first root breaks out, how long one takes to grow,
 	-- and the gap between one root and the next.
-	rootCount = 7,
+	-- NO ROOTS since 2026-12-09 (the user's call: the glyph carries it); 7,
+	-- then 11 for an hour, before. Phase 2 and the heal ticks' green on the
+	-- roots then do nothing.
+	rootCount = 0,
 	rootSegments = 6,
 	rootStartSeconds = 0.4,
 	-- Slower, and at one steady speed along the root, since 2026-11-30
@@ -86,19 +93,23 @@ local CONFIG = {
 	-- takes lotusOpenSeconds, the petals lotusPetalStaggerSeconds apart).
 	-- The mesh is 3 studs across at scale 1.
 	petal = Color3.fromRGB(255, 150, 205),
+	-- FASTER since 2026-12-09 (the user's call: 25%, 25% again, 15%
+	-- again, then 15% back): every time below (the start aside) is 0.626
+	-- of what it was (1, 0.7, 0.5, 1.6, 1.4, 1.75, 0.8 and 0.04 before;
+	-- 0.8, 0.64, then 0.544, of those earlier that day).
 	lotusStartSeconds = 0.6,
-	lotusRiseSeconds = 1,
+	lotusRiseSeconds = 0.62,
 	-- It fades in over this long as it rises, and out over the
 	-- dissipation as it sinks (2026-11-30; it popped in and out before).
-	lotusFadeSeconds = 0.7,
+	lotusFadeSeconds = 0.44,
 	lotusSpinRate = 7,
 	lotusTurnRate = 0.3,
-	lotusSlowFrom = 0.5,
-	lotusSlowTo = 1.6,
-	lotusLeavesAt = 1.4,
-	lotusPetalsAt = 1.75, -- 2.1 at first: too long a wait after the leaves
-	lotusOpenSeconds = 0.8,
-	lotusPetalStaggerSeconds = 0.04,
+	lotusSlowFrom = 0.31,
+	lotusSlowTo = 1,
+	lotusLeavesAt = 0.87,
+	lotusPetalsAt = 1.09, -- 2.1 at first: too long a wait after the leaves
+	lotusOpenSeconds = 0.51,
+	lotusPetalStaggerSeconds = 0.025,
 	lotusScale = 2.6,
 	-- THE FLUTTER (2026-11-30): once open, each leaf and petal lifts and
 	-- settles a few degrees, slowly, as in a light wind. Two slow waves of
@@ -114,26 +125,159 @@ local CONFIG = {
 	lotusFlutterRate = 1.9,
 	-- Phase 5.
 	dissipateSeconds = 0.7,
-
-	sealTurnRate = 0.3,
-	rippleSeconds = 0.45,
 }
 
 local SPARK_TEXTURE = "rbxasset://textures/particles/sparkles_main.dds"
 local WISP_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 local HAND_SIZE = 0.9
-local RING_TRANSPARENCY = 0.82
-local RING_PULSE_TRANSPARENCY = 0.55
-local RING_PULSE_SECONDS = 0.3
 local SEAL_LIFT = 0.14
-local SEAL_TRANSPARENCY = 0.12
-local SEAL_STROKE_SHARE = 0.84
 local FLOOR_DROP = 2.9
 -- How far under the floor a root or the trunk starts.
 local BURIED = 0.45
 local FADE = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 -- The cast animation freezes this close to its end, holding the pose.
 local HOLD_BEFORE_END = 0.05
+-- The artist's pieces (2026-12-07): GameAssets.VFX.HealingJutsu, the Aura
+-- sigil and the Pulse emitted as the lotus opens.
+local ASSET_FOLDER = "HealingJutsu"
+-- Its sounds (2026-12-08): the cast ("Magic Spell Cast" before); a nature
+-- ambience from the cast to the end; and the heal hum looping on the
+-- sigil while it shows (a heal sound on each player each heal tick
+-- before, the same day). Both loops fade in and out.
+local CAST_SOUND_ID = "rbxassetid://97955031766345"
+local AMBIENCE_SOUND_ID = "rbxassetid://131187945"
+local HEAL_LOOP_SOUND_ID = "rbxassetid://133203221978151"
+local CAST_SOUND_VOLUME = 0.6
+-- One more on the cast, with the others (2026-12-09, the user's call;
+-- 93989620006639 for an hour before it).
+local EXTRA_CAST_SOUND_ID = "rbxassetid://82874412367264"
+local EXTRA_CAST_SOUND_VOLUME = 0.5
+local AMBIENCE_VOLUME = 0.25 -- 0.5 until 2026-12-08: too loud
+local HEAL_LOOP_VOLUME = 0.2 -- 0.4 until later on 2026-12-08: too loud
+local AMBIENCE_FADE_IN_SECONDS = 1
+-- BRIGHTER (2026-12-09, the user's call): the sigil's and the Pulse's
+-- circleFlipbook2 (the emitters named in GLOW_EMITTERS; every glow
+-- emitter for an hour, then the Alchemy Circle too until the user tuned
+-- that one in the asset itself) gets this much light emission, this
+-- Brightness, and its opacity (1 - transparency) times
+-- GLOW_OPACITY_SCALE, capped at 1. Authored at LightEmission 0 and about
+-- half see-through, it read dim.
+local GLOW_EMITTERS = { circleFlipbook2 = true }
+local GLOW_LIGHT_EMISSION = 0.6
+local GLOW_BRIGHTNESS = 8
+local GLOW_OPACITY_SCALE = 1.8
+
+local function brightenGlow(root: Instance)
+	for _, descendant in root:GetDescendants() do
+		if descendant:IsA("ParticleEmitter") and GLOW_EMITTERS[descendant.Name] then
+			descendant.LightEmission = math.max(descendant.LightEmission, GLOW_LIGHT_EMISSION)
+			descendant.Brightness = math.max(descendant.Brightness, GLOW_BRIGHTNESS)
+			local keypoints = {}
+			for _, keypoint in descendant.Transparency.Keypoints do
+				local opacity = math.min((1 - keypoint.Value) * GLOW_OPACITY_SCALE, 1)
+				table.insert(keypoints, NumberSequenceKeypoint.new(keypoint.Time, 1 - opacity, keypoint.Envelope))
+			end
+			descendant.Transparency = NumberSequence.new(keypoints)
+		end
+	end
+end
+
+-- How much sooner than the lotus's full opening its Pulse goes off.
+local PULSE_LEAD_SECONDS = 0.25
+-- When the lotus is fully open, from the cast (its last petal done).
+local LOTUS_OPEN_ENDS = CONFIG.lotusStartSeconds
+	+ CONFIG.lotusPetalsAt
+	+ CONFIG.lotusOpenSeconds
+	+ 8 * CONFIG.lotusPetalStaggerSeconds
+-- THE SIGIL FADES IN FROM THE CAST (2026-12-09, the user's call) over
+-- this long, half the bloom (the whole bloom, about 2.4 s, for an hour:
+-- too slow). (It waited for the bloom, then 0.25 s before it, earlier
+-- that day; 0.4 s in over 0.6 s before that.) Its hum comes up with it.
+local SIGIL_SLOW_FADE_SECONDS = LOTUS_OPEN_ENDS / 2
+-- The sigil's slow turn (degrees a second).
+-- THE WHOLE PART TURNS (2026-12-09): its flat circles are LockedToPart, so
+-- they all turn with it as one, and stacked copies (a higher Rate) stay
+-- on top of each other. Each particle was spun by RotSpeed before, which
+-- the engine turns either way at random, so the circles drifted apart
+-- into several sigils.
+local SIGIL_TURN_RATE = 12
+-- The sigil sits this far over the floor and draws this far toward the
+-- camera (2026-12-08: it sank under the floor and the roots' dirt), still
+-- under anyone standing on it.
+local SIGIL_LIFT = 0.35
+local SIGIL_Z_OFFSET = 0.5
+-- The flowers and leaves: how high above the floor they start (11 until
+-- 2026-12-08), their share of the authored emission rate, how they fall
+-- (studs/s^2 down, drag, spread either way in degrees, spin in degrees a
+-- second) and how long each lasts.
+local FALL_HEIGHT = 5
+local FALL_RATE_SHARE = 0.25
+local FALL_ACCELERATION = 3
+local FALL_DRAG = 0.8
+local FALL_SPREAD = 75
+local FALL_SPIN = 140
+local FALL_LIFETIME = 3.5
+-- Particles past the editor's 10 studs are drawn; the scaled sigil goes
+-- past it.
+local MAX_PARTICLE_SIZE = 60
+-- RUNES FOR THE TEXT (2026-12-11, the user's call): the Alchemy Circle's
+-- image with the Japanese lettering between its two outer rings replaced
+-- by made-up runic marks in groups, dots between (an upload of the
+-- artist's image, edited; the rings and the rest as drawn). The band
+-- was left empty for an hour that day (rbxassetid://74084682926743).
+local CIRCLE_EMITTER = "Alchemy Circle"
+local CIRCLE_TEXTURE_NO_TEXT = "rbxassetid://95293689834308"
+-- Its outer ring, as a share of the particle's Size (the image is drawn
+-- two Sizes across, the ring 0.94 of the way out).
+local CIRCLE_RING_SHARE = 0.94
+-- THE GREEN FILL (2026-12-11, the user's call): a soft green glow inside
+-- the sigil's outer ring, so the floor shows only dimly through it. Its
+-- image is white, see-through in the middle and thicker toward the ring,
+-- fading out at it; tinted FILL_COLOR on a decal. It comes in with the
+-- sigil from the cast, goes with it, and thickens a little on every heal.
+-- (A flat Neon disc at half opacity for an hour that day: it read as a
+-- plain plate.)
+local FILL_TEXTURE = "rbxassetid://137018371984059"
+local FILL_COLOR = Color3.fromRGB(80, 220, 120)
+local FILL_TRANSPARENCY = 0.62
+local FILL_PULSE_TRANSPARENCY = 0.5
+local FILL_LIFT = 0.04
+
+local function scaleSequence(sequence: NumberSequence, scale: number): NumberSequence
+	local keypoints = {}
+	for _, keypoint in sequence.Keypoints do
+		table.insert(
+			keypoints,
+			NumberSequenceKeypoint.new(
+				keypoint.Time,
+				math.min(keypoint.Value * scale, MAX_PARTICLE_SIZE),
+				math.min(keypoint.Envelope * scale, MAX_PARTICLE_SIZE)
+			)
+		)
+	end
+	return NumberSequence.new(keypoints)
+end
+
+-- A copy of an authored part, anchored and inert, `scale` times the size
+-- (its attachments' offsets and its particles' size too).
+local function inertCopy(template: BasePart, scale: number): BasePart
+	local copy = template:Clone()
+	copy.Anchored = true
+	copy.CanCollide = false
+	copy.CanQuery = false
+	copy.CanTouch = false
+	copy.CastShadow = false
+	copy.Transparency = 1
+	copy.Size *= scale
+	for _, descendant in copy:GetDescendants() do
+		if descendant:IsA("Attachment") then
+			descendant.Position *= scale
+		elseif descendant:IsA("ParticleEmitter") then
+			descendant.Size = scaleSequence(descendant.Size, scale)
+		end
+	end
+	return copy
+end
 
 local function effectsFolder(): Instance
 	local ignore = workspace:FindFirstChild("IgnoreInstances")
@@ -240,8 +384,10 @@ end
 local function holdCastPose(character: Model, animationName: string?): () -> ()
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
 	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-	local asset = animationName and ReplicatedStorage.GameAssets.Animations:FindFirstChild(animationName)
-	if not animator or not asset or not asset:IsA("Animation") then
+	-- A name under GameAssets.Animations or an asset id (Water Dragon's
+	-- hand seal since 2026-12-08).
+	local asset = resolveAnimation(animationName)
+	if not animator or not asset then
 		return function() end
 	end
 	local track = loadOneShotAnimation(animator, asset)
@@ -264,6 +410,74 @@ local function holdCastPose(character: Model, animationName: string?): () -> ()
 		end
 	end
 end
+
+-- THE JUTSU SOUND (2026-12-08, the user's call): the hand-seal cast sound
+-- Fire Blast, Lighting Shatter and Shadow Clone Barrage play, on the
+-- caster, at their settings (3D, heard nearby).
+local JUTSU_SOUND_ID = "rbxassetid://147722098"
+local JUTSU_SOUND_VOLUME = 0.8
+local function playJutsuSound(root: BasePart)
+	local sound = Instance.new("Sound")
+	sound.Name = "JutsuSound"
+	sound.SoundId = JUTSU_SOUND_ID
+	sound.Volume = JUTSU_SOUND_VOLUME
+	sound.RollOffMode = Enum.RollOffMode.InverseTapered
+	sound.RollOffMinDistance = 15
+	sound.RollOffMaxDistance = 90
+	sound.Parent = root
+	sound:Play()
+	GameClock.Debris(sound, 5)
+end
+
+-- A sound at `parent`, played once and cleared.
+local function playSound(soundId: string, volume: number, parent: Instance)
+	local sound = Instance.new("Sound")
+	sound.SoundId = soundId
+	sound.Volume = volume
+	sound.RollOffMode = Enum.RollOffMode.Linear
+	sound.RollOffMinDistance = 20
+	sound.RollOffMaxDistance = 140
+	sound.Parent = parent
+	sound:Play()
+	GameClock.Debris(sound, 5)
+end
+
+-- A looping sound at `parent`, silent until faded in.
+local function loopSound(soundId: string, parent: Instance): Sound
+	local sound = Instance.new("Sound")
+	sound.SoundId = soundId
+	sound.Volume = 0
+	sound.Looped = true
+	sound.RollOffMode = Enum.RollOffMode.Linear
+	sound.RollOffMinDistance = 20
+	sound.RollOffMaxDistance = 140
+	sound.Parent = parent
+	sound:Play()
+	return sound
+end
+
+-- `sound` to `volume` over `seconds`, smoothly.
+local function fadeSound(sound: Sound, volume: number, seconds: number)
+	TweenService:Create(
+		sound,
+		TweenInfo.new(math.max(seconds, 0.05), Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+		{ Volume = volume }
+	):Play()
+end
+
+-- Loaded ahead, so the first cast's sounds are not late (as Sound
+-- instances: a bare id is fetched as an image and fails).
+task.spawn(function()
+	local sounds: { Instance } = {}
+	for _, soundId in { CAST_SOUND_ID, EXTRA_CAST_SOUND_ID, AMBIENCE_SOUND_ID, HEAL_LOOP_SOUND_ID, JUTSU_SOUND_ID } do
+		local sound = Instance.new("Sound")
+		sound.SoundId = soundId
+		table.insert(sounds, sound)
+	end
+	pcall(function()
+		ContentProvider:PreloadAsync(sounds)
+	end)
+end)
 
 return function(player: Player, preload: boolean?, cframe: CFrame?)
 	if preload then
@@ -288,13 +502,9 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 	end
 	local releasePose = holdCastPose(character, data.castAnimation)
 
-	local sound = ReplicatedStorage.GameAssets.Sounds:FindFirstChild(data.castSound)
-	if sound and sound:IsA("Sound") then
-		local copy = sound:Clone()
-		copy.Parent = root
-		copy:Play()
-		GameClock.Debris(copy, 4)
-	end
+	playSound(CAST_SOUND_ID, CAST_SOUND_VOLUME, root)
+	playSound(EXTRA_CAST_SOUND_ID, EXTRA_CAST_SOUND_VOLUME, root)
+	playJutsuSound(root)
 
 	local folder = Instance.new("Folder")
 	folder.Name = "SanctuaryOfLife"
@@ -346,11 +556,10 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 	end
 
 	--[ The floor: the heal circle at the real radius, and its motes ]--
+	-- (The green ring, floor disc and heal ripples went 2026-12-08: they
+	-- were placeholders under the sigil. The disc, unseen, carries the
+	-- motes.)
 	local flat = CFrame.Angles(0, 0, math.rad(90))
-	local ring = part("Ring", Enum.PartType.Cylinder, CONFIG.chakra, 1)
-	ring.Size = Vector3.new(0.12, radius * 2, radius * 2)
-	ring.CFrame = CFrame.new(floorAt) * flat
-	ring.Parent = folder
 	local disc = part("Floor", Enum.PartType.Cylinder, CONFIG.chakraDeep, 1)
 	disc.Size = Vector3.new(0.08, radius * 2 - 0.4, radius * 2 - 0.4)
 	disc.CFrame = CFrame.new(floorAt) * flat * CFrame.new(-0.03, 0, 0)
@@ -373,42 +582,122 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 	motes.Rate = 0
 	motes.Parent = disc
 
-	--[ 1 ACTIVATION: the impact, and the seal ]--
+	--[ 1 ACTIVATION: the impact, and the sigil ]--
+	-- THE SIGIL (2026-12-07, the artist's): GameAssets.VFX.HealingJutsu.Aura
+	-- in place of the black seal, scaled out to the heal radius, fading in
+	-- on the impact and turning slowly. Its FallingFlowers / FallingLeaves /
+	-- FallingLeaves2 rose off the floor as authored: they are moved to a
+	-- disc FALL_HEIGHT above it here and drift down, tumbling, every which
+	-- way. (The black seal of strokes before.)
 	local sealAt = CFrame.new(floorAt + Vector3.new(0, SEAL_LIFT, 0))
-	local strokes: { { part: Part, offset: CFrame } } = {}
-	local function sealStroke(length: number, width: number, offset: Vector3, angle: number, delay: number)
-		local stroke = part("Seal", Enum.PartType.Block, CONFIG.seal, 1)
-		stroke.Material = Enum.Material.SmoothPlastic
-		stroke.Size = Vector3.new(length, 0.06, width)
-		local placed = CFrame.new(offset) * CFrame.Angles(0, angle, 0)
-		stroke.CFrame = sealAt * placed
-		stroke.Parent = folder
-		table.insert(strokes, { part = stroke, offset = placed })
-		later(CONFIG.activationSeconds + delay, function()
-			TweenService:Create(stroke, FADE, { Transparency = SEAL_TRANSPARENCY }):Play()
+	local sigil: BasePart? = nil
+	local sky: BasePart? = nil
+	local sigilTargets: { any } = {}
+	local sigilBase: CFrame? = nil
+	-- The sigil's outer ring (studs), for the green fill.
+	local fillRadius = radius
+	local jutsuAssets = ReplicatedStorage.GameAssets.VFX:FindFirstChild(ASSET_FOLDER)
+	local auraTemplate = jutsuAssets and jutsuAssets:FindFirstChild("Aura")
+	if auraTemplate and auraTemplate:IsA("BasePart") then
+		local scale = radius * 2 / math.max(auraTemplate.Size.X, 1)
+		local copy = inertCopy(auraTemplate, scale)
+		copy.CFrame = sealAt + Vector3.new(0, SIGIL_LIFT, 0)
+		local fallers = inertCopy(auraTemplate, scale)
+		fallers.Name = "FallingFrom"
+		fallers.CFrame = sealAt + Vector3.new(0, FALL_HEIGHT, 0)
+		for _, child in fallers:GetChildren() do
+			if not (child:IsA("ParticleEmitter") and string.sub(child.Name, 1, 7) == "Falling") then
+				child:Destroy()
+			end
+		end
+		for _, child in copy:GetChildren() do
+			if child:IsA("ParticleEmitter") and string.sub(child.Name, 1, 7) == "Falling" then
+				child:Destroy()
+			end
+		end
+		for _, descendant in copy:GetDescendants() do
+			if descendant:IsA("ParticleEmitter") and descendant.Name == CIRCLE_EMITTER then
+				descendant.Texture = CIRCLE_TEXTURE_NO_TEXT
+				fillRadius = descendant.Size.Keypoints[1].Value * CIRCLE_RING_SHARE
+			end
+		end
+		for _, emitter in fallers:GetChildren() do
+			if emitter:IsA("ParticleEmitter") then
+				emitter.EmissionDirection = Enum.NormalId.Bottom
+				emitter.Speed = NumberRange.new(0.5, 2)
+				emitter.Acceleration = Vector3.new(0, -FALL_ACCELERATION, 0)
+				emitter.Drag = FALL_DRAG
+				emitter.SpreadAngle = Vector2.new(FALL_SPREAD, FALL_SPREAD)
+				emitter.Rotation = NumberRange.new(0, 360)
+				emitter.RotSpeed = NumberRange.new(-FALL_SPIN, FALL_SPIN)
+				emitter.Lifetime = NumberRange.new(FALL_LIFETIME * 0.8, FALL_LIFETIME * 1.2)
+				emitter.LockedToPart = false
+				emitter.Rate *= FALL_RATE_SHARE
+			end
+		end
+		for _, descendant in copy:GetDescendants() do
+			if
+				descendant:IsA("ParticleEmitter")
+				and descendant.Orientation == Enum.ParticleOrientation.VelocityPerpendicular
+			then
+				descendant.ZOffset = math.max(descendant.ZOffset, SIGIL_Z_OFFSET)
+			end
+		end
+		sigilBase = copy.CFrame
+		brightenGlow(copy)
+		sigilTargets = vfxFade.capture(copy)
+		vfxFade.capture(fallers, sigilTargets)
+		vfxFade.apply(sigilTargets, 0)
+		copy.Parent = folder
+		fallers.Parent = folder
+		sigil = copy
+		sky = fallers
+		-- Only once the lotus has fully bloomed (2026-12-09, the user's
+		-- call; at the activation, 0.4 s in, before).
+		task.spawn(vfxFade.run, sigilTargets, 0, 1, SIGIL_SLOW_FADE_SECONDS)
+	end
+	-- The green fill inside the sigil's ring (FILL_TEXTURE), in with the
+	-- sigil from the cast (after it, for an hour on 2026-12-11).
+	local fillHolder = part("Fill", Enum.PartType.Block, FILL_COLOR, 1)
+	fillHolder.Size = Vector3.new(fillRadius * 2, 0.05, fillRadius * 2)
+	fillHolder.CFrame = CFrame.new(floorAt + Vector3.new(0, FILL_LIFT, 0))
+	fillHolder.Parent = folder
+	local fill = Instance.new("Decal")
+	fill.Face = Enum.NormalId.Top
+	fill.Texture = FILL_TEXTURE
+	fill.Color3 = FILL_COLOR
+	fill.Transparency = 1
+	fill.Parent = fillHolder
+	-- Heal-tick pulses wait for the fade-in (a tween on the same
+	-- property would cut it short) and stop for the fade-out.
+	local fillSteady = false
+	local fillGone = false
+	local fillIn = TweenService:Create(
+		fill,
+		TweenInfo.new(SIGIL_SLOW_FADE_SECONDS, Enum.EasingStyle.Sine, Enum.EasingDirection.Out),
+		{ Transparency = FILL_TRANSPARENCY }
+	)
+	fillIn.Completed:Once(function(state)
+		fillSteady = state == Enum.PlaybackState.Completed and not fillGone
+	end)
+	fillIn:Play()
+	-- The ambience from the cast, and the heal hum as the sigil shows; both
+	-- on the sigil (the cast's floor without one), gone with the folder.
+	local soundHome: Instance = sigil or folder
+	if not sigil then
+		local holder = Instance.new("Attachment")
+		holder.WorldPosition = sealAt.Position
+		holder.Parent = workspace.Terrain
+		folder.Destroying:Once(function()
+			holder:Destroy()
 		end)
+		soundHome = holder
 	end
-	local function sealRing(reach: number, count: number, width: number, delay: number)
-		for index = 1, count do
-			local angle = index / count * math.pi * 2
-			local out = Vector3.new(math.cos(angle), 0, math.sin(angle))
-			local length = 2 * reach * math.sin(math.pi / count) * SEAL_STROKE_SHARE
-			sealStroke(length, width, out * reach, -angle + math.pi / 2, delay)
-		end
-	end
-	sealRing(radius * 0.26, 10, 0.34, 0)
-	sealRing(radius * 0.5, 16, 0.34, 0.08)
-	sealRing(radius * 0.74, 24, 0.4, 0.16)
-	for spoke = 1, 8 do
-		local angle = spoke / 8 * math.pi * 2
-		local out = Vector3.new(math.cos(angle), 0, math.sin(angle))
-		-- Script between the rings: short strokes of uneven length.
-		for line = 1, 3 do
-			local length = radius * (0.05 + 0.03 * ((spoke + line) % 3))
-			sealStroke(length, 0.3, out * radius * (0.3 + 0.05 * line), -angle + math.pi / 2, 0.04 + 0.03 * line)
-		end
-		sealStroke(radius * 0.18, 0.32, out * radius * 0.62, -angle, 0.12)
-	end
+	local ambience = loopSound(AMBIENCE_SOUND_ID, soundHome)
+	fadeSound(ambience, AMBIENCE_VOLUME, AMBIENCE_FADE_IN_SECONDS)
+	local healLoop = loopSound(HEAL_LOOP_SOUND_ID, soundHome)
+	-- The hum comes with the sigil.
+	fadeSound(healLoop, HEAL_LOOP_VOLUME, SIGIL_SLOW_FADE_SECONDS)
 
 	local impact = part("Impact", Enum.PartType.Block, CONFIG.chakra, 1)
 	impact.Size = Vector3.one * 0.4
@@ -416,24 +705,8 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 	impact.Parent = folder
 	local impactBurst = burst(impact, SPARK_TEXTURE, CONFIG.chakra, 0.9, 16, 0.6, 4)
 	impactBurst.LightEmission = 1
-	-- A ring out from the middle to `reach` studs, fading as it goes.
-	local function ripple(reach: number, transparency: number)
-		local wave = part("Ripple", Enum.PartType.Cylinder, CONFIG.chakra, transparency)
-		wave.Size = Vector3.new(0.05, 1, 1)
-		wave.CFrame = sealAt * flat
-		wave.Parent = folder
-		TweenService:Create(
-			wave,
-			TweenInfo.new(CONFIG.rippleSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-			{ Size = Vector3.new(0.05, reach * 2, reach * 2), Transparency = 1 }
-		):Play()
-		GameClock.Debris(wave, CONFIG.rippleSeconds + 0.05)
-	end
 	later(CONFIG.activationSeconds, function()
 		impactBurst:Emit(26)
-		ripple(radius * 0.6, 0.3)
-		TweenService:Create(ring, FADE, { Transparency = RING_TRANSPARENCY }):Play()
-		TweenService:Create(disc, FADE, { Transparency = 0.9 }):Play()
 	end)
 
 	--[ 2 ROOTS ]--
@@ -564,10 +837,17 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 	-- When it ends (GameClock.Now).
 	local endedAt: number? = nil
 	local lotusBloomed = false
-	local openEnds = CONFIG.lotusStartSeconds
-		+ CONFIG.lotusPetalsAt
-		+ CONFIG.lotusOpenSeconds
-		+ 8 * CONFIG.lotusPetalStaggerSeconds
+	local openEnds = LOTUS_OPEN_ENDS
+	-- The artist's Pulse, out of the lotus PULSE_LEAD_SECONDS before it
+	-- has fully opened (2026-12-08, the user's call: 0.25 s sooner).
+	later(math.max(openEnds - PULSE_LEAD_SECONDS, 0), function()
+		emitVFXPart(ASSET_FOLDER .. "/Pulse", bloom.CFrame, nil, {
+			DefaultEmitCount = 1,
+			Prepare = function(clone: BasePart)
+				brightenGlow(clone)
+			end,
+		})
+	end)
 	later(openEnds, function()
 		lotusBloomed = true
 		petalBurst:Emit(22)
@@ -667,9 +947,9 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 			end
 		end
 		local elapsed = GameClock.Now() - startedAt
-		local spun = sealAt * CFrame.Angles(0, elapsed * CONFIG.sealTurnRate, 0)
-		for _, stroke in strokes do
-			stroke.part.CFrame = spun * stroke.offset
+		local angle = elapsed * SIGIL_TURN_RATE % 360
+		if sigil and sigilBase then
+			sigil.CFrame = sigilBase * CFrame.Angles(0, math.rad(angle), 0)
 		end
 		poseLotus(elapsed, GameClock.Now(), GameClock.Dt(realDt))
 	end)
@@ -701,9 +981,9 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 	local ticks = math.floor(seconds / tick + 0.5)
 	for index = 1, ticks do
 		later(tick * index, function()
-			ring.Transparency = RING_PULSE_TRANSPARENCY
-			TweenService:Create(ring, TweenInfo.new(RING_PULSE_SECONDS), { Transparency = RING_TRANSPARENCY }):Play()
-			ripple(radius, 0.55)
+			if fillSteady then
+				TweenService:Create(fill, pulse, { Transparency = FILL_PULSE_TRANSPARENCY }):Play()
+			end
 			-- Green runs along each root, base to tip.
 			for _, grown in roots do
 				for step, piece in grown.pieces do
@@ -747,13 +1027,17 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 			petalBurst:Emit(26)
 		end
 		lotusLight.Enabled = false
-		-- The seal and the floor fade.
-		local fade = TweenInfo.new(away, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-		for _, stroke in strokes do
-			TweenService:Create(stroke.part, fade, { Transparency = 1 }):Play()
+		-- The sounds fade with it.
+		fadeSound(ambience, 0, away)
+		fadeSound(healLoop, 0, away)
+		-- The sigil fades, and its green fill with it.
+		fillSteady = false
+		fillGone = true
+		TweenService:Create(fill, TweenInfo.new(away), { Transparency = 1 }):Play()
+		if sigil and sky then
+			vfxFade.disableEmitters(sigilTargets)
+			task.spawn(vfxFade.run, sigilTargets, 1, 0, away)
 		end
-		TweenService:Create(ring, fade, { Transparency = 1 }):Play()
-		TweenService:Create(disc, fade, { Transparency = 1 }):Play()
 		-- Everything goes once the last leaves have fallen.
 		GameClock.Delay(away + 1.4, function()
 			folder:Destroy()

@@ -36,11 +36,27 @@ local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
 local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.forEachEnemyInRadius)
 local helpers = require(script.Parent.Lib.gimmickHelpers)
+local WeaponData = require(ReplicatedStorage.Submodules.Core.Shared.Data.WeaponData)
+local relicShots = require(script.Parent.Lib.relicShots)
 local relicTriggers = require(script.Parent.Lib.relicTriggers)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 local ZOMBIE_BOMB = RelicNames["Zombie Bomb"]
 local EVIL_EYE = RelicNames["Korblox Evil Eye"]
+-- Poison arrows where every 4th ranged shot lands (2026-12-07; every 4th
+-- hit, and Poisonous Butterfly's every 5th, earlier the same day).
+local SPIDER = RelicNames["Mechatronic Spider"]
+-- A burst off a miss (the floor, a wall, the end of the range) sweeps
+-- this high, so its arrows meet enemies at their middles.
+local SPIDER_MISS_LIFT = 1.5
+-- An arrow's flight (studs a second) and how close it must pass an enemy.
+-- Its arrows fly the Travelers Bow's own arc (speed, drop and range).
+local SPIDER_ARROW_WEAPON = "Travelers Bow"
+-- A burst off a wall or the floor starts this far off the face it struck
+-- (2026-12-08: on the surface itself every arrow touched it at launch and
+-- ended there, so a wall hit sent none out; backing off toward the
+-- shooter instead still left a wall struck at a glancing angle touching).
+local SPIDER_SURFACE_BACKOFF = 2
 
 -- Rot Eye: about where it floats, in its owner's frame (the client hovers
 -- it on an arc around here, RelicGimmickFXController ROT_EYE_HEIGHT), and
@@ -142,11 +158,149 @@ local function fireLasers(player: Player, target: Model)
 	end
 end
 
+-- MECHATRONIC SPIDER (2026-12-07): ranged SHOTS since its last burst,
+-- and whether the shot just fired is the one that bursts.
+local spiderShots: { [Player]: number } = {}
+local spiderArmed: { [Player]: boolean } = {}
+
+-- Every gun shot, the moment it is fired (from onRangedFire): the count.
+-- The everyShots-th is armed; its RelicTrigger glints once the next shot
+-- is that one.
+local function spiderFire(player: Player)
+	spiderArmed[player] = nil
+	if not helpers.owns(player, SPIDER) then
+		spiderShots[player] = nil
+		relicTriggers.set(player, SPIDER, false)
+		return
+	end
+	local needed = helpers.data(SPIDER, "everyShots", 3)
+	local count = (spiderShots[player] or 0) + 1
+	if count >= needed then
+		count = 0
+		spiderArmed[player] = true
+	end
+	spiderShots[player] = count
+	relicTriggers.set(player, SPIDER, count == needed - 1)
+end
+
+-- Where the armed shot landed, hit or miss (`model`: the enemy it hit, or
+-- nil), it bursts into `darts` poison arrows, evenly round from a random
+-- start (8, a spider's legs; 6 until 2026-12-08). Since 2026-12-07 each is a real shot
+-- (relicShots, kind SpiderArrowShot): the Travelers Bow's arrow, poison
+-- green, flying the bow's own speed and drop, through the enemy it burst
+-- from. Since 2026-12-08 it is LOBBED as the bow lobs a shot with no
+-- target (ProjectileWeapon's ballisticAim): up at the angle that brings
+-- it down on the floor the bow's maxRange out (it left level before and
+-- skimmed into the floor). The first OTHER enemy it flies into takes
+-- dartDamage of the shot's damage (the relic lane) and is Poisoned.
+-- ONE ARROW PER ENEMY (2026-12-08, the user's call): a burst hits each
+-- enemy once; a later arrow of the same burst that reaches it does
+-- nothing.
+
+-- The floor under `point` (or `point` with none).
+local function floorBelow(point: Vector3): Vector3
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore: { Instance } = {}
+	local ignoreInstances = workspace:FindFirstChild("IgnoreInstances")
+	if ignoreInstances then
+		table.insert(ignore, ignoreInstances)
+	end
+	for _, other in game:GetService("Players"):GetPlayers() do
+		if other.Character then
+			table.insert(ignore, other.Character)
+		end
+	end
+	params.FilterDescendantsInstances = ignore
+	local hit = workspace:Raycast(point + Vector3.new(0, 4, 0), Vector3.new(0, -20, 0), params)
+	return if hit then hit.Position else point
+end
+
+-- The launch direction that lands a shot of `speed` under `gravity` on
+-- `target` (the low arc; ProjectileWeapon's ballisticDirection), or nil.
+local function ballisticDirection(origin: Vector3, target: Vector3, speed: number, gravity: number): Vector3?
+	local offset = target - origin
+	local flat = Vector3.new(offset.X, 0, offset.Z)
+	local dx = flat.Magnitude
+	if dx < 1e-3 or speed <= 0 or gravity <= 0 then
+		return nil
+	end
+	local speed2 = speed * speed
+	local disc = speed2 * speed2 - gravity * (gravity * dx * dx + 2 * offset.Y * speed2)
+	if disc < 0 then
+		return nil
+	end
+	local angle = math.atan((speed2 - math.sqrt(disc)) / (gravity * dx))
+	return flat.Unit * math.cos(angle) + Vector3.yAxis * math.sin(angle)
+end
+
+local function spiderBurst(player: Player, position: Vector3, model: Model?, shotDamage: number, normal: Vector3?)
+	if not helpers.owns(player, SPIDER) then
+		return
+	end
+	local root = model and getRoot(model)
+	local center = if root then root.Position else position + Vector3.new(0, SPIDER_MISS_LIFT, 0)
+	if not root then
+		-- Off the face it struck; with none (out of range), back toward the
+		-- shooter.
+		local away = normal
+		if not away or away.Magnitude < 1e-3 then
+			local shooter = player.Character and getRoot(player.Character)
+			local back = if shooter then shooter.Position - center else Vector3.zero
+			back = Vector3.new(back.X, 0, back.Z)
+			away = if back.Magnitude > 1e-3 then back else nil
+		end
+		if away then
+			center = position + away.Unit * SPIDER_SURFACE_BACKOFF + Vector3.new(0, SPIDER_MISS_LIFT, 0)
+		end
+	end
+	local bow: any = WeaponData[SPIDER_ARROW_WEAPON]
+	local reach = (bow and tonumber(bow.maxRange)) or 35
+	local speed = (bow and tonumber(bow.velocity)) or 150
+	local drop = (bow and tonumber(bow.drop)) or 80
+	local darts = math.max(math.floor(helpers.data(SPIDER, "darts", 8)), 1)
+	local damage = shotDamage * helpers.data(SPIDER, "dartDamage", 0.4)
+	local startAngle = math.random() * 2 * math.pi
+	-- The enemies this burst has hit (one arrow each).
+	local struck: { [Model]: boolean } = {}
+	helpers.fx("VenomBurst", if root then center else position, nil, nil, nil, player)
+	for index = 1, darts do
+		local angle = startAngle + (index - 1) * 2 * math.pi / darts
+		local look = Vector3.new(math.sin(angle), 0, math.cos(angle))
+		local aim = ballisticDirection(center, floorBelow(center + look * reach), speed, drop) or look
+		relicShots.fire(
+			player,
+			"SpiderArrowShot",
+			center,
+			aim,
+			SPIDER_ARROW_WEAPON,
+			0,
+			function(_at: Vector3, target: Model?)
+				if not target or target == model or struck[target] then
+					return
+				end
+				local humanoid = target:FindFirstChildOfClass("Humanoid")
+				if not humanoid or humanoid.Health <= 0 then
+					return
+				end
+				struck[target] = true
+				helpers.takeDamage(player, humanoid, damage, false, false, nil, true)
+				helpers.statusService():ApplyStatus(player, target, StatusConditions.Poison)
+			end,
+			true,
+			0,
+			nil,
+			if model then { model :: Instance } else nil
+		)
+	end
+end
+
 --[ Handlers ]--
 
 -- Every gun shot, the moment it is fired: Evil Eye's count. The Nth is
 -- primed.
 function Venom.onRangedFire(player: Player, _origin: Vector3, _direction: Vector3, _weaponName: string)
+	spiderFire(player)
 	eyeShotIsPoison[player] = nil
 	-- A primed shot that missed is over once the NEXT shot leaves (audit
 	-- 2026-11-28): its 1.5 s wait outlasted a bow's 0.65 s between shots,
@@ -173,6 +327,20 @@ end
 -- exactly that arrow green), nil otherwise.
 function Venom.shotTint(player: Player): string?
 	return if eyeShotIsPoison[player] then "Poison" else nil
+end
+
+-- The shot onRangedFire just counted: Mechatronic Spider's armed shot
+-- bursts where it lands.
+function Venom.shotOnLand(
+	player: Player
+): ((position: Vector3, target: Model?, damage: number, normal: Vector3?) -> ())?
+	if not spiderArmed[player] then
+		return nil
+	end
+	spiderArmed[player] = nil
+	return function(position: Vector3, target: Model?, damage: number, normal: Vector3?)
+		spiderBurst(player, position, target, damage, normal)
+	end
 end
 
 -- A gun shot landed: a primed one deals its bonus and Poisons.
@@ -216,6 +384,8 @@ end
 -- The gun was put away (a respawn): the count starts over.
 function Venom.onWeaponStowed(player: Player, lane: string)
 	if lane == "Ranged" then
+		spiderShots[player] = nil
+		spiderArmed[player] = nil
 		eyeShots[player] = nil
 		eyePrimedUntil[player] = nil
 		eyeShotIsPoison[player] = nil
@@ -232,6 +402,8 @@ function Venom.onTick(player: Player)
 end
 
 function Venom.onPlayerRemoved(player: Player)
+	spiderShots[player] = nil
+	spiderArmed[player] = nil
 	lastLaserAt[player] = nil
 	eyeShots[player] = nil
 	eyePrimedUntil[player] = nil

@@ -197,9 +197,9 @@ function GearDrop:_grantInventory(
 		return false
 	end
 
-	-- Armor routes into profile.Inventory.Gear[<slot>] (RunEscrowService
-	-- AddItem banks at pickup since 2026-10-31), so the slot has to be
-	-- present -- reject early rather than bank an entry that cannot route.
+	-- Armor banks into profile.Inventory.Gear[<slot>] (the Run Bag banks
+	-- on the walk-out), so the slot has to be present -- reject early
+	-- rather than carry an entry that cannot route.
 	if gearType == GearTypes.Armor and not armorSlot then
 		warn(
 			("[GearDrop] Armor pickup '%s' missing slot attribute — can't route to a Gear sub-array"):format(
@@ -212,8 +212,8 @@ function GearDrop:_grantInventory(
 	-- An item a PLAYER dropped already exists, so it is restored rather
 	-- than rebuilt: _buildInventoryEntry rolls a fresh quality and
 	-- fresh gear lines every call, which would re-roll the item's stats each
-	-- time it changed hands. Released only once the bank accepts it, so
-	-- a pickup refused by the bag cap leaves the drop intact.
+	-- time it changed hands. Released only once the Run Bag accepts it, so
+	-- a pickup refused by its cap leaves the drop intact.
 	local preserved = GearDropService and GearDropService:GetPreservedEntry(uuid)
 	if preserved then
 		if not RunEscrowService:AddItem(player, preserved) then

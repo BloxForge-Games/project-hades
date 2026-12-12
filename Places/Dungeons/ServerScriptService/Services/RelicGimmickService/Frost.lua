@@ -10,9 +10,9 @@
 	                      for as long as you hold the relic. Every
 	                      `breathInterval` it fires a frost orb that HOMES on
 	                      the nearest enemy in range (2026-11-05: its blast on
-	                      each Spell left). It bursts (`orbRadius`), Chills,
-	                      and deals `chilledMultiplier` x to an enemy already
-	                      Chilled.
+	                      each Spell left). It bursts (`orbRadius`) and
+	                      Chills; the same damage to every enemy (its bonus
+	                      on a Chilled one left on 2026-12-03).
 	  Icy Arctic Fowl     BLIZZARD (2026-11-05; a Spell's hits only before):
 	                      every ARCANE hit of yours -- a spell, the wyrm, a
 	                      Frost Zone, an Ice Arrow, a Paintball -- sends a
@@ -40,8 +40,8 @@
 	                      along its aim (Lib/relicShots, no homing): the
 	                      first mob it flies into takes per-level relic
 	                      damage and a Chill; a wall stops it for nothing.
-	                      An arrow that damages a mob also restores
-	                      `manaFraction` of max Mana, once (2026-11-05).
+	                      (It restored 5% Mana a hit, 2026-11-05 to
+	                      2026-12-08.)
 
 	The clients draw everything (helpers.fx); the server only aims, waits
 	out each flight and lands the hits where the packet said they land.
@@ -75,6 +75,8 @@ local ICE_ARROW_DELAY = 0.1
 local ICE_ARROW_SPEED_SCALE = 0.6
 local STAFF = RelicNames["Korblox Mage Staff"]
 local AZURE = RelicNames["Staff of Azure Ever Ice"]
+-- Ice Nova on Arcane takedowns (2026-12-07).
+local SPELL_BOOK = RelicNames["Korblox Spell Book"]
 
 -- Frost Wyrm: where its orbs start in its caster's frame (about where
 -- the client's wyrm floats) and its reach.
@@ -191,7 +193,6 @@ local function fireOrb(player: Player, root: BasePart)
 	local speed = helpers.data(WYRM, "orbSpeed", 55)
 	local radius = helpers.data(WYRM, "orbRadius", 5)
 	local damage = helpers.levelDamage(player, helpers.data(WYRM, "damagePerLevel", 15))
-	local chilledMultiplier = helpers.data(WYRM, "chilledMultiplier", 2)
 	-- Duration is only the client's estimate; both sides home the same way.
 	helpers.fx(
 		"FrostOrb",
@@ -215,12 +216,12 @@ local function fireOrb(player: Player, root: BasePart)
 			local gap = aim - position
 			local step = speed * deltaTime
 			if gap.Magnitude <= step + ORB_CONTACT_STUDS then
-				burstAt(player, aim, radius, damage, true, chilledMultiplier)
+				burstAt(player, aim, radius, damage, true)
 				return
 			end
 			position += gap.Unit * step
 			if GameClock.Now() - launched >= ORB_MAX_SECONDS then
-				burstAt(player, position, radius, damage, true, chilledMultiplier)
+				burstAt(player, position, radius, damage, true)
 				return
 			end
 		end
@@ -231,7 +232,7 @@ end
 
 local function spawnField(player: Player, position: Vector3)
 	local ground = snapToGround(position, { mapOnly = true }) or position
-	local radius = helpers.data(AZURE, "zoneRadius", 12)
+	local radius = helpers.data(AZURE, "zoneRadius", 14.4)
 	local seconds = helpers.data(AZURE, "zoneSeconds", 5)
 	local chillEvery = helpers.data(AZURE, "chillEvery", 2)
 	local damage = helpers.levelDamage(player, helpers.data(AZURE, "damagePerLevel", 15))
@@ -318,17 +319,6 @@ end
 
 --[ Ice Arrow ]--
 
--- An Ice Arrow that damaged a mob restores manaFraction of max Mana.
-local function restoreCrossbowMana(player: Player)
-	local arcaneService = helpers.service("ArcaneService")
-	local data = arcaneService:GetPlayerArcaneData(player)
-	if not data or not data.maxMana or data.mana >= data.maxMana then
-		return
-	end
-	local fraction = helpers.data(CROSSBOW, "manaFraction", 0.05)
-	arcaneService:SetPlayerArcaneData(player, math.min(data.mana + data.maxMana * fraction, data.maxMana), data.maxMana)
-end
-
 -- The arrow landed on `target` (nil: a wall, or the end of its range):
 -- damagePerLevel x the Power factor on the relic lane (2026-11-02; a share
 -- of the hit on the gun lane before), then a Chill outright.
@@ -342,10 +332,6 @@ local function iceArrowHit(player: Player, target: Model?)
 	-- Forbidden Box raise it, and it calls Icy Arctic Fowl's shard.
 	helpers.takeDamage(player, humanoid, damage, true, false, false)
 	helpers.statusService():ApplyStatus(player, target, StatusConditions.Chill, true)
-	-- One arrow, one target: the Mana is paid once.
-	if damage > 0 then
-		restoreCrossbowMana(player)
-	end
 end
 
 --[ Handlers ]--
@@ -441,10 +427,13 @@ function Frost.onAttackHit(player: Player, model: Model, isMagic: boolean)
 	flyShard(player, sent, from, targetRoot, radius, damage)
 end
 
--- The Frost Zone lands where the spell's first hit struck, whether or not
--- that hit killed the enemy (`hitAt`, 2026-11-28: a killing hit used to
--- leave no zone, the body and its root already gone).
-function Frost.onSpellHit(player: Player, vfxName: string, model: Model, hitAt: Vector3?)
+-- THE FROST ZONE LANDS WHERE THE SPELL LANDED (2026-12-04, the user's
+-- call): on the spell's impact (`impactAt`: a blast's centre, the point
+-- its projectile struck, a vortex's heart, the Water Dragon's explosion),
+-- not on the enemy it hit. Still only once a cast and only when the cast
+-- hit something. Until then it went on the first enemy hit (on `hitAt`
+-- since 2026-11-28, where it stood, so a killing hit still left one).
+function Frost.onSpellHit(player: Player, vfxName: string, model: Model, hitAt: Vector3?, impactAt: (Vector3 | false)?)
 	local pending = pendingFields[player]
 	if not pending or not pending[vfxName] then
 		return
@@ -455,8 +444,12 @@ function Frost.onSpellHit(player: Player, vfxName: string, model: Model, hitAt: 
 		pendingFields[player] = nil
 		return
 	end
+	-- A hit on the way to the impact (impactAt false) keeps the zone owed.
+	if impactAt == false then
+		return
+	end
 	local root = getRoot(model)
-	local position = if root then root.Position else hitAt
+	local position = impactAt or (if root then root.Position else hitAt)
 	if position then
 		pending[vfxName] = nil
 		spawnField(player, position)
@@ -501,6 +494,27 @@ function Frost.onTick(player: Player)
 		wyrm.expiresAt = GameClock.Now() + WYRM_KEEPALIVE_SECONDS
 		helpers.fx("WyrmSummon", glyphRoot.Position, nil, nil, WYRM_KEEPALIVE_SECONDS, player)
 	end
+end
+
+-- KORBLOX SPELL BOOK (2026-12-07): a takedown whose last hit was Arcane
+-- Damage bursts into an Ice Nova where the enemy fell: every enemy within
+-- novaRadius takes damagePerLevel x level (since 2026-12-08; relic-lane
+-- damage, not Arcane, so a Nova's kills never set off more Novas through
+-- it) and is Chilled, and the owner gets manaFraction of max Mana back.
+function Frost.onTakedown(player: Player, _model: Model, position: Vector3, lastHitKind: string?)
+	if lastHitKind ~= "Arcane" or not helpers.owns(player, SPELL_BOOK) then
+		return
+	end
+	local radius = helpers.data(SPELL_BOOK, "novaRadius", 15)
+	helpers.fx("IceNova", position, nil, radius, nil, player)
+	local damage = helpers.levelDamage(player, helpers.data(SPELL_BOOK, "damagePerLevel", 15))
+	local statusService = helpers.statusService()
+	helpers.hitBreakables(player, position, radius)
+	forEachEnemyInRadius(position, radius, function(model: Model, humanoid: Humanoid)
+		helpers.takeDamage(player, humanoid, damage, false, false, false, true)
+		statusService:ApplyStatus(player, model, StatusConditions.Chill)
+	end)
+	helpers.restoreMana(player, helpers.data(SPELL_BOOK, "manaFraction", 0.05))
 end
 
 function Frost.onPlayerRemoved(player: Player)

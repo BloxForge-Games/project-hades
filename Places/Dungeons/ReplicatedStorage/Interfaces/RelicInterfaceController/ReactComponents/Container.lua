@@ -18,6 +18,10 @@ local ItemRarity = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ItemRa
 local getRelicDescription = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Relic.getRelicDescription)
 local tweenGui = require(ReplicatedStorage.Submodules.Core.Shared.Functions.UI.tweenGui)
 local ShineRing = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.ShineRing)
+local RarityColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.RarityColors)
+local getItemDescription = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.getItemDescription)
+local getItemImageId = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.getItemImageId)
+local uiSound = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.uiSound)
 
 local localPlayer = Players.LocalPlayer
 
@@ -81,11 +85,14 @@ end
 -- 0.484 when the panel was a 3 x 5 grid) and slides in from 0.04 left.
 -- Both take the panel's EXTRA width in pixels (every column past the
 -- first, 2026-11-12), so the card always clears the panel's edge.
+-- Their height on the screen is DESCRIPTION_Y, set below once the panel's
+-- own height is known: the card's plate starts level with the panel's top.
+local DESCRIPTION_Y = 0.372
 local function descriptionHiddenPosition(extra: number): UDim2
-	return UDim2.new(0.34, extra, 0.372, 0)
+	return UDim2.new(0.34, extra, DESCRIPTION_Y, 0)
 end
 local function descriptionShownPosition(extra: number): UDim2
-	return UDim2.new(0.38, extra, 0.372, 0)
+	return UDim2.new(0.38, extra, DESCRIPTION_Y, 0)
 end
 -- The appear: the slide keeps its quick-then-settle Quint, but the fade
 -- rides a Sine curve -- a Quint fade front-loads two thirds of the
@@ -103,14 +110,81 @@ local function containerHiddenPosition(extra: number): UDim2
 	return UDim2.new(0.38, -extra, 0.5, 0)
 end
 
--- The relic list's share of the screen height, and one column's step
--- (box 0.14 + gap 0.045) as a share of the list's height: an extra
--- column is exactly as far from the last as the boxes are from each
--- other down a column.
-local LIST_HEIGHT = 0.512406
-local COLUMN_STEP = 0.185
+-- THE PANEL IS FITTED TO THE GRID (2026-12-04: two columns of four, see
+-- RelicListFragment). Everything here is a share of the screen's HEIGHT,
+-- so the boxes, the gaps and the margin round them are the same on every
+-- screen: the list's height, one column's step (a box and a gap), and the
+-- margin between the grid and the panel's edge, on all four sides.
+-- (Until then the panel was a slim strip 0.095 of the screen's WIDTH,
+-- widened by a column's pixels for each column past the first; its width
+-- is all pixels now, and `extra` below is what it differs from that old
+-- strip by, so the card and the slide that are placed from it still clear
+-- its edge.)
+local LIST_HEIGHT = RelicListFragment.ListHeight
+local COLUMN_STEP = RelicListFragment.BoxSide + RelicListFragment.BoxSpacingX
+local PANEL_MARGIN = 0.03
+local PANEL_HEIGHT = LIST_HEIGHT + PANEL_MARGIN * 2
+-- The panel's centre down the screen, and the description card's height
+-- and how far below the card's own top edge its visible plate starts
+-- (both as shares of the screen's height; the plate is inset inside the
+-- card's CanvasGroup). From them, where the card's centre goes so that
+-- THE PLATE'S TOP IS LEVEL WITH THE PANEL'S (2026-12-04; a fixed 0.372
+-- before, which sat above the shorter panel).
+local PANEL_CENTER_Y = 0.499879
+local DESCRIPTION_HEIGHT = 0.291
+local DESCRIPTION_PLATE_INSET = 0.0165
+DESCRIPTION_Y = PANEL_CENTER_Y - PANEL_HEIGHT / 2 + DESCRIPTION_HEIGHT / 2 - DESCRIPTION_PLATE_INSET
+-- The old strip's width, as a share of the screen's width: the panel's
+-- left edge and every `extra`-relative position are still measured from it.
+local PANEL_BASE_WIDTH = 0.095
 -- How the panel widens (or narrows) when a column opens (or empties).
 local GROW_INFO = TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+-- THE TABS (2026-12-08): RELICS and BAG (the Run Bag's gear), two pills
+-- on top of the panel, as wide as it, TAB_HEIGHT of the screen's height
+-- and TAB_GAP above its top edge. The tab with something unseen wears the
+-- red "!" pip the toolbar's C button does.
+local TAB_HEIGHT = 0.045
+local TAB_GAP = 0.012
+local TAB_ACTIVE_COLOR = Color3.fromRGB(45, 70, 90)
+local TAB_IDLE_COLOR = Color3.fromRGB(20, 31, 40)
+local TAB_ACTIVE_TEXT = Color3.new(1, 1, 1)
+local TAB_IDLE_TEXT = Color3.fromRGB(150, 165, 180)
+local TAB_FONT = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+local GEAR_LEVEL_COLOR = "#AAB4C0"
+
+-- The "!" pip in a tab's corner.
+local function tabPip(visible: boolean)
+	return React.createElement("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = Color3.fromRGB(255, 102, 102),
+		Position = UDim2.fromScale(0.96, 0.08),
+		Size = UDim2.fromScale(0.7, 0.7),
+		SizeConstraint = Enum.SizeConstraint.RelativeYY,
+		Visible = visible,
+		ZIndex = 25,
+	}, {
+		UICorner = React.createElement("UICorner", {
+			CornerRadius = UDim.new(1, 0),
+		}),
+		UIStroke = React.createElement("UIStroke", {
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+			Color = Color3.fromRGB(22, 22, 22),
+			Thickness = 1.5,
+		}),
+		TextLabel = React.createElement("TextLabel", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			FontFace = TAB_FONT,
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromScale(0.85, 0.85),
+			Text = "!",
+			TextColor3 = Color3.new(1, 1, 1),
+			TextScaled = true,
+			ZIndex = 26,
+		}),
+	})
+end
 
 local taskConnection = nil
 
@@ -125,6 +199,16 @@ local function Container(props: any)
 	-- (the two events cannot run at once), but tracked separately so each
 	-- button only ever answers to its own event.
 	local reforgeMode, setReforgeMode = React.useState(false)
+	-- "Relics" or "Bag" (the Run Bag's gear, 2026-12-08).
+	local tab, setTab = React.useState("Relics")
+	local unseen = props.unseen or {}
+	local function showTab(newTab: string)
+		if newTab == tab then
+			return
+		end
+		setSelectedRelic(nil)
+		setTab(newTab)
+	end
 	-- The tray has no toggle of its own since 2026-10-31: the toolbar's C
 	-- button and the C key open it (RelicInterfaceController.Toggle), and
 	-- the controller refuses while the player is downed or in a cutscene.
@@ -139,7 +223,12 @@ local function Container(props: any)
 	-- DROP is live whenever no event session owns the row and the selected
 	-- relic is not Cursed (a curse is the price of its payoff, so it is the
 	-- one thing you cannot shed). Greyed like the others when it is not.
-	local selectedRelicName = descriptionSelectedRelic and descriptionSelectedRelic.name
+	-- The Bag tab's selection carries its escrow entry (`gear`).
+	local selectedGear = descriptionSelectedRelic and descriptionSelectedRelic.gear
+	local gearItem = if type(selectedGear) == "table" and type(selectedGear.item) == "table"
+		then selectedGear.item
+		else nil
+	local selectedRelicName = if gearItem then nil else descriptionSelectedRelic and descriptionSelectedRelic.name
 	local selectedIsCursed = selectedRelicName ~= nil
 		and RelicData[selectedRelicName] ~= nil
 		and RelicData[selectedRelicName].rarity == ItemRarity.Cursed
@@ -163,9 +252,16 @@ local function Container(props: any)
 	-- first. `extraWidth` is the binding the panel and list are drawn
 	-- from; it tweens to `extra` so the panel widens smoothly.
 	local screenHeight, setScreenHeight = React.useState(0)
+	local screenWidth, setScreenWidth = React.useState(0)
 	local columns = RelicListFragment.ColumnsFor(relicData)
-	local columnWidth = math.floor(screenHeight * LIST_HEIGHT * COLUMN_STEP + 0.5)
-	local extra = (columns - 1) * columnWidth
+	local columnWidth = math.floor(screenHeight * COLUMN_STEP + 0.5)
+	-- The panel's whole width in pixels: its columns (the last one's gap is
+	-- not drawn) and a margin each side. `extra` is that less the old
+	-- strip's width (it can be negative on a very wide screen).
+	local panelWidth = columns * columnWidth
+		- math.floor(screenHeight * RelicListFragment.BoxSpacingX + 0.5)
+		+ math.floor(screenHeight * PANEL_MARGIN * 2 + 0.5)
+	local extra = if screenHeight > 0 then panelWidth - math.floor(screenWidth * PANEL_BASE_WIDTH + 0.5) else 0
 	local extraWidth, setExtraWidth = React.useBinding(extra)
 
 	local containerRef = React.useRef(nil)
@@ -190,6 +286,7 @@ local function Container(props: any)
 		end
 		local function measure()
 			setScreenHeight(frame.AbsoluteSize.Y)
+			setScreenWidth(frame.AbsoluteSize.X)
 		end
 		measure()
 		local connection = frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(measure)
@@ -237,7 +334,20 @@ local function Container(props: any)
 				card.Position = descriptionHiddenPosition(extra)
 			end
 		else
-			container.Position = containerHiddenPosition(extra)
+			-- THROUGH tweenGui, overriding (2026-12-04): on join the tray is
+			-- already sliding to its parked pose when the screen is first
+			-- measured and the panel's width becomes known. A plain write
+			-- here was undone by that slide, which ended at the pose for a
+			-- panel of no extra width: the tray poked out of the screen's
+			-- left edge until it was opened and closed once.
+			tweenGui.position(
+				container,
+				containerHiddenPosition(extra),
+				Enum.EasingDirection.Out,
+				Enum.EasingStyle.Quint,
+				0.05,
+				true
+			)
 			card.Position = descriptionHiddenPosition(extra)
 		end
 	end, { extra })
@@ -307,12 +417,33 @@ local function Container(props: any)
 
 	-- Reports every open / close upward (the toggle button flips `visible`
 	-- without firing any signal, so this is the one place that sees all
-	-- of them).
+	-- of them). OPENING lands on the Bag when only the Bag has something
+	-- new; the Merchant's and the Forge's sessions are relic business.
 	React.useEffect(function()
+		if visible then
+			if sellMode or reforgeMode then
+				showTab("Relics")
+			elseif unseen.Bag and not unseen.Relics then
+				showTab("Bag")
+			end
+		end
 		if props.onVisibilityChanged then
 			props.onVisibilityChanged(visible)
 		end
 	end, { visible })
+
+	React.useEffect(function()
+		if sellMode or reforgeMode then
+			showTab("Relics")
+		end
+	end, { sellMode, reforgeMode })
+
+	-- The tab on screen while open clears its pip (the controller's state).
+	React.useEffect(function()
+		if visible and props.onTabShown then
+			props.onTabShown(tab)
+		end
+	end, { visible, tab, unseen[tab] } :: { any })
 
 	React.useEffect(function()
 		selectedRelicRef.current = selectedRelic
@@ -438,9 +569,32 @@ local function Container(props: any)
 	-- "(N × PlayerLevel)" formula text. Static relics fall back to
 	-- RelicData[name].description unchanged.
 	local descriptionText = ""
-	if descriptionSelectedRelic and RelicData[descriptionSelectedRelic.name] then
+	if gearItem then
+		-- A gear piece: its level, then its line (the stats wait for the bank).
+		descriptionText = string.format(
+			'<font color="%s">Level %d</font>\n%s',
+			GEAR_LEVEL_COLOR,
+			tonumber(gearItem.level) or 1,
+			getItemDescription(gearItem.name)
+		)
+	elseif descriptionSelectedRelic and RelicData[descriptionSelectedRelic.name] then
 		descriptionText = getRelicDescription(localPlayer, descriptionSelectedRelic.name) or ""
 	end
+	local cardRarity: string = if gearItem
+		then tostring(gearItem.rarity or "")
+		elseif
+			descriptionSelectedRelic and RelicData[descriptionSelectedRelic.name]
+		then RelicData[descriptionSelectedRelic.name].rarity
+		else ""
+	local cardRarityColor: Color3 = if gearItem
+		then RarityColors:Get(gearItem.rarity)
+		elseif
+			descriptionSelectedRelic and RelicData[descriptionSelectedRelic.name]
+		then RelicData[descriptionSelectedRelic.name].color
+		else Color3.fromRGB(255, 255, 255)
+	local cardName: string = if gearItem
+		then tostring(gearItem.name or "")
+		else descriptionSelectedRelic and descriptionSelectedRelic.name or ""
 
 	-- The shared description size (see DESCRIPTION_REFERENCE_RELIC): the
 	-- reference card's fit, or this card's if it is the longer one. Re-run
@@ -522,7 +676,7 @@ local function Container(props: any)
 
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = descriptionShownPosition(extraRef.current),
-			Size = UDim2.fromScale(0.424019, 0.291),
+			Size = UDim2.fromScale(0.424019, DESCRIPTION_HEIGHT),
 			BackgroundTransparency = 1,
 		}, {
 			-- Sinks clicks on the card's empty space so they do not reach
@@ -601,14 +755,8 @@ local function Container(props: any)
 					AnchorPoint = Vector2.new(0.5, 0.5),
 					Position = UDim2.fromScale(0.348, 0.291),
 					Size = UDim2.fromScale(0.168, 0.09),
-					Text = descriptionSelectedRelic
-							and RelicData[descriptionSelectedRelic.name]
-							and RelicData[descriptionSelectedRelic.name].rarity
-						or "",
-					TextColor3 = descriptionSelectedRelic
-							and RelicData[descriptionSelectedRelic.name]
-							and RelicData[descriptionSelectedRelic.name].color
-						or Color3.fromRGB(255, 255, 255),
+					Text = cardRarity,
+					TextColor3 = cardRarityColor,
 					TextScaled = true,
 					BackgroundTransparency = 1,
 					FontFace = Font.new(
@@ -641,7 +789,7 @@ local function Container(props: any)
 					AnchorPoint = Vector2.new(0.5, 0.5),
 					Position = UDim2.fromScale(0.587, 0.186),
 					Size = UDim2.fromScale(0.646, 0.1),
-					Text = descriptionSelectedRelic and descriptionSelectedRelic.name or "",
+					Text = cardName,
 					TextColor3 = Color3.fromRGB(255, 255, 255),
 					TextScaled = true,
 					BackgroundTransparency = 1,
@@ -666,6 +814,9 @@ local function Container(props: any)
 					RelicEntryContainer = React.createElement(RelicEntryContainer, {
 						relicName = descriptionSelectedRelic and descriptionSelectedRelic.name or "",
 						count = descriptionSelectedRelic and descriptionSelectedRelic.count or 0,
+						item = if gearItem
+							then { image = getItemImageId(gearItem.name), rarity = gearItem.rarity }
+							else nil,
 					}),
 				}),
 
@@ -731,6 +882,17 @@ local function Container(props: any)
 							if not dropLive then
 								return -- greyed; inert
 							end
+							-- A Bag piece: onto the floor by the player (RunEscrowService).
+							if gearItem then
+								local uuid = gearItem.uuid
+								if type(uuid) == "string" and props.onDropGear then
+									task.spawn(function()
+										props.onDropGear(uuid)
+									end)
+									setSelectedRelic(nil)
+								end
+								return
+							end
 							local relicName = descriptionSelectedRelic and descriptionSelectedRelic.name
 							if relicName and props.onDropRelic then
 								task.spawn(function()
@@ -769,6 +931,8 @@ local function Container(props: any)
 						),
 						LayoutOrder = 2,
 						Size = UDim2.fromScale(0.46, 0.739654),
+						-- Relics only: gear is not reforged.
+						Visible = gearItem == nil,
 						Text = if reforgeMode then "Reforge" else "???",
 						TextColor3 = if reforgeMode
 							then Color3.fromRGB(24, 60, 79)
@@ -818,7 +982,7 @@ local function Container(props: any)
 				return UDim2.new(0.058, width / 2, 0.496712, 0)
 			end),
 			Size = extraWidth:map(function(width: number)
-				return UDim2.new(0.095, width, LIST_HEIGHT, 0)
+				return UDim2.new(PANEL_BASE_WIDTH, width, LIST_HEIGHT, 0)
 			end),
 			BackgroundTransparency = 1,
 			ZIndex = 1,
@@ -830,27 +994,116 @@ local function Container(props: any)
 				VerticalAlignment = Enum.VerticalAlignment.Center,
 			}),
 
-			RelicListFragment = React.createElement(RelicListFragment.Component, {
-				relicData = relicData,
-				relicSlots = props.relicSlots,
-				columnWidth = if screenHeight > 0 then columnWidth else 0,
-				selectedRelic = selectedRelic,
+			RelicListFragment = if tab == "Bag"
+				then React.createElement(RelicListFragment.BagComponent, {
+					bagItems = props.bagItems,
+					bagSize = props.bagSize,
+					columnWidth = if screenHeight > 0 then columnWidth else 0,
+					selectedRelic = selectedRelic,
+					setSelectedRelic = function(selectedData: { [any]: any }?)
+						setSelectedRelic(selectedData)
+					end,
+				})
+				else React.createElement(RelicListFragment.Component, {
+					relicData = relicData,
+					relicSlots = props.relicSlots,
+					columnWidth = if screenHeight > 0 then columnWidth else 0,
+					selectedRelic = selectedRelic,
 
-				setSelectedRelic = function(selectedData: { [any]: any })
-					setSelectedRelic(selectedData)
+					setSelectedRelic = function(selectedData: { [any]: any })
+						setSelectedRelic(selectedData)
+					end,
+				}),
+		}),
+
+		-- THE TABS, on top of the panel and as wide as it (see TAB_HEIGHT).
+		TabsFrame = React.createElement("Frame", {
+			AnchorPoint = Vector2.new(0.5, 1),
+			Position = extraWidth:map(function(width: number)
+				return UDim2.new(0.058, width / 2, PANEL_CENTER_Y - PANEL_HEIGHT / 2 - TAB_GAP, 0)
+			end),
+			Size = extraWidth:map(function(width: number)
+				return UDim2.new(PANEL_BASE_WIDTH, width, TAB_HEIGHT, 0)
+			end),
+			BackgroundTransparency = 1,
+			ZIndex = 1,
+		}, {
+			UIListLayout = React.createElement("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				HorizontalAlignment = Enum.HorizontalAlignment.Center,
+				VerticalAlignment = Enum.VerticalAlignment.Center,
+				Padding = UDim.new(0.04, 0),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+			Relics = React.createElement("TextButton", {
+				LayoutOrder = 1,
+				Size = UDim2.fromScale(0.48, 1),
+				AutoButtonColor = tab ~= "Relics",
+				BackgroundColor3 = if tab == "Relics" then TAB_ACTIVE_COLOR else TAB_IDLE_COLOR,
+				FontFace = TAB_FONT,
+				Text = "Relics",
+				TextColor3 = if tab == "Relics" then TAB_ACTIVE_TEXT else TAB_IDLE_TEXT,
+				TextScaled = true,
+				ZIndex = 2,
+				[React.Event.Activated] = function()
+					if tab ~= "Relics" then
+						uiSound:PlayClick()
+						showTab("Relics")
+					end
 				end,
+			}, {
+				UICorner = React.createElement("UICorner", { CornerRadius = UDim.new(0.25, 0) }),
+				UIStroke = React.createElement("UIStroke", {
+					ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+					Color = Color3.fromRGB(43, 65, 85),
+					Thickness = 1.5,
+				}),
+				UIPadding = React.createElement("UIPadding", {
+					PaddingTop = UDim.new(0.22, 0),
+					PaddingBottom = UDim.new(0.22, 0),
+				}),
+				Pip = tabPip(unseen.Relics == true and tab ~= "Relics"),
+			}),
+			Bag = React.createElement("TextButton", {
+				LayoutOrder = 2,
+				Size = UDim2.fromScale(0.48, 1),
+				AutoButtonColor = tab ~= "Bag",
+				BackgroundColor3 = if tab == "Bag" then TAB_ACTIVE_COLOR else TAB_IDLE_COLOR,
+				FontFace = TAB_FONT,
+				Text = string.format("Bag %d/%d", #(props.bagItems or {}), props.bagSize or 0),
+				TextColor3 = if tab == "Bag" then TAB_ACTIVE_TEXT else TAB_IDLE_TEXT,
+				TextScaled = true,
+				ZIndex = 2,
+				[React.Event.Activated] = function()
+					if tab ~= "Bag" and not sellMode and not reforgeMode then
+						uiSound:PlayClick()
+						showTab("Bag")
+					end
+				end,
+			}, {
+				UICorner = React.createElement("UICorner", { CornerRadius = UDim.new(0.25, 0) }),
+				UIStroke = React.createElement("UIStroke", {
+					ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+					Color = Color3.fromRGB(43, 65, 85),
+					Thickness = 1.5,
+				}),
+				UIPadding = React.createElement("UIPadding", {
+					PaddingTop = UDim.new(0.22, 0),
+					PaddingBottom = UDim.new(0.22, 0),
+				}),
+				Pip = tabPip(unseen.Bag == true and tab ~= "Bag"),
 			}),
 		}),
 
-		-- One slim column for the six boxes (2026-10-31), hugging the
-		-- left edge, widened by every extra column (2026-11-12).
+		-- The panel behind the grid, hugging the left edge and fitted to it
+		-- (PANEL_MARGIN on every side; `extraWidth` carries its width).
 		RelicBackgroundFrame = React.createElement("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = extraWidth:map(function(width: number)
-				return UDim2.new(0.058, width / 2, 0.499879, 0)
+				return UDim2.new(0.058, width / 2, PANEL_CENTER_Y, 0)
 			end),
 			Size = extraWidth:map(function(width: number)
-				return UDim2.new(0.095, width, 0.6087, 0)
+				return UDim2.new(PANEL_BASE_WIDTH, width, PANEL_HEIGHT, 0)
 			end),
 			BackgroundColor3 = Color3.fromRGB(20, 31, 40),
 			BackgroundTransparency = 0,
@@ -869,12 +1122,14 @@ local function Container(props: any)
 			-- The animated shine ring (ShineRing), over the static stroke.
 			ShineRing = React.createElement(ShineRing, {
 				color = Color3.fromRGB(43, 65, 85),
-				thickness = 0.02,
-				cornerRadius = UDim.new(0.085, 0),
+				-- Thinner and squarer (2026-12-04; 0.02 and 0.085, sized for the
+				-- slim strip the panel was).
+				thickness = 0.008,
+				cornerRadius = UDim.new(0.04, 0),
 				active = visible,
 			}),
 			UICorner = React.createElement("UICorner", {
-				CornerRadius = UDim.new(0.085, 0),
+				CornerRadius = UDim.new(0.04, 0),
 			}),
 
 			-- A soft top-down shade on the plate (the 2026-10-22 export).
@@ -907,7 +1162,7 @@ local function Container(props: any)
 			UIStroke = React.createElement("UIStroke", {
 				Color = Color3.fromRGB(43, 65, 85),
 				StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize,
-				Thickness = 0.005,
+				Thickness = 0.003,
 			}, {
 				UIGradient = React.createElement("UIGradient", {
 					Color = ColorSequence.new({

@@ -38,7 +38,7 @@ local Boss = require(script.Parent.Parent.Mobs.Boss)
 -- is set BEFORE parenting so it's present here in Construct.
 local MOB_CLASSES: { [string]: any } = {
 	[MobNames.Boar] = Mob,
-	[MobNames.Robombie] = Mob,
+	[MobNames.Sentinel] = Mob,
 	[MobNames.Wolf] = Mob,
 	[MobNames["Runic Executioner"]] = Mob,
 }

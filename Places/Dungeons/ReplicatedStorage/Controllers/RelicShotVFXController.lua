@@ -17,6 +17,10 @@
 	  VolleyballShot  Volleyball: the relic's own ball model, with the
 	                  GameAssets.VFX.Volleyball Release at the muzzle and
 	                  Impact where it lands.
+	  SpiderArrowShot Mechatronic Spider (2026-12-07): the Travelers Bow's
+	                  arrow at SPIDER_ARROW_SCALE, in the caster's Poison
+	                  colour, on the bow's own arc; the bow's Impact,
+	                  small and tinted, where it lands.
 	  BrewShot        Witches Brew: the relic's own bottle, THROWN (Throw,
 	                  not Launch): a high lob From -> To over Duration,
 	                  tumbling end over end (the burst and puddle where it
@@ -58,6 +62,21 @@ local VOLLEYBALL_RELEASE_VFX = "Volleyball/Release"
 local VOLLEYBALL_IMPACT_VFX = "Volleyball/Impact"
 -- Magenta Paintball Gun's colour: the Ice Arrow's pieces, painted.
 local PAINTBALL_COLOR = Color3.fromRGB(255, 60, 200)
+-- Mechatronic Spider's arrows: the bow's, this much of its size (0.5
+-- until 2026-12-08: it should look exactly like the bow's own).
+local SPIDER_ARROW_WEAPON = "Travelers Bow"
+local SPIDER_ARROW_SCALE = 1
+local SPIDER_IMPACT_VFX = SPIDER_ARROW_WEAPON .. "/Impact"
+-- Its sounds (2026-12-08): the bow's release on each arrow and the bow's
+-- landing (RangedWeaponData gunShotSound, impactSounds.World), quiet,
+-- since six go at once, each at its own pitch so they do not stack
+-- into one loud sample.
+local SPIDER_RELEASE_SOUND_ID = "rbxassetid://131139741604825"
+local SPIDER_IMPACT_SOUND_ID = "rbxassetid://126298119160368"
+local SPIDER_RELEASE_VOLUME = 0.25
+local SPIDER_IMPACT_VOLUME = 0.15
+local SPIDER_PITCH_MIN = 0.9
+local SPIDER_PITCH_MAX = 1.2
 local POTION_SIZE = 1.1
 local BALL_FADE_SECONDS = 0.25
 -- How long a landed shot stays for its trails and loose particles.
@@ -134,6 +153,7 @@ type Payload = {
 
 type Shot = {
 	kind: string,
+	caster: Player?,
 	visual: Instance,
 	-- Moves the visual to a CFrame.
 	place: (cframe: CFrame) -> (),
@@ -201,6 +221,67 @@ local function makeArrow(): BasePart?
 			descendant.CanTouch = false
 			descendant.Massless = true
 		end
+	end
+	return arrow
+end
+
+local function scaleSequence(sequence: NumberSequence, scale: number): NumberSequence
+	local keypoints = {}
+	for _, keypoint in sequence.Keypoints do
+		table.insert(
+			keypoints,
+			NumberSequenceKeypoint.new(keypoint.Time, keypoint.Value * scale, keypoint.Envelope * scale)
+		)
+	end
+	return NumberSequence.new(keypoints)
+end
+
+-- The Travelers Bow's arrow (GameAssets.Bullets), scaled down and in the
+-- caster's Poison colour (green, or Death Venom's purple).
+local function makeSpiderArrow(caster: Player?): BasePart?
+	local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
+	local bullets = gameAssets and gameAssets:FindFirstChild("Bullets")
+	local folder = bullets and bullets:FindFirstChild(SPIDER_ARROW_WEAPON)
+	local template = folder and folder:FindFirstChild("Bullet")
+	if not (template and template:IsA("BasePart")) then
+		return nil
+	end
+	local relicController = Blitz.OptionalController("RelicController")
+	local relics = caster and relicController and relicController:GetRelicsFromUserId(caster.UserId)
+	local tint = relicProcColors.poison(relics)
+	local sequence = ColorSequence.new(tint)
+	local arrow = template:Clone()
+	quiet(arrow)
+	arrow.Size *= SPIDER_ARROW_SCALE
+	for _, descendant in arrow:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			descendant.Size *= SPIDER_ARROW_SCALE
+			descendant.CanCollide = false
+			descendant.CanQuery = false
+			descendant.CanTouch = false
+			descendant.Massless = true
+			if descendant.Transparency < 1 then
+				descendant.Color = tint
+			end
+		elseif descendant:IsA("SpecialMesh") then
+			descendant.Scale *= SPIDER_ARROW_SCALE
+			descendant.Offset *= SPIDER_ARROW_SCALE
+		elseif descendant:IsA("Attachment") then
+			descendant.Position *= SPIDER_ARROW_SCALE
+		elseif descendant:IsA("ParticleEmitter") then
+			descendant.Size = scaleSequence(descendant.Size, SPIDER_ARROW_SCALE)
+			descendant.Color = sequence
+		elseif descendant:IsA("Trail") then
+			descendant.WidthScale = scaleSequence(descendant.WidthScale, SPIDER_ARROW_SCALE)
+			descendant.Color = sequence
+		elseif descendant:IsA("Beam") then
+			descendant.Width0 *= SPIDER_ARROW_SCALE
+			descendant.Width1 *= SPIDER_ARROW_SCALE
+			descendant.Color = sequence
+		end
+	end
+	if arrow.Transparency < 1 then
+		arrow.Color = tint
 	end
 	return arrow
 end
@@ -287,6 +368,27 @@ local function finish(shot: Shot, position: Vector3)
 				descendant.Enabled = false
 			end
 		end
+	elseif shot.kind == "SpiderArrowShot" and visual:IsA("BasePart") then
+		local landing = positionalSound(SPIDER_IMPACT_SOUND_ID, SPIDER_IMPACT_VOLUME, visual)
+		landing.PlaybackSpeed = SPIDER_PITCH_MIN + math.random() * (SPIDER_PITCH_MAX - SPIDER_PITCH_MIN)
+		landing:Play()
+		local relicController = Blitz.OptionalController("RelicController")
+		local caster = shot.caster
+		local relics = caster and relicController and relicController:GetRelicsFromUserId(caster.UserId)
+		emitVFXPart(
+			SPIDER_IMPACT_VFX,
+			facing,
+			nil,
+			{ Tint = relicProcColors.poison(relics), Scale = SPIDER_ARROW_SCALE }
+		)
+		for _, descendant in visual:GetDescendants() do
+			if descendant:IsA("ParticleEmitter") or descendant:IsA("Trail") or descendant:IsA("Beam") then
+				(descendant :: any).Enabled = false
+			elseif descendant:IsA("BasePart") then
+				descendant.Transparency = 1
+			end
+		end
+		visual.Transparency = 1
 	elseif shot.kind == "VolleyballShot" and visual:IsA("Model") then
 		emitVFXPart(VOLLEYBALL_IMPACT_VFX, facing)
 		for _, emitter in ballEmitters(visual) do
@@ -324,6 +426,13 @@ end
 -- shot flown slower than the weapon (relicShots followSpeedScale) falls
 -- by the square of that share, so it keeps the weapon's arc.
 local function gravityFor(payload: Payload, velocity: Vector3): number
+	if payload.Kind == "SpiderArrowShot" then
+		local bow: any = WeaponData[SPIDER_ARROW_WEAPON]
+		local drop = bow and tonumber(bow.drop)
+		if drop then
+			return drop
+		end
+	end
 	if (payload.Kind == "IceArrowShot" or payload.Kind == "PaintballShot") and payload.Caster then
 		local character = payload.Caster.Character
 		local weaponName = character and character:GetAttribute(Attributes.EquippedWeapon)
@@ -402,6 +511,24 @@ function RelicShotVFXController.Launch(_self: typeof(RelicShotVFXController), pa
 				arrow.CFrame = cframe
 			end
 		end
+	elseif payload.Kind == "SpiderArrowShot" then
+		local arrow = makeSpiderArrow(payload.Caster)
+		if arrow then
+			arrow.CFrame = facing
+			arrow.Parent = effectParent()
+			local release = positionalSound(SPIDER_RELEASE_SOUND_ID, SPIDER_RELEASE_VOLUME, arrow)
+			release.PlaybackSpeed = SPIDER_PITCH_MIN + math.random() * (SPIDER_PITCH_MAX - SPIDER_PITCH_MIN)
+			release:Play()
+			for _, descendant in arrow:GetDescendants() do
+				if descendant:IsA("Trail") then
+					descendant.Enabled = true
+				end
+			end
+			visual = arrow
+			place = function(cframe: CFrame)
+				arrow.CFrame = cframe
+			end
+		end
 	elseif payload.Kind == "VolleyballShot" then
 		local ball = makeRelicModel(RelicNames.Volleyball)
 		if ball then
@@ -424,6 +551,7 @@ function RelicShotVFXController.Launch(_self: typeof(RelicShotVFXController), pa
 
 	local shot: Shot = {
 		kind = payload.Kind,
+		caster = payload.Caster,
 		visual = visual,
 		place = place,
 		origin = origin,

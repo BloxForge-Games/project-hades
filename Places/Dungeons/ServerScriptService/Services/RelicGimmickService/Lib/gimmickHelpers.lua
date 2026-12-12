@@ -33,6 +33,41 @@ end
 -- A Dungeons service by name, required on first use.
 helpers.service = service
 
+-- DropService MANA_VFX_COLOR, the Mana Orb's restore cue.
+local MANA_CUE_COLOR = Color3.fromRGB(108, 196, 255)
+
+-- Gives `player` back `fraction` of their max Mana (2026-12-07, the
+-- takedown relics). What it restored.
+function helpers.restoreMana(player: Player, fraction: number): number
+	local arcane = service("ArcaneService")
+	local data = arcane:GetPlayerArcaneData(player)
+	if not data or not data.maxMana or fraction <= 0 then
+		return 0
+	end
+	local after = math.min(data.mana + data.maxMana * fraction, data.maxMana)
+	if after <= data.mana then
+		return 0
+	end
+	local restored = after - data.mana
+	arcane:SetPlayerArcaneData(player, after, data.maxMana)
+	-- The Mana Orb's blue restore cue on the player.
+	local stats = (require :: any)(ServerScriptService.Submodules.Core.Source.Services.PlayerStatsService)
+	stats:PlayHealVFX(player, MANA_CUE_COLOR)
+	return restored
+end
+
+-- Heals `player` for `fraction` of their max Health, through the one
+-- healing path (PlayerStatsService.ApplyHealing: its amps and its green
+-- cue). What it healed.
+function helpers.restoreHealth(player: Player, fraction: number): number
+	local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or fraction <= 0 then
+		return 0
+	end
+	local stats = (require :: any)(ServerScriptService.Submodules.Core.Source.Services.PlayerStatsService)
+	return stats:ApplyHealing(player, humanoid.MaxHealth * fraction)
+end
+
 function helpers.relicService(): any
 	return service("RelicService")
 end

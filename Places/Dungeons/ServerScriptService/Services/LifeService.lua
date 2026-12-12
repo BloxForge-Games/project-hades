@@ -17,7 +17,7 @@
                before), then lies where it comes to rest. It stays a
                ragdoll until a revive. The revive DECISION WINDOW
                (DeathCinematicData.GameOverDuration) is open: the client's
-               "Eternal Damnation" screen counts down to
+               "Game Over" screen counts down to
                `windowEndsAtServerTime` and offers the paid revive. The run
                gear does NOT spill and nothing is discarded -- a revive
                here stands the player up in place with everything intact.
@@ -64,6 +64,10 @@ local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local snapToGround = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.snapToGround)
 local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
 local RelicNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Relic)
+local DungeonNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Dungeon)
+local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.forEachEnemyInRadius)
+local isEncounterEnemy = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Mob.isEncounterEnemy)
+local getRelicLevel = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Player.getRelicLevel)
 
 -- Players whose extraction teleport is already in its sweep hold, so a
 -- second portal trigger inside that window does not fire twice.
@@ -219,8 +223,48 @@ local REVIVE_HEAL_DROP_TYPE = "Health"
 local REVIVE_DUST_VFX = "GroundDust"
 local REVIVE_DUST_SCALE = 0.4
 local REVIVE_DUST_SNAP_STUDS = 10
+-- THE REVIVE AIM (2026-12-08). Between the burst and the fall the player
+-- steers a green landing circle with their movement input (WASD, the
+-- thumbstick) for up to REVIVE_AIM_SECONDS; a click or tap lands at once
+-- (later that day: 3 s with no early landing for a few hours, then back
+-- to this, the user's calls). The
+-- client streams the circle's centre (ReviveAimUpdate) and the server
+-- keeps it on a floor within REVIVE_AIM_MAX_STEP of where
+-- the aim began (else the last good spot). No other limit (2026-12-08,
+-- the user's call: it was kept inside the room); only the START is fixed,
+-- where they fell or the party's newest room. REVIVE_AIM_GRACE covers the
+-- client's last message in flight.
+local REVIVE_AIM_SECONDS = 4
+local REVIVE_AIM_GRACE = 0.5
+local REVIVE_AIM_PROBE_HEIGHT = 20
+local REVIVE_AIM_MAX_STEP = 15
+-- On the aiming player's character from the aim's start until the drop
+-- begins: every client hides the body meanwhile (ReviveAimController).
+local REVIVE_AIMING_ATTRIBUTE = "ReviveAiming"
+-- THE LANDING'S HIT: every enemy inside the circle takes
+-- REVIVE_LANDING_DAMAGE x the player's gear factor (getRelicLevel: Power
+-- over the starter's; 90 is three of the starter sword's 30-damage hits)
+-- on the relic lane (no crit), and is SLID out of it twice as far as the
+-- player's melee weapon pushes (REVIVE_LANDING_KNOCKBACK_SCALE x
+-- DamageService:GetMeleeKnockbackStuds, at REVIVE_LANDING_SLIDE_SPEED;
+-- 2026-12-08, the user's call: a flat 25-stud shove threw mobs off the
+-- screen). Minibosses and bosses take the damage, not the push;
+-- super armor refuses the push as always. Breakables in it break.
+local REVIVE_LANDING_RADIUS = 12
+local REVIVE_LANDING_DAMAGE = 90
+local REVIVE_LANDING_KNOCKBACK_SCALE = 2
+-- Studs per second (Water Dragon's slide speed).
+local REVIVE_LANDING_SLIDE_SPEED = 15
 local FADE_DURATION = 0.4
 local REVIVE_PRODUCT_ID = 3598188186
+-- A HELD PROMPT (2026-12-10, the user's call). Roblox cannot close a
+-- purchase prompt for the player, so one held open past the end of the
+-- bar could still be bought after the wipe, the results screen and the
+-- teleport had begun. While a player's revive prompt is open (and, once
+-- bought, until its receipt lands) their death waits at zero, up to this
+-- long; a cancel finalises it at once.
+local REVIVE_PROMPT_HOLD_MAX_SECONDS = 60
+local REVIVE_PROMPT_POLL_SECONDS = 0.25
 
 --[ Properties ]--
 
@@ -234,6 +278,19 @@ LifeService._deathWindowTokens = {} :: { [number]: any }
 -- callers inside that window (a duplicate receipt, a receipt plus
 -- /revive) used to run the whole sequence twice.
 LifeService._reviving = {} :: { [number]: boolean }
+-- [userId] = os.clock() the revive prompt opened, until it is closed
+-- unbought, its receipt revives them, or they leave (A HELD PROMPT).
+LifeService._revivePromptOpenSince = {} :: { [number]: number }
+-- The open revive aims, by player: the room's footprint, the floor height
+-- the aim began on, the last valid centre and whether they landed early.
+type ReviveAim = {
+	floorY: number,
+	-- os.clock() the aim began.
+	startedAt: number,
+	last: Vector3,
+	confirmed: boolean,
+}
+LifeService._reviveAims = {} :: { [Player]: ReviveAim }
 -- The bodies lying anchored (see THE DOWNED BODY): where each stood, and
 -- what is posing it. Weak: an entry goes with its character.
 LifeService._downedBodies = (setmetatable({}, { __mode = "k" }) :: any) :: { [Model]: DownedBody }
@@ -868,7 +925,7 @@ function LifeService.LoseLife(self: typeof(LifeService), player: Player, _fromPo
 			end
 
 			UserNotificationService:RequestUserNotification(playerIndex, {
-				titleText = "Eternal Damnation",
+				titleText = "Game Over",
 				titleTextFont = Enum.Font.SourceSansBold,
 				titleTextColor3 = NotificationColors.Error,
 				titleTextTransparency = 0,
@@ -882,7 +939,7 @@ function LifeService.LoseLife(self: typeof(LifeService), player: Player, _fromPo
 
 		local head = character:FindFirstChild("Head") :: BasePart?
 		if TextIndicatorService and head then
-			TextIndicatorService:ShowIndicator(player, head, "Eternally Damned!", Color3.fromRGB(247, 67, 67))
+			TextIndicatorService:ShowIndicator(player, head, "Game Over!", Color3.fromRGB(247, 67, 67))
 		end
 	end
 
@@ -895,6 +952,19 @@ function LifeService.LoseLife(self: typeof(LifeService), player: Player, _fromPo
 	-- windowEndsAtServerTime names, or the server closes the window while
 	-- the client's bar still shows time left.
 	task.delay(DEATH_WINDOW_LEAD_SECONDS + DEATH_WINDOW_SECONDS, function()
+		-- A revive prompt still open (or bought, its receipt not yet in):
+		-- the death waits at zero (A HELD PROMPT).
+		while true do
+			local openSince = self._revivePromptOpenSince[userId]
+			if not openSince or os.clock() - openSince >= REVIVE_PROMPT_HOLD_MAX_SECONDS then
+				break
+			end
+			if self._deathWindowTokens[userId] ~= windowToken then
+				return
+			end
+			task.wait(REVIVE_PROMPT_POLL_SECONDS)
+		end
+		self._revivePromptOpenSince[userId] = nil
 		if self._deathWindowTokens[userId] ~= windowToken then
 			return
 		end
@@ -951,6 +1021,7 @@ function LifeService.Revive(self: typeof(LifeService), player: Player)
 	-- pending all-dead lobby teleport and clear Game Over if the wipe
 	-- screen already went up -- a revive un-wipes the party.
 	self._deathWindowTokens[userId] = nil
+	self._revivePromptOpenSince[userId] = nil
 	self._lobbyTeleportToken = nil
 
 	self._isGameOver = false
@@ -981,14 +1052,18 @@ function LifeService.Revive(self: typeof(LifeService), player: Player)
 		RagdollService:Unragdoll(character)
 	end
 
-	-- Fully dead: the party has moved on and the body is invisible, so
-	-- rejoin them. Downed: the fight is right here; stand up where you fell.
-	local dungeonService = Blitz.OptionalService("DungeonService")
-	if not wasDowned and character and dungeonService then
-		local room = dungeonService:GetPlayerRoom(player)
-		if room and room.model and room.model.PrimaryPart then
-			character:PivotTo(CFrame.new(room.model.PrimaryPart.Position + Vector3.new(0, 5, 0)))
-		end
+	-- WHERE THEY COME BACK (2026-12-08). Where they fell, downed or fully
+	-- dead, while the party is still in that room: the aim starts over the
+	-- body. Only a fully dead player whose party has MOVED ON (a living
+	-- teammate in a later room) is taken to the party's newest room, its
+	-- centre. Either way the aim below moves them round that room before
+	-- they land.
+	local reviveRoom, movedOn = self:_reviveRoomModel(player, wasDowned)
+	if movedOn and character and reviveRoom then
+		local anchor = if reviveRoom.PrimaryPart
+			then reviveRoom.PrimaryPart.Position
+			else reviveRoom:GetPivot().Position
+		character:PivotTo(CFrame.new(anchor + Vector3.new(0, 5, 0)))
 	end
 
 	if humanoid then
@@ -1009,9 +1084,12 @@ function LifeService.Revive(self: typeof(LifeService), player: Player)
 	--          and they are highlighted invulnerable;
 	--   0.5 s  the perfect-dodge burst on the spot, and the body is gone (it
 	--          is put into the landing's first frame, 25 studs up);
-	--   1 s    they FALL IN, exactly as on joining the dungeon
+	--          then they AIM (2026-12-08): a green circle they steer round
+	--          the room for up to REVIVE_AIM_SECONDS (_runReviveAim);
+	--   +0.5 s they FALL IN on its centre, exactly as on joining the dungeon
 	--          (LandingService.RunReviveLanding: its animation, impact burst,
-	--          sound and control lock).
+	--          sound and control lock), and the landing hits everything in
+	--          the circle (_reviveLandingHit).
 	-- Nothing can be done until they have landed: the Death attribute holds
 	-- the controls for the first half second and the landing's own lock for
 	-- the rest. Invulnerable throughout, with the highlight, and for the
@@ -1020,7 +1098,17 @@ function LifeService.Revive(self: typeof(LifeService), player: Player)
 	local sequenceSeconds = REVIVE_BURST_SECONDS + REVIVE_FALL_HOLD_SECONDS + REVIVE_FALL_SECONDS
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	if character and root and root:IsA("BasePart") then
-		InvulnerabilityService:ApplyTo(character, sequenceSeconds + POST_LIFE_LOSS_INVULN_SECONDS, "Combat")
+		-- Open until the sequence is over (the aim's length is the player's).
+		local invulnerable = InvulnerabilityService:OpenWindow(character, "Combat")
+		-- Closed once, by whichever comes first: the impact's timer or the
+		-- fallback below.
+		local invulnerableClosed = false
+		local function closeInvulnerable()
+			if not invulnerableClosed then
+				invulnerableClosed = true
+				InvulnerabilityService:CloseWindow(invulnerable)
+			end
+		end
 		local floor = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
 		RelicNetwork.GimmickEffect.FireAll({
 			Kind = REVIVE_WAVE_KIND,
@@ -1050,10 +1138,34 @@ function LifeService.Revive(self: typeof(LifeService), player: Player)
 			})
 		end
 		if landingService then
-			landingService:RunReviveLanding(player, REVIVE_FALL_HOLD_SECONDS)
+			-- After an aim the drop is at once (2026-12-08: a 0.5 s hold
+			-- read as dead air after the circle went).
+			local hold = if reviveRoom then 0 else REVIVE_FALL_HOLD_SECONDS
+			landingService:RunReviveLanding(player, hold, function()
+				if reviveRoom then
+					self:_runReviveAim(player, root)
+				end
+			end, function()
+				-- ON THE GROUND (2026-12-08, the user's call): mobs may target
+				-- them from the impact (Death clears now, not at the landing's
+				-- end), and the invulnerability runs POST_LIFE_LOSS_INVULN_SECONDS
+				-- from here.
+				if character.Parent then
+					character:SetAttribute(Attributes.Death, false)
+				end
+				task.delay(POST_LIFE_LOSS_INVULN_SECONDS, closeInvulnerable)
+				self:_reviveLandingHit(player)
+			end)
+			-- The aim left the root anchored for the drop, as the join holds
+			-- its root still while the animation brings the body down.
+			if root.Parent then
+				root.Anchored = false
+			end
 		else
 			task.wait(REVIVE_FALL_HOLD_SECONDS)
 		end
+		-- No impact (no landing service, or the body went): from now.
+		task.delay(POST_LIFE_LOSS_INVULN_SECONDS, closeInvulnerable)
 	else
 		task.wait(REVIVE_CUTSCENE_DURATION)
 	end
@@ -1078,11 +1190,203 @@ function LifeService.Revive(self: typeof(LifeService), player: Player)
 	Log.debug(("[LifeService] %s revived. Lives reset to 1."):format(player.Name))
 end
 
+-- The room a revive lands in, and whether the party MOVED ON without the
+-- player (true: they are taken there). Downed, or the party still in their
+-- room: the one they fell in (their own room cursor). Fully dead with a
+-- living teammate in a later room: the furthest room any has reached, and
+-- the player's cursor moves up to it. Cursor 0 is the start room. nil
+-- without a dungeon.
+function LifeService._reviveRoomModel(self: typeof(LifeService), player: Player, wasDowned: boolean): (Model?, boolean)
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	if not dungeonService then
+		return nil, false
+	end
+	local dungeon = dungeonService:GetActiveDungeon()
+	if not dungeon then
+		return nil, false
+	end
+	local function cursorOf(who: Player): number
+		local room = dungeonService:GetPlayerRoom(who)
+		return if room then (table.find(dungeon.rooms, room) or 0) else 0
+	end
+	local own = cursorOf(player)
+	local index = own
+	if not wasDowned then
+		local furthest: number? = nil
+		for _, other in Players:GetPlayers() do
+			if other ~= player and self._deathState[other.UserId] == nil then
+				local cursor = cursorOf(other)
+				if not furthest or cursor > furthest then
+					furthest = cursor
+				end
+			end
+		end
+		if furthest and furthest > own then
+			index = furthest
+			dungeonService:SetPlayerRoom(player, index)
+		end
+	end
+	local room = dungeon.rooms[index]
+	return (if room then room.model else dungeon.startModel), index ~= own
+end
+
+-- A point flattened onto the aim's floor height.
+local function flatToAim(aim: ReviveAim, point: Vector3): Vector3
+	return Vector3.new(point.X, aim.floorY, point.Z)
+end
+
+-- The floor at `point` for an aim: within REVIVE_AIM_MAX_STEP of the
+-- floor the aim began on, or nil (over a pit, under a ledge).
+local function aimFloor(aim: ReviveAim, point: Vector3): Vector3?
+	local probe = Vector3.new(point.X, aim.floorY + REVIVE_AIM_PROBE_HEIGHT, point.Z)
+	local floor = snapToGround(probe, { mapOnly = true, maxDistance = REVIVE_AIM_PROBE_HEIGHT * 2 })
+	if floor and math.abs(floor.Y - aim.floorY) <= REVIVE_AIM_MAX_STEP then
+		return floor
+	end
+	return nil
+end
+
+-- A centre from the aiming client: kept if it is over a floor, or dropped
+-- (the last good one stands).
+function LifeService._acceptAimPoint(self: typeof(LifeService), player: Player, point: any, confirm: boolean)
+	local aim = self._reviveAims[player]
+	if not aim or typeof(point) ~= "Vector3" then
+		return
+	end
+	local flat = flatToAim(aim, point)
+	if aimFloor(aim, flat) then
+		aim.last = flat
+	end
+	-- Their click, tap or timer: they drop now.
+	if confirm then
+		aim.confirmed = true
+	end
+end
+
+-- THE REVIVE AIM (see REVIVE_AIM_SECONDS). The body is already posed out
+-- of sight (the landing's first frame); the root is held where it is while
+-- the player steers, then put on the circle's centre for the fall.
+function LifeService._runReviveAim(self: typeof(LifeService), player: Player, root: BasePart)
+	local character = root.Parent
+	if not character then
+		return
+	end
+	local floor = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	-- STANDING height (2026-12-09): it was the root's height above the floor
+	-- where it was, which on a body knocked down or slumped is low, so the
+	-- landing put the legs in the floor until the humanoid stood back up
+	-- on release (a split-second clip into the ground).
+	-- R15: HipHeight under the root. R6 (HipHeight 0): the root's half
+	-- and a leg, 3 studs on the standard rig.
+	local humanoid = (character :: Instance):FindFirstChildOfClass("Humanoid")
+	local leg = (character :: Instance):FindFirstChild("Left Leg")
+	local rootLift = root.Position.Y - floor.Y
+	if humanoid and humanoid.HipHeight > 0 then
+		rootLift = humanoid.HipHeight + root.Size.Y / 2
+	elseif leg and leg:IsA("BasePart") then
+		rootLift = root.Size.Y / 2 + leg.Size.Y
+	end
+	local aim: ReviveAim = {
+		floorY = floor.Y,
+		startedAt = os.clock(),
+		last = Vector3.zero,
+		confirmed = false,
+	}
+	aim.last = flatToAim(aim, floor)
+	local start = aim.last
+
+	-- Held still: the client gets its movement input back to steer with.
+	-- Hidden from everyone until the drop (REVIVE_AIMING_ATTRIBUTE).
+	root.Anchored = true
+	character:SetAttribute(REVIVE_AIMING_ATTRIBUTE, true)
+	-- Seen again as the fall starts, which is at once after the aim.
+	local function showAtDrop()
+		if character.Parent then
+			character:SetAttribute(REVIVE_AIMING_ATTRIBUTE, nil)
+		end
+	end
+	self._reviveAims[player] = aim
+	DungeonNetwork.ReviveAimStart.Fire(player, {
+		Center = start,
+		Seconds = REVIVE_AIM_SECONDS,
+		Radius = REVIVE_LANDING_RADIUS,
+	})
+	local deadline = os.clock() + REVIVE_AIM_SECONDS + REVIVE_AIM_GRACE
+	while os.clock() < deadline and not aim.confirmed and root.Parent and player.Parent do
+		RunService.Heartbeat:Wait()
+	end
+	self._reviveAims[player] = nil
+	if player.Parent then
+		DungeonNetwork.ReviveAimEnd.Fire(player)
+	end
+	showAtDrop()
+	if not root.Parent then
+		return
+	end
+
+	local landing = aimFloor(aim, aim.last) or start
+	local facing = root.CFrame.Rotation
+	root.CFrame = CFrame.new(landing + Vector3.new(0, rootLift, 0)) * facing
+	root.AssemblyLinearVelocity = Vector3.zero
+	-- Still anchored: the landing's drop plays on a root held in place (as
+	-- the join's does); the caller lets go once it has landed.
+end
+
+-- The revive landing's hit (see REVIVE_LANDING_DAMAGE), on the floor under
+-- the player as they touch down.
+function LifeService._reviveLandingHit(_self: typeof(LifeService), player: Player)
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return
+	end
+	local centre = snapToGround(root.Position) or root.Position
+	local damage = math.round(REVIVE_LANDING_DAMAGE * getRelicLevel(player))
+	local damageService = Blitz.OptionalService("DamageService")
+	local mobSimService = Blitz.OptionalService("MobSimService")
+	local push = REVIVE_LANDING_KNOCKBACK_SCALE
+		* (if damageService then damageService:GetMeleeKnockbackStuds(player) else 3)
+	forEachEnemyInRadius(centre, REVIVE_LANDING_RADIUS, function(model: Model, humanoid: Humanoid)
+		if damageService then
+			damageService:TakeDamage(player, humanoid, damage, false, false, false, true)
+		end
+		if mobSimService and humanoid.Health > 0 and not isEncounterEnemy(model) then
+			-- Slid smoothly away from the centre; a mob that cannot be carried
+			-- (mid-attack) takes the plain push, which super armor refuses.
+			local mobRoot = model:FindFirstChild("HumanoidRootPart")
+			local away = if mobRoot and mobRoot:IsA("BasePart") then mobRoot.Position - centre else Vector3.zero
+			away = Vector3.new(away.X, 0, away.Z)
+			if away.Magnitude < 0.05 then
+				away = root.CFrame.LookVector
+			end
+			if not mobSimService:Carry(model, away, push, REVIVE_LANDING_SLIDE_SPEED) then
+				mobSimService:ApplyKnockback(model, centre, push, root.Position)
+			end
+		end
+	end)
+	-- Damaging, so it breaks what it covers.
+	local breakable = ServerScriptService:FindFirstChild("Components")
+	breakable = breakable and breakable:FindFirstChild("Breakable")
+	if breakable and breakable:IsA("ModuleScript") then
+		(require :: any)(breakable).HitInRadius(centre, REVIVE_LANDING_RADIUS, player)
+	end
+end
+
 --[ Lifecycle ]--
 
 function LifeService.Start(self: typeof(LifeService))
 	PlayerNetwork.PromptRevivePurchase.On(function(player: Player)
 		self:_onPromptRevivePurchase(player)
+	end)
+
+	DungeonNetwork.ReviveAimUpdate.On(function(player: Player, point: Vector3)
+		self:_acceptAimPoint(player, point, false)
+	end)
+	DungeonNetwork.ReviveAimConfirm.On(function(player: Player, point: Vector3)
+		self:_acceptAimPoint(player, point, true)
+	end)
+	Players.PlayerRemoving:Connect(function(player: Player)
+		self._reviveAims[player] = nil
 	end)
 
 	local dungeonService = Blitz.OptionalService("DungeonService")
@@ -1136,6 +1440,7 @@ function LifeService.Start(self: typeof(LifeService))
 		self:_setDeathState(player, nil)
 		self._deathWindowTokens[userId] = nil
 		self._reviving[userId] = nil
+		self._revivePromptOpenSince[userId] = nil
 
 		-- The leaver may have been the last player not fully dead (alive,
 		-- or downed with a window that will now never close): if everyone
@@ -1145,6 +1450,24 @@ function LifeService.Start(self: typeof(LifeService))
 			self:_onPartyWiped(nil)
 		end
 	end)
+
+	-- A HELD PROMPT: closed unbought, the hold ends and the window's own
+	-- timer (waiting on it) finalises the death at once if the bar ran
+	-- out. Bought, the hold stays until the receipt revives them.
+	MarketplaceService.PromptProductPurchaseFinished:Connect(
+		function(userId: number, productId: number, isPurchased: boolean)
+			if productId ~= REVIVE_PRODUCT_ID then
+				return
+			end
+			if isPurchased then
+				if self._revivePromptOpenSince[userId] then
+					self._revivePromptOpenSince[userId] = os.clock()
+				end
+			else
+				self._revivePromptOpenSince[userId] = nil
+			end
+		end
+	)
 
 	MarketplaceService.ProcessReceipt = function(receiptInfo)
 		if receiptInfo.ProductId ~= REVIVE_PRODUCT_ID then
@@ -1191,6 +1514,7 @@ function LifeService._onPromptRevivePurchase(self: typeof(LifeService), player: 
 		warn(("[LifeService] %s tried to prompt revive after the window closed"):format(player.Name))
 		return
 	end
+	self._revivePromptOpenSince[player.UserId] = os.clock()
 	MarketplaceService:PromptProductPurchase(player, REVIVE_PRODUCT_ID)
 end
 

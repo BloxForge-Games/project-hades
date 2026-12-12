@@ -45,10 +45,14 @@
 	after failures. A leg is re-sent whenever its speed changes (Chill,
 	Jail).
 
-	Support mobs (MobData `support`, the Healer) chase HURT ALLIES, not
-	players, the way the Wizard works a player: walk until a hurt ally is
-	in range, cast the heal on it, then roam 2-4 s before the next one
-	(_supportStep). With nobody hurt they trail their nearest allies.
+	Support mobs (MobData `support`, the Healer) HEAL FIRST (2026-12-08):
+	while any ally near it is hurt, it walks until one is in range and
+	casts the heal on it (_supportStep). With nobody to heal it works the
+	player like the Shaman: the square goes on the player, and between
+	casts it circles them at a distance (_enterStrafe), breaking off the
+	moment an ally needs healing. (Until 2026-12-08 it rolled a 35% chance
+	per cast to hit the player even with allies hurt, and roamed between
+	casts.)
 
 	Knockback (ApplyKnockback, from DamageService): a hit queues a push;
 	the next frame sums the queue, wall- and ledge-checks it, moves the
@@ -128,7 +132,8 @@ local UNSTICK_CHECK_SECONDS = 1
 -- despawnFadeSeconds). 5 until 2026-12-02, then 2.5, then 1.5; at 0.75
 -- (2026-12-03) a ragdoll is still settling when it starts to go, and the
 -- Boar's and the Wolf's death animations (about 1.9 s) end inside the fade.
-local DESPAWN_SECONDS = 0.75
+-- 1 since 2026-12-08 (0.75 before; 1.5 for a few hours that day).
+local DESPAWN_SECONDS = 1
 
 -- Knockback: a pushed mob holds where it lands for this many seconds
 -- per stud of push (melee 3 studs = 0.3 s), capped, before it walks on,
@@ -230,6 +235,9 @@ local PROXY_PART_NAMES = { "HumanoidRootPart", "Torso", "Head", "RaycastHitbox",
 -- Parts that are not the body (excluded from the root offset and Hurtbox).
 local NON_BODY_PART_NAMES = { HumanoidRootPart = true, RaycastHitbox = true, MobHitbox = true }
 local HURTBOX_NAME = "Hurtbox"
+-- A support cast's target, for the clients' animation (keep in step with
+-- MobRenderController).
+local SUPPORT_ON_PLAYER_ATTRIBUTE = "SupportCastOnPlayer"
 
 local MAX_SIM_ID = 65535
 
@@ -332,9 +340,6 @@ type Record = {
 	pushPending: Vector3,
 	staggerPending: number,
 	staggerUntil: number,
-	-- Support mobs: this cast cycle's pick, "heal" or "player", rolled
-	-- once (support.attackPlayerChance) and cleared after each cast.
-	supportIntent: string?,
 
 	-- Targeting
 	target: Model?,
@@ -579,7 +584,10 @@ function MobSimService._resolveTemplate(self: typeof(MobSimService), template: M
 	local boxMin = Vector3.one * math.huge
 	local boxMax = -Vector3.one * math.huge
 	for _, part in template:GetDescendants() do
-		if not part:IsA("BasePart") or NON_BODY_PART_NAMES[part.Name] then
+		-- A held weapon (MobProp; the Sentinel's sword and shield, the
+		-- Shaman's staff, 2026-12-08) is not the body: the Shaman's staff
+		-- reaches below his feet and stood him off the floor.
+		if not part:IsA("BasePart") or NON_BODY_PART_NAMES[part.Name] or part:GetAttribute("MobProp") then
 			continue
 		end
 		bottom = math.min(bottom, part.Position.Y - halfHeight(part))
@@ -983,9 +991,16 @@ function MobSimService._enterRoaming(self: typeof(MobSimService), record: Record
 	end
 
 	-- After an attack, with its target still there: it circles it for that
-	-- long instead of wandering off (a support mob keeps fleeing).
+	-- long instead of wandering off (a support mob too, when nobody needs
+	-- its heal).
 	local targetRoot = record.targetRoot
-	if afterAttack and record.target and targetRoot and targetRoot.Parent and not record.data.support then
+	if
+		afterAttack
+		and record.target
+		and targetRoot
+		and targetRoot.Parent
+		and (not record.data.support or not self:_someoneToHeal(record, now))
+	then
 		self:_enterStrafe(record, now, record.stateEndTime)
 		if record.state == STATE_STRAFE then
 			return
@@ -1006,6 +1021,27 @@ function MobSimService._enterRoaming(self: typeof(MobSimService), record: Record
 		end
 	end
 	self:_stop(record, now)
+end
+
+-- One of the random-pick attacks, by MobData `weight` (default 1; the
+-- sim pick was even until 2026-12-10, when the Sentinel's Slam got 2).
+local function pickRandomAttack(record: Record): number?
+	local candidates = record.randomAttackIndices
+	local total = 0
+	for _, index in candidates do
+		total += math.max(record.attackPool[index].weight or 1, 0)
+	end
+	if total <= 0 then
+		return if #candidates > 0 then candidates[math.random(1, #candidates)] else nil
+	end
+	local roll = math.random() * total
+	for _, index in candidates do
+		roll -= math.max(record.attackPool[index].weight or 1, 0)
+		if roll <= 0 then
+			return index
+		end
+	end
+	return candidates[#candidates]
 end
 
 -- THE STRAFE (2026-12-02). Between attacks a mob with a target no longer
@@ -1030,7 +1066,7 @@ local function strafeBand(record: Record): (number?, number?)
 	-- Round its attack range itself (2026-12-02): a little inside it to a
 	-- few studs past it, so it often has to step in to attack.
 	-- CLOSER (2026-12-02, third pass): well inside its range, ranged mobs
-	-- included (the Wizard, range 50, circles as if it were
+	-- included (the Shaman, range 50, circles as if it were
 	-- STRAFE_RANGE_CAP_STUDS).
 	local base = math.min(farthest, STRAFE_RANGE_CAP_STUDS)
 	return base * STRAFE_BAND_NEAR, base * STRAFE_BAND_FAR
@@ -1200,10 +1236,10 @@ function MobSimService._enterChase(_self: typeof(MobSimService), record: Record)
 	record.chaseGoal = nil
 	record.pathFailures = 0
 	record.lastPathAt = 0
-	local candidates = record.randomAttackIndices
-	if #candidates > 0 then
-		record.chosenAttackIndex = candidates[math.random(1, #candidates)]
-		record.chosenAttack = record.attackPool[record.chosenAttackIndex]
+	local picked = pickRandomAttack(record)
+	if picked then
+		record.chosenAttackIndex = picked
+		record.chosenAttack = record.attackPool[picked]
 	end
 end
 
@@ -1226,7 +1262,7 @@ function MobSimService._chaseStep(self: typeof(MobSimService), record: Record, n
 		return lineOfSight :: boolean
 	end
 
-	-- A close-range attack (the Wizard's slash) takes over from the chase's
+	-- A close-range attack (the Shaman's slash) takes over from the chase's
 	-- pick whenever the target is inside its closeRange.
 	local targetDistance = (from - targetPosition).Magnitude
 	local overridden = false
@@ -1241,11 +1277,12 @@ function MobSimService._chaseStep(self: typeof(MobSimService), record: Record, n
 		end
 	end
 	-- The target backed out of every close range: hand the chase back to a
-	-- random pick (the Wizard goes back to casting, not chasing to melee).
+	-- random pick (the Shaman goes back to casting, not chasing to melee).
 	local current = record.chosenAttack
 	if not overridden and current and current.closeRange and #record.randomAttackIndices > 0 then
-		record.chosenAttackIndex = record.randomAttackIndices[math.random(1, #record.randomAttackIndices)]
-		record.chosenAttack = record.attackPool[record.chosenAttackIndex]
+		local picked = pickRandomAttack(record) :: number
+		record.chosenAttackIndex = picked
+		record.chosenAttack = record.attackPool[picked]
 	end
 
 	local attack = record.chosenAttack
@@ -1764,9 +1801,14 @@ function MobSimService._startAttack(self: typeof(MobSimService), record: Record,
 		self:_setAttacking(record, false)
 
 		-- A lunge moved the proxy (MobService PivotTo); pick up from there.
+		-- A STAND LEG WHERE IT LANDED (2026-12-10): its leg was still the
+		-- stop from before the attack, and every frame between thinks
+		-- samples the leg into `ground`, so the mob slid back to where it
+		-- had lunged from (the Sentinel's two lunging attacks).
 		local resumeAt = GameClock.Now()
 		record.ground = record.root.Position - Vector3.new(0, record.rootOffset, 0)
 		record.written = record.root.CFrame
+		self:_stop(record, resumeAt)
 		self:_enterRoaming(record, resumeAt, true)
 	end)
 end
@@ -1949,14 +1991,23 @@ function MobSimService._supportGoal(_self: typeof(MobSimService), record: Record
 	return floorBelow(anchor + side * standoff + lift, depth) or floorBelow(anchor + lift, depth)
 end
 
--- A support mob's chase-state think, the Wizard's loop. Each cast cycle
--- it rolls ONE intent (supportIntent): "player" at
--- support.attackPlayerChance, otherwise "heal". Heal: a hurt ally in
--- the heal's range gets the square, one further out is walked toward.
--- Player, or a heal with NOBODY to heal (every ally above hurtBelow, or
--- it is the last mob and unhurt): the square drops on the player it is
--- chasing. Rolled once per cycle so it never flips mid-walk; cleared
--- after each cast, then it roams 2-4 s.
+-- True when a support mob has an ally to heal right now (see
+-- pickHealCenter).
+function MobSimService._someoneToHeal(self: typeof(MobSimService), record: Record, now: number): boolean
+	local heal = healAttackOf(record)
+	if not heal then
+		return false
+	end
+	local center = pickHealCenter(record, heal, self._byModel, now)
+	return center ~= nil
+end
+
+-- A support mob's chase-state think. HEAL FIRST: a hurt ally in the
+-- heal's range gets the square, one further out is walked toward. With
+-- NOBODY to heal (every ally above hurtBelow, or it is the last mob and
+-- unhurt) the square drops on the player it is chasing. Asked afresh each
+-- think, so an ally hurt mid-walk turns it round. After the cast it
+-- circles the player when nobody needs healing (_enterRoaming).
 function MobSimService._supportStep(self: typeof(MobSimService), record: Record, now: number)
 	if record.model:GetAttribute(Attributes.Jailed) then
 		return
@@ -1966,14 +2017,7 @@ function MobSimService._supportStep(self: typeof(MobSimService), record: Record,
 	if not heal then
 		return
 	end
-	if record.supportIntent == nil then
-		local chance = record.data.support.attackPlayerChance or 0
-		record.supportIntent = if math.random() < chance then "player" else "heal"
-	end
-	local center: Vector3?, covered: { Model } = nil, {}
-	if record.supportIntent == "heal" then
-		center, covered = pickHealCenter(record, heal, self._byModel, now)
-	end
+	local center: Vector3?, covered: { Model } = pickHealCenter(record, heal, self._byModel, now)
 	if not center then
 		local targetRoot = record.targetRoot
 		if not targetRoot then
@@ -2019,7 +2063,7 @@ function MobSimService._supportStep(self: typeof(MobSimService), record: Record,
 end
 
 -- The heal cast: face the square, stand, telegraph, then hurt and heal
--- (MobService.CastHealZone), recover, then roam 2-4 s like the Wizard
+-- (MobService.CastHealZone), recover, then roam 2-4 s like the Shaman
 -- after a cast: that roam IS the gap between heals.
 function MobSimService._startHeal(
 	self: typeof(MobSimService),
@@ -2045,6 +2089,10 @@ function MobSimService._startHeal(
 	record.written = cframe
 
 	self:_setAttacking(record, true)
+	-- Which cast it is, for its look (MobRenderController: the Healer's
+	-- Swipe on a player, its Heal on allies). Set before the action, which
+	-- reaches the clients after it.
+	record.model:SetAttribute(SUPPORT_ON_PLAYER_ATTRIBUTE, #covered == 0)
 	MobNetwork.MobAction.FireAll({
 		Id = record.id,
 		Kind = "Attack",
@@ -2064,7 +2112,8 @@ function MobSimService._startHeal(
 		self:_setAttacking(record, false)
 		record.ground = record.root.Position - Vector3.new(0, record.rootOffset, 0)
 		record.written = record.root.CFrame
-		record.supportIntent = nil
+		-- A stand leg where it is (see the attack's own pick-up above).
+		self:_stop(record, GameClock.Now())
 		self:_enterRoaming(record, GameClock.Now(), true)
 	end)
 end
@@ -2157,6 +2206,11 @@ function MobSimService._think(self: typeof(MobSimService), record: Record, now: 
 		local targetRoot = record.targetRoot
 		if not record.target or not targetRoot or not targetRoot.Parent then
 			self:_enterRoaming(record, now)
+		elseif record.data.support and (now >= record.stateEndTime or self:_someoneToHeal(record, now)) then
+			-- A support mob casts again when rested, and breaks off at once
+			-- for an ally that needs its heal.
+			self:_enterChase(record)
+			self:_supportStep(record, now)
 		elseif now >= record.stateEndTime then
 			-- Rested: it attacks from where it stands (or closes in first).
 			self:_enterChase(record)
@@ -2519,7 +2573,6 @@ function MobSimService.Spawn(
 		pushPending = Vector3.zero,
 		staggerPending = 0,
 		staggerUntil = 0,
-		supportIntent = nil,
 
 		target = nil,
 		targetRoot = nil,

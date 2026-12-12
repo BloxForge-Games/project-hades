@@ -34,9 +34,43 @@ local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneD
 local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
+local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.StatusConditions)
 local getRelicLevel = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Player.getRelicLevel)
+local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 
 local HITBOX_SIZE_MULTIPLIER = 1.25
+-- The Phoenix's damage radius (2026-12-08): as far as its aura draws, half
+-- the widest any of Relics.Actives.PhoenixParticle's particles grows, at
+-- the relic's auraScale (12.5, the Ghost Dragon arcane's hitbox x 1.25,
+-- before). Read once.
+local AURA_ASSET = "PhoenixParticle"
+local auraRadius: number? = nil
+local function getAuraRadius(): number
+	if auraRadius then
+		return auraRadius
+	end
+	local fallback = ArcaneData[ArcaneNames["Ghost Dragon"]].hitboxSize.X * HITBOX_SIZE_MULTIPLIER
+	local entry: any = RelicData[RelicNames.Phoenix]
+	local scale = entry and entry.data and entry.data.auraScale
+	local relics = ReplicatedStorage:FindFirstChild("GameAssets")
+	relics = relics and relics:FindFirstChild("Relics")
+	local actives = relics and relics:FindFirstChild("Actives")
+	local asset = actives and actives:FindFirstChild(AURA_ASSET)
+	if type(scale) ~= "number" or not asset then
+		return fallback
+	end
+	local widest = 0
+	for _, descendant in asset:GetDescendants() do
+		if descendant:IsA("ParticleEmitter") then
+			for _, keypoint in descendant.Size.Keypoints do
+				widest = math.max(widest, keypoint.Value)
+			end
+		end
+	end
+	local radius = if widest > 0 then widest * scale / 2 else fallback
+	auraRadius = radius
+	return radius
+end
 
 local GhostDragon = {}
 GhostDragon.__index = GhostDragon
@@ -67,7 +101,7 @@ function GhostDragon.new(
 	return self
 end
 
--- Ghost Dragon: every second, deal (GHOST_DRAGON_DAMAGE_PER_LEVEL in
+-- Phoenix (Ghost Dragon until 2026-12-08): every second, deal (PHOENIX_DAMAGE_PER_LEVEL in
 -- RelicData x PlayerLevel) damage to nearby enemies. RAW damage -- it
 -- scales on level and NOTHING else (the bonus-max-health share came off in
 -- the 2026-08 pass).
@@ -101,8 +135,9 @@ function GhostDragon.InvokeGhostDragon(self: GhostDragonFields)
 	-- RelicData). The bonus-max-health amp came off in the 2026-08 pass:
 	-- the card is a flat level scale now, matching every other per-level
 	-- relic. Rounded because the raw-damage path applies this verbatim.
-	local ratePerLevel = getRelicService():GetRelicEffect(self._player, RelicNames["Ghost Dragon"]) or 10
+	local ratePerLevel = getRelicService():GetRelicEffect(self._player, RelicNames.Phoenix) or 3
 	local baseDamage = math.round(ratePerLevel * getRelicLevel(self._player))
+	local radius = getAuraRadius()
 
 	self._vfxService:CreateHitbox(
 		ArcaneNames["Ghost Dragon"],
@@ -126,8 +161,10 @@ function GhostDragon.InvokeGhostDragon(self: GhostDragonFields)
 			-- DoT ticks never route through the hubs — only real damage
 			-- events like this one.
 			getStatusConditionService():ApplyArcaneOnHitStatuses(self._player, model)
+			-- A Blaze relic since 2026-12-07: every tick Burns.
+			getStatusConditionService():ApplyStatus(self._player, model, StatusConditions.Burn)
 		end,
-		ArcaneData[ArcaneNames["Ghost Dragon"]].hitboxSize.X * HITBOX_SIZE_MULTIPLIER
+		radius
 	)
 end
 

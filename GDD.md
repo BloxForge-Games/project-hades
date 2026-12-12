@@ -94,12 +94,34 @@ resets afterwards. Roughly **6 to 15 gear drops** per run.
   the health just lost drains away as a pale strip.
 - **Reward feel (2026-11-19):** coins and crystals tick when they reach the player, each tick a
   step higher up a scale while pickups keep coming (it resets after 1 s without one), and drops
-  taken together stream in one after another. **Clearing a combat room pulls every coin and
+  taken together stream in one after another. A coin, Arcane Crystal or Health / Mana orb flying
+  into the player draws a thin, bright, tapering streak in its own colour (2026-12-08). **Clearing a combat room pulls every coin and
   crystal on the floor to each player from any distance** (orbs stay where they fell). A player's
   own weapon takedown gives their camera a small jolt, a bigger one for an Elite, Miniboss or Boss.
 - **Going down (2026-11-20):** a player out of lives ragdolls and is knocked a little way from
   whatever killed them (no death animation), and lies there as a ragdoll for the revive window.
+  The screen reads **Game Over** ("Eternal Damnation" until 2026-12-08), and its bar counts the
+  revive window down from 20 s (15 s before).
   The paid revive stands them up where they lie. There is no teammate revive.
+  **A held revive prompt (2026-12-10):** a game cannot close a purchase prompt, so while a
+  player's revive prompt is open (and, once bought, until the purchase lands) their bar waits at
+  zero and the death, the wipe, the results screen and the teleport wait with it, up to 60 s;
+  closing the prompt unbought ends the wait at once.
+- **Revive landing (2026-12-08).** After the revive's heal pulse and burst the player steers a
+  green 12-stud landing circle with WASD or the thumbstick for up to 4 s, then falls in on it; a
+  click, tap or gamepad A drops them at once. It goes anywhere there is floor (no room bounds); only its start is
+  fixed. The circle is an enemy hitbox circle drawn green, its faint base and outline with no
+  countdown fill, gliding after the input, and flashes white at the impact; the body is hidden for everyone until the drop. The
+  landing deals 90 × the gear factor (Power over the starter's, about three starter sword hits)
+  to everything in the circle, slides mobs out of it twice as far as the player's melee weapon
+  pushes (minibosses and bosses take the damage only) and breaks breakables. The aim starts
+  where they fell, in that room, unless they were fully dead and a living teammate has reached a
+  later room: then it starts at the centre of the party's newest room. The camera stays at its
+  usual height over the circle. The fall (the floor-start drop exactly, its animation and effects,
+  at the same speed; the animation's still opening hold plays out during the aim) starts the
+  moment the aim ends, onto the circle, which stays until the impact; the controls come
+  back 0.5 s after the drop's usual end. The circle's edge is dark green; at the impact it flashes white and fades, as a mob's hit does. Mobs may target the player
+  from the impact, and the player is invulnerable for 3 s from it.
 - **No minimap in dungeons** (off again 2026-11-19; the hub keeps its baked map).
 - **Economy per run** (solo, Runegrove): kill EXP is scaled so a run pays what it always did
   (grunt EXP x 1.98 / 2.56 / 2.84 / 2.25 since the 2026-11-19 mob count; 2.72 / 3.48 / 3.84 / 3.03 before). **A run pays 157 / 325 / 640 / 1274 coins** (150 / 300 /
@@ -131,7 +153,7 @@ resets afterwards. Roughly **6 to 15 gear drops** per run.
   50% of it back on a sale) and **Valencia's gear chests** (2026-11-02; Shared/Data/GearChestData).
   One chest per dungeon, the Arcane chests' window and roulette with gear in them: one piece of
   that dungeon's gear, rolled like a drop, at the tier the player has cleared there ("Power 300
-  Chest (Lvl 10-15)"), for half that tier's run Gold (Easy a flat 100, since half a run sold back for more). The odds are exactly the dungeon's own drops at that tier (Easy 60 / 30 / 10 Common / Uncommon / Rare, Normal 45 / 30 / 20 / 5 with Epic, Hard 30 / 20 / 30 / 20 + a Legendary, Nightmare 15 / 50 / 35 Uncommon / Rare / Epic + a Legendary). The Luck line raises everything above Uncommon. Since 2026-11-02 the Gold chest rolls the dungeon's own drop odds at its tier (above), capped at 3 Gold rolls per player, all back half an hour after the last one is used (offline too); "Refresh!" refills them for 25 Robux. Pity: an Epic every 10 opens per chest. A run still pays about
+  Chest (Lvl 10-15)"), for half that tier's run Gold (Easy a flat 100, since half a run sold back for more). The odds are exactly the dungeon's own drops at that tier (in the names of 2026-12-04: Easy 60 / 30 / 10 Common / Rare / Epic, Normal 45 / 30 / 20 / 5 with Legendary, Hard 30 / 20 / 30 / 20 + a Mythic, Nightmare 15 / 50 / 35 Rare / Epic / Legendary + a Mythic). The Luck line raises everything above Rare. Since 2026-11-02 the Gold chest rolls the dungeon's own drop odds at its tier (above), capped at 3 Gold rolls per player, all back half an hour after the last one is used (offline too); "Refresh!" refills them for 25 Robux. Pity: an Epic every 10 opens per chest. A run still pays about
   2 to 5 pieces plus its Gold, so running stays the way to gear up. The Imbue, gear-line rerolls and
   Artix's hourly shelves all left the same day.
 - **The event pool opens by tier:** Easy has the Healing Fountain, the Forge and the **Greater Shrine**
@@ -159,15 +181,24 @@ resets afterwards. Roughly **6 to 15 gear drops** per run.
 - The exit portal rises after the boss. Chest rewards all land on that one floor.
 - **Relic picks** come from the vending machines and the Cursed Shrine; the pick count and a
   Legendary pity are open tuning after the first test.
-- **Relic cap (2026-11-24; none from 2026-11-12): 4 / 5 / 6 / 7** distinct relics on Easy / Normal /
-  Hard / Nightmare. The machines (one per cleared combat room plus the starter) deal 4 / 5 / 6 / 6, so
-  only Nightmare has a spare slot. At the cap every relic source refuses (vending machine, Cursed
+- **Relic cap: 5 / 6 / 7 / 8** distinct relics on Easy / Normal /
+  Hard / Nightmare (2026-12-04; 4 / 5 / 6 / 7 from 2026-11-24, none from 2026-11-12). The machines (one per cleared combat room plus the starter) deal 4 / 5 / 6 / 6, so
+  every tier has a spare slot for an event's relic, and Nightmare two. At the cap every relic source refuses (vending machine, Cursed
   Shrine, Sword in the Stone, a relic card, a floor pickup) with "Reached Maximum Relics!" and costs
   nothing; the player drops a relic from the tray to make room. A relic dropped from the tray can be
   picked up by anyone under the same cap (the 3-per-run Blessing limit is gone).
-- **Death, wipe or leaving before the clear ends the run.** Nothing picked up is lost: gear banks
-  at pickup and the run's Gold and Arcane Crystals bank in full. Dying only costs the chests not
-  yet opened. Lives: 1 on every tier. Gems no longer drop (no sink without the Merchant); grunts
+- **Run Bag (2026-12-08; gear banked at pickup from 2026-10-31).** Gear picked up in a run rides
+  the Run Bag, sized by the tier as the relic cap is (Easy 5, Normal 6, Hard 7, Nightmare 8; the
+  Bag tab locks the rest of its 2 x 4 grid); past that a pickup is refused
+  ("Run bag full!") and the drop stays on the floor. The bag banks into the inventory only on the walk-out through the exit
+  portal (or a leave or death after the clear); its gear cannot be equipped meanwhile. It is the
+  Bag tab of the C relic tray (Relics | Bag), where a piece can be dropped. A relic or gear piece
+  that comes in unseen puts a "!" on the C button and on its tab.
+- **Death, wipe or leaving before the clear ends the run.** Lives: 1 on every tier. When the
+  revive bar runs out (fully dead) the whole Run Bag spills round the body as public drops,
+  Minecraft-style: a teammate can carry them out (into their own bag) or the player after a
+  paid revive. A downed player keeps the bag; a leaver spills it where they stood. The run's Gold
+  and Arcane Crystals still bank in full on every path. Gems no longer drop (no sink without the Merchant); grunts
   drop Gold in their place, which stays until the next combat room like Gems did. The HUD shows
   banked Gold and Crystals plus the run's gains.
 
@@ -208,7 +239,8 @@ that Burns."); play-testers found the full lines too long. The numbers are kept 
 in RelicData as `detail` (the old full line, not shown) and `runtimeDetailCallback`, and the
 tables below still list the full effect.
 
-**Relic slots (2026-11-24).** The tray shows one column of seven boxes; the ones past the run's
+**Relic slots.** The tray is a grid two boxes across and four down (2026-12-04; one column of seven
+from 2026-11-24), filled across row by row, in a panel fitted to it; the ones past the run's
 cap wear a padlock. Each filled box wears its element tree's emblem.
 
 **50 live relics.** Five per element (Blaze, Frost, Venom, Storm, Earth: 2 Rare, 2 Epic,
@@ -228,16 +260,17 @@ for a later rotation. Duos are shelved too until the pool is tested.
   at about +20% of gear DPS.
 - **NC / C.** Four relics per tree are **NC** (no condition). One is **C**, offered only once the
   player holds any relic of that tree, so no one is locked out of a tree on pick one.
-- **Roll:** pick a tree first (one ticket each, plus a quarter ticket for a tree you already hold
-  a relic in, capped at one and a quarter so your tree is never more than 20% of a slot; Neutral
-  stays at one), then a rarity (Rare 60 / Epic 30 / Legendary
-  10), then uniformly from that bucket. Cursed come only from the Cursed Shrine. The offers, the
+- **Roll (2026-12-04): a rarity (Common 45 / Rare 20 / Epic 27 / Legendary 8, set to the tier sizes so one Common is 3% of a roll, one Rare 2.9%, one Epic 1.8%, one Legendary 1.3%; 25 / 35 / 30 / 10 for a few hours first), then uniformly
+  among EVERY offerable relic of that rarity. No tree is drawn and nothing leans toward a tree:
+  relics are random at all times.** (Until then a tree was picked first, one ticket each, and the
+  rarity rolled inside it at Rare 60 / Epic 30 / Legendary 10; a quarter ticket for a tree you
+  held went 2026-11-08.) Cursed come only from the Cursed Shrine. The offers, the
   Shop and the vending machines use one eligibility check (`IsRelicRollEligible`). A vending
-  machine hand always holds at least one plain Neutral card: if none rolled, one random slot
-  (never a starter-guaranteed one) swaps its card for a Neutral pick, and Cursed does not count.
+  machine hand is whatever the roll gives (2026-12-04; from 2026-11-01 it always held at least
+  one plain Neutral card, swapped in when none rolled).
 - Statuses open from weapon enchantments (15 / 20 / 25% per hit by tier from the weapon that carries one) and from
   each tree's own relics. The 2026-10-31 "chance to apply" openers (Ye Olde Fire Breath Potion,
-  Static Shock Sheep, Zombie Axe) are shelved; each tree's Rare enabler now does something on a
+  Static Shock Sheep, Zombie Axe) are shelved (the Sheep came back 2026-12-07 as a dodge relic); each tree's Rare enabler now does something on a
   rhythm or a trigger and applies the status for certain. Relic bursts (pumpkins, Shatter,
   strikes, the Volleyball) ride the universal lane: Power-scaled, no weapon or arcane lines, no
   enchantment, no crit; Shock and Abyss still multiply them.
@@ -253,42 +286,47 @@ for a later rotation. Duos are shelved too until the pool is tested.
 
 | Relic | Rarity | C? | Effect |
 |---|---|---|---|
-| Flaming Bo Staff | Rare | NC | Every 3s, your next Melee swing erupts around you: a guaranteed Critical Strike on every enemy within 7 studs that Burns. (A timed buff since 2026-11-30: ready 3s after the last eruption whatever you swing meanwhile, a whiff spends it, and the first swing with the relic erupts. A swing after 2s without one for a day before that; every 4th swing before that; every 5th / 4th / 3rd hit by weapon before 2026-11-05.) |
-| Dragon's Flame Sword | Rare | NC | Every 3rd Melee swing, on every weapon (corrected 2026-11-28: this row said 4th / 3rd / 2nd by weapon), fires a Flame Wave that deals 75% of the swing's damage and Burns. The wave flies 36 studs at 44 studs a second (28 at 55 until 2026-11-26). |
+| Flaming Bo Staff | Rare | NC | Every 2.5s, your next Melee swing erupts around you: a guaranteed Critical Strike on every enemy within 9 studs that Burns (3s and 7 studs until 2026-12-04). (A timed buff since 2026-11-30: ready 3s after the last eruption whatever you swing meanwhile, a whiff spends it, and the first swing with the relic erupts. A swing after 2s without one for a day before that; every 4th swing before that; every 5th / 4th / 3rd hit by weapon before 2026-11-05.) |
+| Dragon's Flame Sword | Common | NC | Every 3rd Melee swing, on every weapon (corrected 2026-11-28: this row said 4th / 3rd / 2nd by weapon), fires a Flame Wave that deals 75% of the swing's damage and Burns. The wave flies 36 studs at 44 studs a second (28 at 55 until 2026-11-26). |
 | Trick Or Trap | Epic | NC | Melee Takedowns drop 1-3 Explosive Pumpkins that deal damage and Burn. |
-| Phoenix (Berserker's Claymore until 2026-11-05) | Epic | NC | Your Critical Strikes erupt in flames, hitting nearby enemies (nearest 3, 7 studs) 3 times, 0.2 s apart, for 35% of the hit each (one hit of 100% until 2026-11-26). |
+| Phoenix Pet | Rare | NC | **Vaulted 2026-12-07, the day it came in; renamed from Phoenix so the crit eruption below keeps that name.** **The Blaze pet (2026-12-07).** A Phoenix follows you. When your Melee hits an enemy, it bursts into flames (once every 3s), dealing 80% of the hit to every enemy within 10 studs of it and Burning them. (Built from flat cards of the relic's art: each wing five jointed feather wedges, the body a chain of chest, belly, tail and tail tip. It flies laid forward, head up and tail streaming behind, beating its wings down and up, its body and tail rippling after the beat, banking into turns, and facing the way you face. It is drawn 1.4x the relic's size. The burst goes off around you: the Bo Staff's fire particles, a ring of rising flame columns and a swirl on the floor, all pushed to flame orange.) |
+| Phoenix (Ghost Dragon until 2026-12-08) | Rare (since 2026-12-08; Epic from the evening of 2026-12-07, Rare for its first hours) | NC | Every 1s, deal 3 x relic level damage (10 until 2026-12-08) to enemies within its aura (about 6.7 studs, as far as the aura draws; 12.5 until 2026-12-08) and Burn them. Its aura is the PhoenixParticle ring on the floor under you, on the Ghost Dragon rig (held under you and level, so it never turns with you), at 82.5% of its authored size and slowed to 45% speed, spinning at about a quarter of its authored rate, full the moment it appears (2026-12-08; before that a flame-orange aura with a fire ring on each tick that hit). Phoenix icon and model. (Back from the vault 2026-12-07 in the Phoenix's place, unlocked from the start; a Neutral Epic with a purple aura and no Burn before.) |
+| Berserker's Claymore (named Phoenix 2026-11-05 to 2026-12-08) | Epic (again since 2026-12-08; Rare for a day from 2026-12-07) | NC | Your Critical Strikes erupt in flames, hitting nearby enemies (nearest 3, 7 studs) 3 times, 0.2 s apart, for 35% of the hit each (one hit of 100% until 2026-11-26). |
 | Flame Ronin Katana | Legendary | C | Your Burn becomes Black Flame. Critically striking burned enemies detonates the flames. (Black Flame is Burn at +40% damage: 35% of Power a second for 5 s, against Burn's 25%; double, 50%, until 2026-11-28. The detonation deals the remaining Black Flame at once and ends it. Since 2026-11-26 it is an explosion: every other enemy within 7 studs takes 50% of that, with a small camera shake. Since 2026-11-27 each enemy can be detonated once a second and the blast no longer spreads Black Flame.) |
 
 **Frost** (Chill)
 
 | Relic | Rarity | C? | Effect |
 |---|---|---|---|
-| Frozen Blue Ice Crossbow | Rare | NC | Every 3rd Ranged shot (corrected 2026-11-28: this row said 4th) fires an Ice Arrow that deals damage and Chills, restoring 5% of your Mana when it hits. (Shots counted, hit or miss, since 2026-11-04: the arrow fires with the shot, straight along its aim like a bullet, and hits the first mob in its path. Power-scaled, 10 per factor, since 2026-11-02.) |
+| Frozen Blue Ice Crossbow | Rare | NC | Every 3rd Ranged shot (corrected 2026-11-28: this row said 4th) fires an Ice Arrow that deals Arcane Damage and Chills (it also restored 5% of your Mana on a hit until 2026-12-08). (Shots counted, hit or miss, since 2026-11-04: the arrow fires with the shot, straight along its aim like a bullet, and hits the first mob in its path. Power-scaled, 10 per factor, since 2026-11-02.) |
 | Ice Breaker | Rare | C | Chilling a Chilled enemy Shatters them for damage. |
-| Ice Dragon Slayer | Epic | NC | A Frost Dragon follows you, firing icy blasts every 2.5s (1.5s until 2026-11-30; the extra blast with each Spell left 2026-11-05). They deal damage, double to Chilled enemies (+50% until 2026-12-03), and Chill. |
+| Korblox Spell Book | Common | NC | Takedowns by your Arcane Damage burst into an Ice Nova that deals damage (Power-scaled, 15 a level, since 2026-12-08; it only Chilled before) and Chills every enemy within 15 studs (13 until 2026-12-08, 10 until the Nova grew on 2026-12-07) and restores 5% of your Mana. (2026-12-07, a Rare for its first day; the takedown counts when your last hit on the enemy was Arcane. The Nova is the Icy Arctic Fowl's icicle impact at 2x, with a small ring of ground dust.) (Vaulted for an hour on 2026-12-07, then back.) |
+| Ice Dragon Slayer | Epic | NC | A Frost Dragon follows you, firing icy blasts every 2.5s (1.5s until 2026-11-30; the extra blast with each Spell left 2026-11-05). They deal Arcane Damage and Chill, the same to every enemy (the bonus on Chilled enemies, +50% then double, left 2026-12-03). |
 | Icy Arctic Fowl | Epic | NC | Enemies hit by your Spells are struck by a homing ice shard for damage. Chilled enemies take double damage. Hidden: one shard per enemy per second and at most 4 shards a second in all; the shard bursts on the first enemy it touches. |
-| Staff of Azure Ever Ice | Legendary | NC | Your Spells leave a Frost Zone that Chills and damages everything inside. (12 studs of radius, 24 across, since 2026-12-03; 13.8 from 2026-11-28; 5 s, Chills every 2 s.) |
+| Staff of Azure Ever Ice | Legendary | NC | Your Spells leave a Frost Zone that Chills and damages everything inside. (Where the spell lands, since 2026-12-04: a blast's centre, the projectile's point of impact, the vortex, the Water Dragon's explosion; on the first enemy hit before. One a cast, only if the cast hit something.) (14.4 studs of radius, about 29 across, since 2026-12-04; 12 from 2026-12-03; 13.8 from 2026-11-28; 5 s, Chills every 2 s.) |
 
 **Venom** (Poison)
 
 | Relic | Rarity | C? | Effect |
 |---|---|---|---|
-| Korblox Evil Eye | Rare | NC | Every 3rd Ranged shot deals +50% more damage and Poisons. |
-| Witches Brew | Rare | NC | Every 5s, your next Ranged shot lobs a Brewed Potion that leaves a Poison puddle. (A timed buff since 2026-11-30: ready 5s after the last bottle whatever you fire meanwhile, a miss spends it, and the first shot with the relic throws one. Every 4th shot before that, hit or miss, since 2026-11-04. A high tumbling lob onto the enemy the shot was aimed at since 2026-11-27; it bursts for damage in 7 studs where it lands. Corrected 2026-11-28: this row said every 5th and a straight shot.) |
-| Foul Poison Fowl | Epic | NC | Takedowns leave a 5s Poison Cloud that deals damage, twice as big from Poisoned enemies, up to 5 clouds at once (3s and 3 until 2026-12-03). |
+| Korblox Evil Eye | Common | NC | Every 3rd Ranged shot deals +50% more damage and Poisons. |
+| Witches Brew | Rare | NC | Every 4s (5s until 2026-12-04), your next Ranged shot lobs a Brewed Potion that leaves a Poison puddle. (A timed buff since 2026-11-30: ready 5s after the last bottle whatever you fire meanwhile, a miss spends it, and the first shot with the relic throws one. Every 4th shot before that, hit or miss, since 2026-11-04. A high tumbling lob onto the enemy the shot was aimed at since 2026-11-27; it bursts for damage in 7 studs where it lands. Corrected 2026-11-28: this row said every 5th and a straight shot.) |
+| Mechatronic Spider | Epic | NC | Every 3rd Ranged shot (4th until 2026-12-08) bursts where it lands, hit or miss, into 8 arrows (a spider's legs; 6 until 2026-12-08) that fly out in all directions: real shots since 2026-12-07, the Travelers Bow's arrow in poison green (full size since 2026-12-08, half size the day before), lobbed like the bow's own shot to come down on the floor 35 studs out at the bow's speed and drop, passing through the enemy they burst from. Off a wall or the floor the burst starts 2 studs out from the face it struck (a little higher), so a wall hit sends them out too (they all ended on the wall before). (18 studs flat before 2026-12-07.) Each deals 40% of the shot's damage (50% until 2026-12-08) to the first enemy it meets and Poisons it; a burst hits each enemy once (since 2026-12-08), so a second arrow into the same enemy does nothing. Its glint shows on the gun when the next shot sets it off. (2026-12-07; first every 4th hit into 5 arrows, and Poisonous Butterfly's before that, every 5th hit; the Spider's old 40% extra random Status left.) (Vaulted for an hour on 2026-12-07, then back.) |
+| Foul Poison Fowl | Rare | NC | Takedowns leave a 5s Poison Cloud that deals damage, up to 5 clouds at once (twice as big from Poisoned enemies until 2026-12-08) (3s and 3 until 2026-12-03). |
 | Skeletal Scythe | Epic | NC | Your Weapon hits, melee or ranged, have a 30% chance to Poison (corrected 2026-11-28: this row said Ranged only). Your Poison becomes Death Venom, which stacks up to 3 times. (Venom's ranged opener since 2026-11-05, melee from 2026-11-01; Zombie Bomb is the tree's one C relic.) |
 | Zombie Bomb | Legendary | C | A Rot Eye follows you. Your Ranged hits on Poisoned enemies make it fire lasers at up to 3 Poisoned enemies for damage, Poisoning nearby enemies; +50% per Death Venom stack past the first. (Venom's payoff since 2026-11-27: one eye over your shoulder; the enemy you hit and the nearest Poisoned ones within 30 studs of it, each enemy at most once a second, 6-stud Poison splash.) |
 
 **Storm** (Shock, the mobility tree since 2026-11-28)
 
-Every Storm relic answers a Dodge: the dodge itself (Hoverboard, Horn) or the next hit after it
+Every Storm relic answers a Dodge: the dodge itself (Hoverboard, Horn, Static Shock Sheep) or the next hit after it
 (Katana, Sword). Before 2026-11-28 the tree mixed a Perfect Dodge, plain melee hits and any-hit
 chances.
 
 | Relic | Rarity | C? | Effect |
 |---|---|---|---|
 | Katana | Rare | NC | After a Dodge, your next attack deals +50% more damage and Shocks. (Any weapon or Spell; the prime never lapses, it waits for the attack; every target hit within 0.6 s of the first. A Perfect Dodge's guaranteed spell crit, for 5 s, until 2026-11-28.) |
-| Sparkle Time Hoverboard | Rare | NC | Your Dodge becomes a lightning dash that deals damage and Shocks enemies you pass through. |
+| Static Shock Sheep | Rare | NC | A Perfect Dodge sets off a blast around you that deals 20 x relic level damage (its own crit roll) and Shocks every enemy within 8 studs (6 until 2026-12-08; the blast is still drawn 6 studs wide, the hit reaching a little past it). No Mana and no Dodge refund. The violet lightning web goes off where you stand and stays there, with a few small white lightning arcs flicking out and a ring of pale violet ground dust under it, out to the blast's edge (larger since 2026-12-08, and only the dust's floor rings: its debris sprays streamed off to one side). The web lasts 1.8x its authored time and is drawn at 80% size, with its own blast sound (2026-12-08). (2026-12-07; earlier that day a dodge through enemies Shocked them and refunded the Dodge, then a Perfect Dodge refunded it and gave Mana, then an 8-stud Shock blast with Mana.) (Vaulted for an hour on 2026-12-07, then back.) |
+| Sparkle Time Hoverboard | Common | NC | Your Dodge becomes a lightning dash that deals damage and Shocks enemies you pass through. |
 | Deluxe Coil Gun | Epic | C | Your Shocks become Coil Shocked, making enemies take +20% more damage. |
 | Lightning Bolt Sword | Epic | NC | After a Perfect Dodge, your next weapon hit chains lightning through up to 6 nearby enemies, dealing damage and Shocking them. (Primed until the hit, with no time limit, melee or gun; a glint shows on both weapons until one of them sets it off. A 30% chance per Melee hit through 3 enemies, at any time, until 2026-11-28.) |
 | Lightning Horn of the Heavens | Legendary | NC | When in combat, your Dodges leave a trail of 3 Lightning strikes that deal damage and Shock nearby enemies. (In combat: a living enemy within 40 studs of the dodge; the strikes land 0.12 s apart, start to landing. A chance per hit by source, 40% melee / 30% ranged / 60% spell, and every Critical Strike, until 2026-11-28.) |
@@ -304,7 +342,8 @@ turns Health Orbs off, so Earth plus Teddy is a dead pair by design.
 | Relic | Rarity | C? | Effect |
 |---|---|---|---|
 | Golden Steampunk Gloves | Rare | NC | Melee swings that hit 3+ enemies send out a Shockwave that Fractures enemies for damage. (10 studs, just ahead of you; Power-scaled. Since 2026-11-29; every 3rd swing before, and two other triggers were tried on 2026-11-28. The ground-slam swing animation no longer plays, since the swing cannot be known in advance.) |
-| Earth Protection Orb | Rare | NC | Orbs you pick up when your Mana and Health are full are preserved (up to 5). They are used when needed. (Stored when the matching bar is full; spent one a second, Health first, until the bar is full again, 90% for both until 2026-11-28; stored orbs never expire and survive a respawn; nobody else can take them. The orb floats into its slot with no pickup burst; the ring uses the drop's own model.) |
+| Earth Protection Orb | Common | NC | Orbs you pick up when your Mana and Health are full are preserved (up to 5). They are used when needed. (Stored when the matching bar is full; spent one a second, Health first, until the bar is full again, 90% for both until 2026-11-28; stored orbs never expire and survive a respawn; nobody else can take them. The orb floats into its slot with no pickup burst; the ring uses the drop's own model.) |
+| Leland the Lolturtle | Rare | C | Takedowns of Fractured enemies restore 1% of your Max Health and 1% of your Max Mana. (Offered once you can Fracture. Space Sandwich's effect from 2026-12-07, vaulted for an hour that day, then back; it went to Leland on 2026-12-08 and the Sandwich was retired.) |
 | Bundle of TNT | Epic | C | Collecting an Orb grants a +10% Shield for 5s (7% until 2026-12-03). When it ends it explodes, dealing damage and Fracturing nearby enemies. |
 | Earth Summoning Horn | Epic | NC | Collecting an Orb grants you a +5% Shield for 5s. Players within 15 studs gain the Shield and the Orb's full restore (50% from 2026-11-26 to 2026-12-03); a ring shows the range. (The damage shockwave left 2026-11-08; allies took the full restore and no Shield until 2026-11-26.) |
 | Golem's Hammer | Legendary | NC | In combat the earth quakes around you, Fracturing enemies. Using an Orb sets off another quake at once. (Every 4 s, 5 until 2026-11-28, 12 studs; Fractured enemies take double from the quake; at most one Orb quake a second. Orbs restored +50% until 2026-11-27.) |
@@ -313,22 +352,22 @@ turns Health Orbs off, so Earth plus Teddy is a dead pair by design.
 
 | Relic | Rarity | Effect |
 |---|---|---|
-| Gravity Coil | Rare | Gain +1 Dodge stack. |
-| Newtrat's Tuskinator | Rare | Gain +15 Ammo Capacity, and reload 35% faster. |
-| Pot Of Gold | Rare | Gain +50% Coins, and auto-collect all nearby Coins and Crystals (Crystals since 2026-12-03). |
-| Fuse Bomb | Rare | On Takedown, drop a Fuse Bomb dealing damage. |
-| Cheezburger | Rare | Gain +25% Maximum Health. (+20% until 2026-12-01. Back 2026-11-30; a Barrier on being hit, in Earth, when shelved.) |
-| Linked Sword | Rare | Gain +20% Weapon Damage. (+15% until 2026-12-01. Back 2026-11-30; +20% and a Burn extension, in Blaze, when shelved.) |
-| Silver Ninja Star | Rare | Gain +15% Critical Hit Chance. (+10% until 2026-12-01. Back 2026-11-30; with +30% Critical Damage while Stormcharged, in Storm, when shelved.) |
-| Wizard Orb | Rare | Gain +30% Arcane Damage. (+25% until 2026-12-01. Back 2026-11-30; +25% and a Frostburst mana discount, in Frost, when shelved.) |
-| Speed Coil | Rare | Gain +8 Movement Speed. |
+| Gravity Coil | Common | Gain +1 Dodge stack. |
+| Newtrat's Tuskinator | Common | Gain +15 Ammo Capacity, and reload 35% faster. |
+| Pot Of Gold | Common | Gain +50% Coins, and auto-collect all nearby Coins and Crystals (Crystals since 2026-12-03). |
+| Fuse Bomb | Common | On Takedown, drop a Fuse Bomb dealing damage. |
+| Cheezburger | Common | Gain +25% Maximum Health. (+20% until 2026-12-01. Back 2026-11-30; a Barrier on being hit, in Earth, when shelved.) |
+| Linked Sword | Common | Gain +20% Weapon Damage. (+15% until 2026-12-01. Back 2026-11-30; +20% and a Burn extension, in Blaze, when shelved.) |
+| Silver Ninja Star | Common | Gain +15% Critical Hit Chance. (+10% until 2026-12-01. Back 2026-11-30; with +30% Critical Damage while Stormcharged, in Storm, when shelved.) |
+| Wizard Orb | Common | Gain +30% Arcane Damage. (+25% until 2026-12-01. Back 2026-11-30; +25% and a Frostburst mana discount, in Frost, when shelved.) |
+| Speed Coil | Common | Gain +8 Movement Speed. |
 | Experimental Jetpack | Rare | Perfect Dodges grant an invulnerable Jetpack for 2s. |
 | Summer Fireworks | Rare | Every 3s, launch 3 Fireworks that deal damage. |
-| Super Stomp Boots | Rare | Your Dodge ends with a Ground Stomp that deals damage. |
+| Super Stomp Boots | Common | Your Dodge ends with a Ground Stomp that deals damage. |
 | Korblox Mage Staff | Epic | Every 3rd Arcane Spell you cast costs no Mana and resets its cooldown. |
-| Midnight Sword | Epic | Your Weapon damage restores 2% of your Mana. |
+| Midnight Sword | Rare | Each Weapon hit restores 2% of your Mana. (The once-per-swing limit is not shown on the card, only in its detail. Epic until 2026-12-08; 3% until later that day. Once per melee swing however many enemies it hits, by the swing itself rather than a 0.1 s latch; once per gun shot.) |
 | Volleyball | Epic | Every 3rd Ranged shot spikes a Volleyball for 100% of the shot's damage. (Shots counted, hit or miss, since 2026-11-04: the ball flies with the shot, straight along its aim, and hits the first mob in its path. A share of the gun's damage since 2026-11-02; 2x Power before.) |
-| Magenta Paintball Gun | Epic | Every 2nd Ranged shot fires a Paintball that deals +75% of the shot's damage as Arcane Damage. (Every 4th shot at 100% until 2026-11-28; the Paint status left it on 2026-11-05.) |
+| Magenta Paintball Gun | Rare | Every 2nd Ranged shot fires a Paintball that deals +75% of the shot's damage as Arcane Damage. (Epic until 2026-12-08. Every 4th shot at 100% until 2026-11-28; the Paint status left it on 2026-11-05.) |
 | Portable Justice | Epic | Your Weapon Damage has a 20% chance to Jail enemies for 3s; minibosses and bosses cannot be Jailed (all damage rolled it, at 15%, until 2026-12-03). |
 | Ban Hammer | Legendary | Enemies below 20% health are executed by a falling Ban Hammer that deals damage. |
 
@@ -398,7 +437,7 @@ what each said when it was shelved, so the design is recoverable without digging
 | Venom | Rare | Overseer's Short Sword | While Blighted, gain +25% chance to apply your Elemental Statuses. |
 | Venom | Rare | Poison Picnic | While Blighted, applying any Status also applies Poison. |
 | Venom | Rare | Poisonous Butterfly | Deal +25% damage to Poisoned enemies. |
-| Venom | Epic | Mechatronic Spider | Each Status you apply has a 40% chance to also apply another random Status. |
+| Venom | Epic | Mechatronic Spider | Each Status you apply has a 40% chance to also apply another random Status. (back 2026-12-07 with the poison arrows) |
 | Venom | Epic | Overseer's Battleaxe | You deal +15% more damage to enemies for each Status on them. |
 | Venom | Duo | Fire Breathing Friend | Enemies both Burning and Poisoned are Melted, taking +40% damage from all sources. |
 | Storm | Rare | Lightning Orb | All damage has a +10% chance to grant Stormcharged (+20% on Critical Hits). |
@@ -410,16 +449,15 @@ what each said when it was shelved, so the design is recoverable without digging
 | Storm | Epic | Rubber Chicken Launcher | Ranged Critical Hits stick a static charge on the enemy. After 1.5s it detonates for 100% of the hit and Shocks nearby enemies. |
 | Earth | Rare | War Rocks | Weapon hits have a 12 / 20 / 30% chance to hurl a Boulder that Fractures enemies near it. (shelved 2026-11-01, Earth wanted a melee opener) |
 | Earth | Rare | Robloxian Battle Shield | Casting an Arcane Spell gives you a +10% Shield. (shelved 2026-11-01) |
-| Earth | Rare | Leland the Lolturtle | Your Stonebound gives its users +20% Damage Reduction. |
 | Earth | Rare | Riot Shield | Melee Weapon Damage has a 20% chance to grant Stonebound. |
 | Earth | Rare | Rolling Pin | Melee hits while Stonebound deal +25% damage. |
-| Earth | Rare | Space Sandwich | While Stonebound, taking damage grants a +15% Barrier for 4s, once every 8s. |
+| Earth | Rare | Space Sandwich | Takedowns of Fractured enemies restore 1% of your Max Health and 1% of your Max Mana. (retired 2026-12-08, the effect went to Leland the Lolturtle; a Stonebound Barrier before 2026-12-07. Leland's old effect, +20% Damage Reduction on your Stonebound, left with the swap.) |
 | Earth | Rare | Stonefist Gauntlet | While Stonebound, your Damage Reduction is added to your damage too (+30%, more with Leland). |
 | Earth | Epic | Spartan Sword and Shield | You gain 2 shields that circle around you, dealing damage and granting you +5% Shields. (shelved 2026-11-01) |
 | Earth | Duo | Medusa Head | While Stonebound, your Poison Petrifies enemies for 4s: they are slowed 75% and take +25% damage from all sources. |
 | Neutral | Rare | Fluffy Unicorn | Deal +30% damage to Minibosses and Bosses. |
 | Neutral | Rare | Regeneration Coil | Health Orbs heal you 50% more, and heal nearby allies too. |
-| Neutral | Epic | Ghost Dragon | Every 1s, deal damage to nearby enemies. |
+| Neutral | Epic | Ghost Dragon | Every 1s, deal damage to nearby enemies. (back 2026-12-07 as a Blaze Rare, see the Blaze table) |
 | Neutral | Epic | Orinthian Blaster 3777 | Ranged Weapon Damage becomes Arcane Damage. |
 | Neutral | Epic | Sword of the Epicredness | Spells deal Weapon Damage instead. |
 | Neutral | Legendary | Astral Cloak Of Transportation | Gain +1 Dodge stack and Dodge 35% further. Dodging heals 50% of damage taken in the last 2s. |
@@ -444,16 +482,32 @@ changes a combat number.
 
 **Slots:** 1 Melee, 1 Ranged, Helmet, Chestplate, Greaves, plus 2 Arcane slots.
 
-**Rarity:** standard gear is Common, Uncommon, Rare, Epic. **Legendary** is a separate tier of
-individually designed unique items that exist only at Legendary. No Mythic.
+**Rarity (2026-12-04): one ladder for gear, spells and relics: Common, Rare, Epic, Legendary.**
+**Mythic** sits over it for gear alone: a dungeon's individually designed uniques, which exist only at
+Mythic (red) and are never rolled on a standard piece. Cursed stays a relic-only kind (red again since 2026-12-08, deep violet 2026-12-04..08; relics run Common to Legendary plus Cursed, gear Common to Mythic).
+Uncommon is gone from gear, spells and relics (races keep their own ladder).
 
-| Rarity | Max upgrade |
-|---|---|
-| Common | +4 |
-| Uncommon | +5 |
-| Rare | +6 |
-| Epic | +8 |
-| Legendary | +10 |
+Gear was renamed in place, number for number: what was Uncommon / Rare / Epic / Legendary is now
+Rare / Epic / Legendary / Mythic. **A line elsewhere in this document written before 2026-12-04 that
+names a gear tier uses the OLD name** unless it says otherwise. Player data was reset with the rename
+(a new profile store), so no saved gear carries an old name.
+
+| Rarity | Stat multiplier | Max upgrade | Bonus stat lines | Enchantment chance |
+|---|---|---|---|---|
+| Common | x1.0 | +4 | 0 | 0 |
+| Rare | x1.1 | +5 | 1 | 0 |
+| Epic | x1.2 | +6 | 1 | 20% |
+| Legendary | x1.35 | +8 | 2 | 20% |
+| Mythic | x1.5 | +10 | 3 | 20% |
+
+Drop weights by difficulty (the Gear Chest rolls the same odds at its tier):
+
+| | Common | Rare | Epic | Legendary | Mythic |
+|---|---|---|---|---|---|
+| Easy | 60 | 30 | 10 | - | - |
+| Normal | 45 | 30 | 20 | 5 | - |
+| Hard | 30 | 20 | 30 | 20 | 0.5 |
+| Nightmare | - | 15 | 50 | 35 | 1 |
 
 Each upgrade counts as one Item Level (+15% of base), so a +2 Level 1 item
 beats a Level 2 one of the same quality.
@@ -470,7 +524,7 @@ beats a Level 2 one of the same quality.
 - **Armor:** one stat, Health, plus an optional **armor enchantment** per piece (below). Pieces
   belong to named armor sets, which only name the look: there are **no set bonuses** (removed
   2026-11-13).
-- **Per-dungeon loot pool:** 6 melee, 6 ranged, 6 armor sets (18 pieces), 2 Legendary uniques.
+- **Per-dungeon loot pool:** 6 melee, 6 ranged, 6 armor sets (18 pieces), 2 Mythic uniques.
   - Easy mostly Common; Normal better Rare; Hard makes Rare and Epic common and allows Legendary;
     Nightmare is the same pool with much better high-rarity odds. No Nightmare-exclusive gear.
   - **Runegrove as built (2026-11-14):** 10 weapons (2 swords, 2 daggers, 2 greatswords, 4 bows) and
@@ -484,7 +538,7 @@ beats a Level 2 one of the same quality.
     Runestorm (110 DPS), 47 Runeshade (100), 72 Runeforge (120). **The guns left the game the same day** (a saved gun
     becomes a Travelers Bow; the bag's tab reads "Bows"). Every weapon a tier drops is equally likely: they share
     the weight the first 4 had (`weaponPoolWeight` 80 against armor's 225), so a drop is a weapon
-    26% of the time and any one weapon 5.2% on Easy, 2.6% from Normal up. 3 Legendary uniques (Runeforge Greataxe, Runeshade
+    26% of the time and any one weapon 5.2% on Easy, 2.6% from Normal up. 3 Mythic uniques (Runeforge Greataxe, Runeshade
     Reavers, Runestorm Claymore) split the Legendary roll evenly (Hard 0.5%, Nightmare 1% of a
     drop). The Stormforge Breaker no longer drops (the Runeforge Greataxe is the same axe).
 - **Skill tree** (2026-12-02; character stats from 2026-11-19, "No character stats, ever" until
@@ -556,7 +610,7 @@ item. The weapon looks authored in Studio stay in GameAssets behind one switch
 
 Gear **never drops enchanted** (2026-11-14). An enchantment arrives as a **scroll**: one of the ten
 enchantments (five weapon, five armor) at one tier, named like "Enflamed II Scroll". The roll is
-uniform over the ten, then the tier at 60 / 30 / 10. Sources, each rolled per player from that
+uniform over the ten, then the tier by TICKETS PER RELIC since 2026-12-08: a Common relic 100, a Rare 64, an Epic 37, a Legendary 20, each tier's weight being its tickets times its count of active relics (so 50 / 30 / 16 / 4 Common / Rare / Epic / Legendary with 15 / 14 / 13 / 6, and a tier change never upsets a single card's odds; 40 / 20 / 10 / 5 for an hour that day, 45 / 20 / 27 / 8 from 2026-12-04; 60 / 30 / 10 with no Common before). **55 live relics since 2026-12-07: each element tree has 6 (1 Common, 2 Rare, 2 Epic, 1 Legendary), plus 18 Neutral and 7 Cursed. Each tree's second relic of that day starts unlocked: Ghost Dragon (Blaze, back from the vault in the Phoenix Pet's place; renamed Phoenix 2026-12-08), Korblox Spell Book (Frost's Common, the Frozen Blue Ice Crossbow going to Rare), Mechatronic Spider (Venom's second Epic, Foul Poison Fowl going to Rare), Static Shock Sheep and Space Sandwich (Leland the Lolturtle in the Sandwich's place since 2026-12-08).** (The Phoenix went back to the vault that evening; the other four were vaulted with it for an hour.) 15 Commons: ten in Neutral and one per element tree (Dragon's Flame Sword, Korblox Spell Book, Sparkle Time Hoverboard, Korblox Evil Eye, Earth Protection Orb). A Common relic's sparkle, on the floor and floating by its holder, is the Common tan. Sources, each rolled per player from that
 player's own chest: **Boss chest** always 1, **Miniboss chest** 35%, **Coffin chest** 25%,
 **treasure chest** 10%. In the world a scroll is a neon block in its
 enchantment's colour, owned and picked up like a gear drop, and it is kept the moment it is picked
@@ -626,7 +680,7 @@ never add a percentage to the player, so lines are the only flat stats in the ga
 - **One pool (2026-11-02).** Every stat rolls on every piece, weapon or armor. Every line is
   yours while the piece is worn, Weapon Damage included (it belonged to the hitting weapon
   before).
-- **Count by rarity:** Common 0, Uncommon 1, Rare 1, Epic 2, Legendary 3. A full Legendary set is
+- **Count by rarity:** Common 0, Rare 1, Epic 1, Legendary 2, Mythic 3 (renamed 2026-12-04). A full Legendary set is
   15 lines over 5 pieces; mid-game is 5 to 8.
 - **Levels (2026-11-14):** every trait has three levels with fixed values: I is the range's low
   end, II its midpoint (whole percent), III its high end, shown as "+14% Critical Damage II".
@@ -681,11 +735,13 @@ Status Chance, Mana Cost Reduction, Orb Potency, Gold Find and Dodge Recovery le
 - Run income per tier (coins 150 / 300 / 600 / 1,200 across chests, grunt drops and treasure
   chests, gear sales on top; Crystals 50 / 100 / 150 / 200) with pots and crystal veins each up to
   a 20% bonus on top.
+- Breakables (barricades, crystal veins): an arrow or bullet counts as one hit, the same as a melee
+  swing (2026-12-05; half a hit before, so twice the shots). A spell breaks a barricade outright.
 
 ## Arcane
 
 - Permanently owned active spells; **2 equipped** before a dungeon.
-- **10 spells per dungeon: 5 Rare, 4 Epic, 1 Legendary.** Fixed rarity and identity per spell.
+- **10 spells per dungeon: 4 Common, 3 Rare, 2 Epic, 1 Legendary** (2026-12-04; 5 Rare, 4 Epic, 1 Legendary before, no Commons). Runegrove: Wind Bomb, Fire Blast, Chidori, Mystical Palm (Common); Lightning Shatter, Shadow Clone Barrage (Rare); Rasenshuriken, Water Dragon (Epic); Susanoo Armor (Legendary): 9 in the chest since 2026-12-08, one Rare short. The player's Water Dragon runs 45 studs, or 54 when it reaches no enemy (2026-12-08; the first enemy it reaches brings the end back to 45). Eight Trigrams Rotation (Rare) left the chest that day until its VFX is redone; Divergent Fist and Hollow Purple stay out of the chest too. The Crystal chest rolls 55 / 30 / 14 / 1; a duplicate gives 50 / 75 / 100 / 500 XP and a Rank costs 50 / 60 / 75 / 100 times the current Rank. No spell is Mythic. Fixed rarity and identity per spell. **Balance pass, 2026-12-04 (Mana / cooldown / damage at Rank 1; the pool is 100 Mana, back at 2 a second):** Wind Bomb 25 / 5 s / 150; Fire Blast 20 / 5 s / 125; Chidori 25 / 5 s / 180 (150); Mystical Palm 35 / 25 s / heals up to 32% max health; Eight Trigrams Rotation 25 / 12 s / 90 and reflects for 90 (75); Lightning Shatter 30 (25) / 7 s / 3 x 100; Shadow Clone Barrage 30 / 12 s / 30 hits of 8 (6); Rasenshuriken 35 / 9 s (7) / 6 x 25 + 200 (6 x 20 + 180); Water Dragon 35 / 10 s / 60 passing + 200 (180); Susanoo Armor 50 / 35 s / 6 x 200 at half damage taken. Every free-cast test value is gone from the ten. **2026-12-08:** Water Dragon's cast is 1.15 s (0.85), its dragon rising 0.3 s longer before it dives; it and Mystical Palm play the hand-seal jutsu sound Fire Blast, Lightning Shatter and Shadow Clone Barrage play (so does the Runic Executioner's dragon wind-up, once per wind-up); Mystical Palm's nature ambience is half as loud and its lotus Pulse goes off 0.25 s sooner.
 - Power = base values + internal coefficient + source dungeon's tier + Arcane Rank.
   **Player level never scales Arcane damage.** Spell rank scales spells and nothing else; it is
   not part of the player's Power number.
@@ -749,10 +805,13 @@ Stonehorn Boar (melee), Rootfang Wolf (fast melee), Thornshot Shaman (ranged), R
 (tank), Briarhorn Caribou (support and healer). Readable silhouettes, stone, wood and foliage,
 restrained glowing runes.
 
-Runic Executioner, Hard and up (2026-11-02): **Tidal Requiem**, three times a fight, as his health first falls to 75%, 50% and 25% (on a clock until 2026-12-02: an opener 2 to 5 s in, then every 25 to 35 s; the Water Shark Barrage left the game the same day, so Nightmare has the same moves as Hard, each harder: the Cleave is 2 to 4 sweeps, the Water Dragon Bullet runs 15 studs further, the Ambush circle is 35 studs across against 25 and the Tidal dragons fly 20% faster). **Boar and Wolf (2026-12-02):** the placeholder zombies "Walker" and "PotHead" are now the **Boar** and the **Wolf**, on their own skinned rigs and animations (idle, run, hit, spawn, death; the Boar plays its charge animation for the whole attack, the Wolf pounces and bites as it lands). They die with their death animation and no ragdoll. Saved Codex entries carried over (migration 10). **Boar (was Walker; 2026-12-02, mob rework):** its swing is now a boar charge, 22.4 studs in 0.7 s (32 studs a second) after a 0.75 s wind-up, and the mob itself is the hitbox. **Wolf (was PotHead):** its double slash is now a pounce: a 7.5-stud-radius circle opens on its target, it leaps onto it over the last 0.5 s of a 1 s wind-up and bites everyone inside. **Robombie:** two attacks, standing still for both: a Sword Slam (8 x 18 strip ahead, 25% more damage, 1.3 s wind-up) at range, and a Shield Bash (14 x 10 box in front, shoves the player 8 studs back without a ragdoll, 0.9 s wind-up), picked at random each attack wherever the target stands. **Nine Tailed Beast (2026-12-02, the final boss; no model or animations yet, effects on the Claw Swipe, Pounce Stomp, Tail Barrage and Spirit Orb since 2026-12-03):** Easy has the Claw Swipe (three 22 x 16 boxes in front of him since 2026-12-03; two 120-degree, 18-stud cones before: left to right, right to left, left to right), the Orb Spiral (2026-12-03, in place of the Orb Volley and, before it, the Tail Sweep: he charges for 2 s, then throws 60 of the Wizard's orbs one every 0.05 s, each 18 degrees round from the last, three turns in 3 s with each turn starting 6 degrees further on; an orb flies until it meets a wall, at the Wizard's 15 studs/s with no lane drawn, hits anyone it reaches and deals half his damage) and the Pounce Stomp (he leaps onto an 11-stud-radius circle on a distant player); Normal adds the Tail Barrage (nine 6.5-stud circles under the players, one every 0.45 s); **the ladder moved the evening of 2026-12-03: the Orb Spiral is Hard and up (not Easy), and the Closing Rings are Nightmare only, so Easy has the Claw Swipe and the Mist Ambush alone.** Hard added the Closing Rings until then (2026-12-03: four 9-stud bands about him, a disc under him and then each band outside the last, one going off every 0.6 s, 1.1 s after its warning); Nightmare adds no move (a fourth swipe, twelve barrage circles, a fourth turn of the spiral, a fifth ring). His gimmick on every difficulty is the **Spirit Orb**, at 75%, 50% and 25% health: he goes to the centre untargetable (leaving and landing with the Runic Executioner's jump and landing effects and sounds), charges (particles on the floor round him and a placeholder orb growing over him; on every screen the world's contrast turns inside out to -2 as it builds, under a low rumble, and snaps back behind a white flash and the strongest shake in the game as the orb goes off on the floor at his feet), the whole floor fills as a hit, and safe zones appear only then (he then stands spent for 2.5 s, hittable again; and a hit on any invulnerable enemy shows the attacker "Invulnerable!" over it), one per player (green; each carries the usual orange location marker, pulsing softly, for the whole charge, with an arrow at the screen edge when it is out of view). Outside one a player takes 40% of max health on Easy, 70% on Normal, and dies on Hard and Nightmare; the charge is 5 s on every difficulty (2026-12-03, to match its sound, whose explosion is 5 s in; 5.5 / 5 / 4.5 / 3.5 s before) and the zone radius 11 / 10 / 9 / 7. **Between attacks (2026-12-02):** a regular mob with a target no longer wanders off after an attack. It circles the target well inside its own attack range (55% to 80% of it; the Wizard, range 50, as if it were 25), facing it, at 45% of its walk speed, drifting in and out and never standing still, then attacks from where it stands when its rest is up. The Healer still flees. **Spacing:** mobs do not collide with each other; a mob never picks a spot another mob stands on or is heading to (1 stud clear between bodies), and one left standing inside another steps out. **Spawn:** a mob holds still for 1.5 s after spawning. **Boss attack picks (2026-12-02):** a miniboss or boss that has committed to an attack and not fired it within 2.5 s drops it, leaves it out of the roll for 3 s and picks again. The Nine Tailed Beast's Tail Sweep fires from 14 studs (11 before). **Encounter adds (2026-12-02):** the small mobs that trickle into a miniboss or boss fight come on Nightmare only; every other difficulty fights the encounter alone. **Hit pushes (2026-12-02):** every mob melee or body hit shoves the player back on their feet: 4 studs from every mob, and 8 from the Robombie's Shield Bash; projectiles and the miniboss's dragons do not push, and a pushed player cannot be pushed again for 0.5 s. **Move swap (2026-12-03):** the Runic Executioner and the Nine Tailed Beast traded the Hidden Mist Ambush and the Pounce Stomp, with their hitboxes and effects; when each mob fires its move and what it hits for did not change. Read "Mist Ambush" for the Executioner below as the Pounce Stomp (an 11-stud-radius circle on the farthest player, he leaps onto it), and "Pounce Stomp" for the Beast as the Mist Ambush (he vanishes, a 25-stud circle, 35 on Nightmare, follows the target and he drops onto it). **Mixing moves (2026-12-03):** a miniboss or boss never throws the same picked move twice running when anything else can be thrown, and the ranged moves (the Water Dragon Bullet, the Orb Volley, the Mist Ambush) have no minimum distance any more, so a player standing close gets them as well as the melee. The Executioner's Pounce Stomp reaches as far as his dragon (45 studs, 60 on Nightmare) and carries the Mist Ambush's sounds. **Runic Executioner pacing (2026-12-02):** the Mist Ambush comes 12 to 20 s apart with no quick repeat (2026-12-03; 5 to 14 s with a quick repeat one time in four before), and he throws the Water Dragon Bullet from 8 studs out (15 before). After two attacks in five he holds his ranged moves for 2 to 3.5 s and chases instead. He leaps to
+Runic Executioner, Hard and up (2026-11-02): **Never invulnerable in a fight (2026-12-04):** a miniboss or a boss can be hit through every move, Tidal Requiem and the Spirit Orb included (both made him untargetable before); killed mid-move, the move is called off at once and nothing already warned goes off (the Spirit Orb shrinks away, its safe zones and the turned contrast fade). Only cutscenes (the intro, a phase change) and the moment he is vanished for Mist Ambush still shield him. A mob's white attack highlight now stays on through hits and heals (their red or green flash is not drawn over it). **Tidal Requiem** (2026-12-03: each wave warned for 1.4 s, 2 s before, with a 0.3 s breather, and its dragons 15% faster), three times a fight, as his health first falls to 75%, 50% and 25%, never sooner than 15 s after the last one ended (2026-12-05: a threshold crossed mid-move waits instead of chaining) (on a clock until 2026-12-02: an opener 2 to 5 s in, then every 25 to 35 s; the Water Shark Barrage left the game the same day, so Nightmare has the same moves as Hard, each harder: the Cleave is 2 to 4 sweeps, the Water Dragon Bullet runs 15 studs further, the Ambush circle is 35 studs across against 25 and the Tidal dragons fly 20% faster). **Boar and Wolf (2026-12-02):** the placeholder zombies "Walker" and "PotHead" are now the **Boar** and the **Wolf**, on their own skinned rigs and animations (idle, run, hit, spawn, death; the Boar plays its charge animation for the whole attack, the Wolf pounces and bites as it lands). They die with their death animation and no ragdoll. Saved Codex entries carried over (migration 10). **Boar (was Walker; 2026-12-02, mob rework):** its swing is now a boar charge, 22.4 studs in 0.7 s (32 studs a second) after a 0.75 s wind-up, and the mob itself is the hitbox. **Wolf (was PotHead):** its double slash is now a pounce: a 7.5-stud-radius circle opens on its target, it leaps onto it over the last 0.5 s of a 1 s wind-up and bites everyone inside. **Healer (2026-12-08):** now a caribou, its own model and animations, the same fight: it plays its Heal on a cast at its allies and its Swipe on a cast at a player. It heals first: while an ally near it is hurt it walks to them and heals; with nobody to heal it drops its square (10 x 10, 8 x 8 before) on the player and circles them between casts like the Shaman, breaking off the moment an ally is hurt (no more 35% roll to hit the player with allies hurt). The Sentinel and the Shaman (7.9 studs) were shrunk 15% the same day; the Sentinel was made 20% bigger again on 2026-12-09 (10.4 studs, 8.7 before). **Sentinel (was the Robombie; 2026-12-08, its own sword-and-shield model and animations, the same fight):** two attacks, standing still for both: a Sword Slam (8 x 16.2 strip ahead, 18 long until 2026-12-10; since that day a straight overhead chop to the floor with a 4.5-stud lunge and a sword 20% longer, picked two times in three since that day, 25% more damage, 1.3 s wind-up) at range, and a Shield Bash (14 x 10 box in front, a 3-stud lunge since 2026-12-10, shoves the player 8 studs back without a ragdoll, 0.9 s wind-up), picked at random each attack wherever the target stands. **Nine Tailed Beast (2026-12-02, the final boss; no model or animations yet, effects on the Claw Swipe, Pounce Stomp, Tail Barrage and Spirit Orb since 2026-12-03):** Easy has the Claw Swipe (three 22 x 16 boxes in front of him since 2026-12-03; two 120-degree, 18-stud cones before: left to right, right to left, left to right), the Orb Spiral (2026-12-03, in place of the Orb Volley and, before it, the Tail Sweep: he charges for 2.5 s, then throws 45 of the Shaman's orbs one every 0.05 s, each 22.5 degrees round from the last, about 2.8 turns in 2.25 s with each turn starting 7.5 degrees further on (2026-12-05; 60 orbs 18 degrees apart in three turns, each turn 6 degrees on, before); an orb flies until it meets a wall, at the Shaman's 15 studs/s with no lane drawn, hits anyone it reaches and deals half his damage) and the Pounce Stomp (he leaps onto an 11-stud-radius circle on a distant player); Normal adds the Tail Barrage (nine 6.5-stud circles under the players, one every 0.45 s); **the ladder moved the evening of 2026-12-03: the Orb Spiral is Hard and up (not Easy), and the Closing Rings are Nightmare only, so Easy has the Claw Swipe and the Mist Ambush alone.** **2026-12-04: the Closing Rings are on EVERY difficulty (four bands; five on Nightmare until 2026-12-05, four on every tier since), so Easy has the Claw Swipe, the Mist Ambush and the Closing Rings.** Hard added the Closing Rings until then (2026-12-03: four 9-stud bands about him, a disc under him and then each band outside the last, one going off every 0.6 s, 1.1 s after its warning); Nightmare adds no move (a fourth swipe, twelve barrage circles, a third turn of the spiral, 60 orbs (80 before 2026-12-05); a fifth ring until 2026-12-05). His gimmick on every difficulty is the **Spirit Orb**, at 75%, 50% and 25% health: he goes to the centre untargetable (leaving and landing with the Runic Executioner's jump and landing effects and sounds), charges (particles on the floor round him and a placeholder orb growing over him; on every screen the world's contrast turns inside out to -2 as it builds, under a low rumble, and snaps back behind a white flash and the strongest shake in the game as the orb goes off on the floor at his feet), the whole floor fills as a hit, and safe zones appear only then (he then stands spent for 2.5 s, hittable again; and a hit on any invulnerable enemy shows the attacker "Invulnerable!" over it), one per player (green; each carries the usual orange location marker, pulsing softly, for the whole charge, with an arrow at the screen edge when it is out of view). Outside one a player takes 40% of max health on Easy, 70% on Normal, and dies on Hard and Nightmare; the charge is 5 s on every difficulty (2026-12-03, to match its sound, whose explosion is 5 s in; 5.5 / 5 / 4.5 / 3.5 s before) and the zone radius 11 / 10 / 9 / 7. **Between attacks (2026-12-02):** a regular mob with a target no longer wanders off after an attack. It circles the target well inside its own attack range (55% to 80% of it; the Shaman (was the Wizard; 2026-12-08, its own staff-carrying model and animations, the same fight), range 50, as if it were 25), facing it, at 45% of its walk speed, drifting in and out and never standing still, then attacks from where it stands when its rest is up. The Healer still flees. **Spacing:** mobs do not collide with each other; a mob never picks a spot another mob stands on or is heading to (1 stud clear between bodies), and one left standing inside another steps out. **Spawn:** a mob holds still for 1.5 s after spawning. **Boss attack picks (2026-12-02):** a miniboss or boss that has committed to an attack and not fired it within 2.5 s drops it, leaves it out of the roll for 3 s and picks again. The Nine Tailed Beast's Tail Sweep fires from 14 studs (11 before). **Encounter adds (2026-12-04):** none. A miniboss fight and a boss fight are the encounter alone on every difficulty (both had small mobs trickling in on every tier until 2026-12-02; then both only on Nightmare; on 2026-12-03 the miniboss fight alone, on every tier). **Hit pushes (2026-12-02):** every mob melee or body hit shoves the player back on their feet: 4 studs from every mob, and 8 from the Sentinel's Shield Bash; projectiles and the miniboss's dragons do not push, and a pushed player cannot be pushed again for 0.5 s. **Players are never flung (2026-12-08):** a push gives way to a wall, and a player never rises faster than 30 studs/s or moves faster than 150 studs/s across. **Move swap (2026-12-03):** the Runic Executioner and the Nine Tailed Beast traded the Hidden Mist Ambush and the Pounce Stomp, with their hitboxes and effects; when each mob fires its move and what it hits for did not change. Read "Mist Ambush" for the Executioner below as the Pounce Stomp (an 11-stud-radius circle on the farthest player, he leaps onto it), and "Pounce Stomp" for the Beast as the Mist Ambush (he vanishes, a 25-stud circle, 35 on Nightmare, follows the target and he drops onto it). **Mixing moves (2026-12-03):** a miniboss or boss never throws the same picked move twice running when anything else can be thrown, and the ranged moves (the Water Dragon Bullet, the Orb Volley, the Mist Ambush) have no minimum distance any more, so a player standing close gets them as well as the melee. The Executioner's Pounce Stomp reaches as far as his dragon (45 studs, 60 on Nightmare) and carries the Mist Ambush's sounds. **Runic Executioner pacing (2026-12-02):** the Mist Ambush comes 12 to 20 s apart with no quick repeat (2026-12-03; 5 to 14 s with a quick repeat one time in four before), and he throws the Water Dragon Bullet from 8 studs out (15 before). After two attacks in five he holds his ranged moves for 2 to 3.5 s and chases instead. He leaps to
 the arena's centre, untargetable, and the floor splits into 10-stud lanes; Water Dragon strips
 sweep the odd lanes, then the even, then the odd (1.4 s first flash, then 1 s apart), 8 base
-damage a hit.
+damage a hit. (2026-12-08: each of his dragons, these and his Water Dragon Bullet, raises the
+player's Water Dragon cast aura round him, sized to him and in his dragons' red: since later that day it rises as his
+wind-up starts and fades 0.2 s after the dragon is let go, one aura however many dragons the move lets go. In the
+Tidal Requiem it loops, rising again and again, for the whole move, and fades once the move ends or he dies.)
 
 Tier scaling (2026-11-02): one health ladder for every mob, ×1 / 3 / 9 / 15 (Easy, Normal, Hard,
 Nightmare), on base rows grunt 175, Elite / Support 210, Tank 285, Miniboss 1250, Boss 2500. The

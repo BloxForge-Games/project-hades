@@ -300,9 +300,12 @@ DropService.OnChestCoinsRequested = Signal.new() :: Signal.Signal<Player, number
 -- moved between rarities kept their old colour in the place file. A
 -- rarity not listed (Duo) keeps the model's own.
 local RELIC_PARTICLE_COLORS: { [string]: Color3 } = {
+	-- Common (2026-12-04): the plain tan of a Common name.
+	[ItemRarity.Common] = Color3.fromRGB(212, 174, 136),
 	[ItemRarity.Rare] = Color3.fromRGB(55, 98, 255),
 	[ItemRarity.Epic] = Color3.fromRGB(81, 0, 255),
 	[ItemRarity.Legendary] = Color3.fromRGB(255, 170, 0),
+	-- Red (red again 2026-12-08; deep violet 2026-12-04..08).
 	[ItemRarity.Cursed] = Color3.fromRGB(255, 0, 0),
 }
 

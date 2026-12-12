@@ -11,7 +11,6 @@ local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
-local Difficulty = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Difficulty)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 -- DungeonService is never required here: consumers reach it through
@@ -877,6 +876,10 @@ function MobSpawnService._wavePartySize(_self: typeof(MobSpawnService)): number
 	return math.clamp(active, 1, MINIBOSS_WAVE_MAX_PLAYERS)
 end
 
+-- The encounter rooms whose fight has small mobs trickling in beside it
+-- (StartMinibossWaves). Empty since 2026-12-04: none.
+local ENCOUNTER_ADDS_ROOM_TYPES: { [string]: boolean } = {}
+
 -- Begins a periodic wave spawner for the miniboss room. Every
 -- MINIBOSS_WAVE_INTERVAL seconds, spawns one mob at each regular
 -- SpawnPoint attachment (skipping MinibossSpawnPoint). Stops when
@@ -889,12 +892,13 @@ function MobSpawnService.StartMinibossWaves(self: typeof(MobSpawnService), room)
 	-- Cancel any existing waves for this room first (defensive).
 	self:StopMinibossWaves(room)
 
-	-- NIGHTMARE ONLY (2026-12-02, the user's call): on every other tier a
-	-- miniboss or boss fight is the encounter alone, with no small mobs
-	-- trickling in beside it. (They came on every tier before.)
-	local dungeonService = Blitz.OptionalService("DungeonService")
-	local run = dungeonService and dungeonService:GetRun()
-	if not run or run.difficulty ~= Difficulty.Nightmare then
+	-- NO SMALL MOBS IN ANY ENCOUNTER (2026-12-04, the user's call): a
+	-- miniboss fight and a boss fight are the encounter alone, on every
+	-- tier. ENCOUNTER_ADDS_ROOM_TYPES lists the fights that get them (none);
+	-- put RoomTypes.Miniboss back in it to bring the waves back there.
+	-- (Both fights had them on every tier until 2026-12-02; then both only
+	-- on Nightmare; on 2026-12-03 the miniboss fight alone, on every tier.)
+	if not ENCOUNTER_ADDS_ROOM_TYPES[room.roomType] then
 		return
 	end
 

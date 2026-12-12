@@ -54,7 +54,10 @@ local REQUIRED_FIELDS = { "name", "rarity", "tree", "combo", "archetype", "descr
 
 -- Expected per-tree rarity spread of LIVE relics (2 / 2 / 1 since the
 -- 2026-10-31 cut; 7 / 5 / 1 before it).
+-- 1 / 1 / 2 / 1 since 2026-12-04: one of each tree's two Rares is Common.
+-- 1 / 2 / 2 / 1 since 2026-12-07: a second Rare in every tree.
 local TREE_EXPECTED = {
+	[ItemRarity.Common] = 1,
 	[ItemRarity.Rare] = 2,
 	[ItemRarity.Epic] = 2,
 	[ItemRarity.Legendary] = 1,

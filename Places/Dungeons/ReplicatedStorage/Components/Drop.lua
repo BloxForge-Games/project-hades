@@ -84,6 +84,72 @@ local BOB_CYCLE_MAX = 3.5
 -- length that step took at 60 fps (2026-11-05).
 local ARC_FLIGHT_SECONDS = (1 / 0.02) / 60
 
+-- THE COLLECT TRAIL (2026-12-08): a thin anime streak behind a coin,
+-- crystal or orb as it flies into the player, brightest at the drop and
+-- tapering to nothing, in the drop's own colour (the pickup numbers'
+-- palette, DropIndicatorController). Gems and relics have none.
+local TRAIL_COLORS: { [string]: Color3 } = {
+	[DropTypes.Coins] = Color3.fromRGB(255, 226, 40),
+	[DropTypes.ArcaneCrystals] = Color3.fromRGB(133, 229, 255),
+	[DropTypes.Health] = Color3.fromRGB(85, 255, 127),
+	[DropTypes.Mana] = Color3.fromRGB(108, 196, 255),
+	[DropTypes.SuperMana] = Color3.fromRGB(108, 196, 255),
+}
+-- How long a point of the streak lives (its length), its width at the
+-- drop, and the white mixed into its head so it reads as a glow.
+local TRAIL_LIFETIME = 0.2
+local TRAIL_WIDTH = 0.45
+local TRAIL_HEAD_WHITE = 0.35
+
+-- The streak on `part`, facing the camera.
+local function addCollectTrail(part: BasePart, color: Color3): Trail
+	local top = Instance.new("Attachment")
+	top.Name = "CollectTrailTop"
+	top.Position = Vector3.new(0, TRAIL_WIDTH / 2, 0)
+	top.Parent = part
+	local bottom = Instance.new("Attachment")
+	bottom.Name = "CollectTrailBottom"
+	bottom.Position = Vector3.new(0, -TRAIL_WIDTH / 2, 0)
+	bottom.Parent = part
+	local trail = Instance.new("Trail")
+	trail.Name = "CollectTrail"
+	trail.Attachment0 = top
+	trail.Attachment1 = bottom
+	trail.FaceCamera = true
+	trail.Lifetime = TRAIL_LIFETIME
+	trail.MinLength = 0.05
+	trail.LightEmission = 1
+	trail.LightInfluence = 0
+	trail.Color = ColorSequence.new(color:Lerp(Color3.new(1, 1, 1), TRAIL_HEAD_WHITE), color)
+	trail.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.6, 0.45),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	trail.WidthScale = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	trail.Parent = part
+	return trail
+end
+
+-- The drop has arrived: everything of it is hidden at once, and the
+-- model goes once its streak has shrunk away (destroyed with it, the tail
+-- would vanish in one frame).
+local function finishWithTrail(model: Model)
+	for _, descendant in model:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			descendant.LocalTransparencyModifier = 1
+		elseif descendant:IsA("BillboardGui") then
+			descendant.Enabled = false
+		elseif descendant:IsA("ParticleEmitter") then
+			descendant.Enabled = false
+		end
+	end
+	GameClock.Debris(model, TRAIL_LIFETIME + 0.05)
+end
+
 local Drop = Component.new({
 	Tag = TagList.Drop,
 	Extensions = { JanitorAdder } :: { any },
@@ -143,6 +209,8 @@ function Drop:_collect(root: BasePart)
 	-- Home on the live root (see COLLECT_SECONDS).
 	local part = self.Instance.PrimaryPart
 	local rotation = part.CFrame - part.CFrame.Position
+	local trailColor = TRAIL_COLORS[dropType]
+	local trail = if trailColor then addCollectTrail(part, trailColor) else nil
 	local startPosition = part.Position
 	local startedAt = GameClock.Now()
 	local cued = not cueOnArrival
@@ -167,7 +235,11 @@ function Drop:_collect(root: BasePart)
 			if not cued then
 				cue()
 			end
-			self.Instance:Destroy()
+			if trail then
+				finishWithTrail(self.Instance)
+			else
+				self.Instance:Destroy()
+			end
 		end
 	end)
 end

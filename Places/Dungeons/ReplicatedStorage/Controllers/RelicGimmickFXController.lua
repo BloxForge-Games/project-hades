@@ -334,6 +334,38 @@ local REVIVE_SCREEN_CLEAR_SECONDS = 0.6
 -- FIELD_WINDUP_SECONDS, /Earth QUAKE_WINDUP_SECONDS,
 -- StatusConditionService BLACK_FLAME_WINDUP_SECONDS).
 local FROST_FIELD_WINDUP_SECONDS = 0.55
+-- The Frost Zone's first burst: the emitters authored to fire from this
+-- EmitDelay on, and the share of their size they are drawn at (frostField).
+local FROST_FIELD_BURST_FROM_DELAY = 0.5
+local FROST_FIELD_BURST_SCALE = 0.6
+-- The part inside GameAssets.VFX.RelicFX.FrostField that holds the
+-- lingering disc's layers.
+local FROST_FIELD_DISC_NAME = "Enabled"
+-- THE BIG SNOWFLAKE ON THE DISC IS ONE FLAKE (2026-12-04, the user's call).
+-- Authored as a stream of flat copies (eleven at once), it popped in and,
+-- once each copy was set turning, read as several flakes spinning over
+-- each other. Now the stream is off and exactly ONE particle is emitted
+-- with the cast, living as long as the zone does. Over its first
+-- FROST_SNOWFLAKE_FADE_IN_SECONDS it fades in from nothing and grows from
+-- FROST_SNOWFLAKE_START_SCALE of its size to its full size; it turns at
+-- FROST_SNOWFLAKE_SPIN degrees a second throughout, holds at
+-- FROST_SNOWFLAKE_PEAK_TRANSPARENCY, and fades out over the last
+-- FROST_SNOWFLAKE_FADE_OUT_SECONDS as the zone ends. Its emitter is the one
+-- of this name inside the disc part.
+local FROST_SNOWFLAKE_NAME = "Snowflake"
+local FROST_SNOWFLAKE_FADE_IN_SECONDS = 0.6
+local FROST_SNOWFLAKE_FADE_OUT_SECONDS = 0.8
+local FROST_SNOWFLAKE_START_SCALE = 0.55
+local FROST_SNOWFLAKE_SPIN = 12
+local FROST_SNOWFLAKE_PEAK_TRANSPARENCY = 0.35
+-- The OTHER big snowflakes in the two prefabs, switched off so the disc's
+-- one is the only flake (2026-12-04): FrostField's "Blink" in its
+-- "Starter" attachment popped a flake 20 studs wide at the cast, for half
+-- a second, and FrostPulse's "Snow" popped two more on every damage tick.
+-- Those were the flake that "just appears instantly" and the extra flakes.
+local FROST_FIELD_STARTER_NAME = "Starter"
+local FROST_FIELD_STARTER_FLAKE_NAME = "Blink"
+local FROST_PULSE_FLAKE_NAME = "Snow"
 -- The spike emitter inside GameAssets.VFX.RelicFX.FrostPulse.
 local FROST_PULSE_SPIKES_NAME = "Lines"
 local QUAKE_WINDUP_SECONDS = 0.7
@@ -557,11 +589,18 @@ local function numberAttribute(instance: Instance, name: string): number?
 	return if typeof(value) == "number" then value else nil
 end
 
+-- `name` is a prefab in RelicFX, or (2026-12-07) a slash path from
+-- GameAssets.VFX itself ("PoisonCrater/Explosion"), so relics can borrow
+-- other effects' models.
 local function prefabTemplate(name: string): Model?
 	local vfxFolder = ReplicatedStorage.GameAssets:FindFirstChild("VFX")
-	local folder = vfxFolder and vfxFolder:FindFirstChild(PREFAB_FOLDER_NAME)
-	local template = folder and folder:FindFirstChild(name)
-	return if template and template:IsA("Model") then template else nil
+	local node: Instance? = if string.find(name, "/", 1, true)
+		then vfxFolder
+		else vfxFolder and vfxFolder:FindFirstChild(PREFAB_FOLDER_NAME)
+	for segment in string.gmatch(name, "[^/]+") do
+		node = node and node:FindFirstChild(segment)
+	end
+	return if node and node:IsA("Model") then node else nil
 end
 
 -- The floor under `position` (the map's or the terrain's, never a mob or
@@ -609,13 +648,16 @@ end
 -- `streamCap` shortens every emitter's EmitDuration stream to at most that
 -- many seconds AND plays its EmitCount burst as well (a detonation that
 -- should pop, not pour).
+-- `prepare` is handed the clone before its emitters are read, so a caller
+-- can retime one (its EmitDelay / EmitDuration attributes) for this spawn.
 local function spawnPrefab(
 	name: string,
 	position: Vector3,
 	radius: number?,
 	facing: Vector3?,
 	color: Color3?,
-	streamCap: number?
+	streamCap: number?,
+	prepare: ((Model) -> ())?
 ): Prefab?
 	local template = prefabTemplate(name)
 	if not template then
@@ -630,6 +672,9 @@ local function spawnPrefab(
 		recolorSaturated(model, color)
 	end
 	model:PivotTo(prefabFrame(template, position, facing))
+	if prepare then
+		prepare(model)
+	end
 	model.Parent = effectsFolder()
 
 	local prefab: Prefab = { model = model, emitters = {}, busy = 0, stopped = false }
@@ -714,6 +759,68 @@ local function playPrefab(
 	streamCap: number?
 ): boolean
 	local prefab = spawnPrefab(name, position, radius, facing, color, streamCap)
+	if not prefab then
+		return false
+	end
+	GameClock.Delay(prefab.busy + 0.05, function()
+		stopPrefab(prefab)
+	end)
+	return true
+end
+
+-- Multiplies every particle, beam and trail colour in `root` by `tint`.
+local function tintEffects(root: Instance, tint: Color3)
+	for _, descendant in root:GetDescendants() do
+		if descendant:IsA("ParticleEmitter") or descendant:IsA("Beam") or descendant:IsA("Trail") then
+			local keypoints = {}
+			local effect = descendant :: any
+			for _, keypoint in effect.Color.Keypoints do
+				local value = keypoint.Value
+				table.insert(
+					keypoints,
+					ColorSequenceKeypoint.new(
+						keypoint.Time,
+						Color3.new(value.R * tint.R, value.G * tint.G, value.B * tint.B)
+					)
+				)
+			end
+			effect.Color = ColorSequence.new(keypoints)
+		end
+	end
+end
+
+-- A borrowed model prefab (prefabTemplate's slash path), `scale` times
+-- its authored size and tinted; false when the asset is missing. Older
+-- prefabs carry no EmitCount on their bursts (spawnPrefab would skip
+-- them, or leave an authored-Enabled one streaming for a frame): those
+-- burst once, BORROWED_DEFAULT_EMIT_COUNT, or BORROWED_FLASH_EMIT_COUNT
+-- for a big flash (any keypoint over BORROWED_FLASH_SIZE studs), which
+-- whited the screen out at the full count.
+local BORROWED_DEFAULT_EMIT_COUNT = 15
+local BORROWED_FLASH_EMIT_COUNT = 2
+local BORROWED_FLASH_SIZE = 4
+local function playBorrowed(name: string, position: Vector3, scale: number, tint: Color3?): boolean
+	local prefab = spawnPrefab(name, position, nil, nil, nil, nil, function(model: Model)
+		for _, descendant in model:GetDescendants() do
+			if descendant:IsA("ParticleEmitter") and descendant:GetAttribute("EmitCount") == nil then
+				descendant.Enabled = false
+				local largest = 0
+				for _, keypoint in descendant.Size.Keypoints do
+					largest = math.max(largest, keypoint.Value)
+				end
+				descendant:SetAttribute(
+					"EmitCount",
+					if largest > BORROWED_FLASH_SIZE then BORROWED_FLASH_EMIT_COUNT else BORROWED_DEFAULT_EMIT_COUNT
+				)
+			end
+		end
+		if scale ~= 1 then
+			model:ScaleTo(model:GetScale() * scale)
+		end
+		if tint then
+			tintEffects(model, tint)
+		end
+	end)
 	if not prefab then
 		return false
 	end
@@ -861,6 +968,10 @@ local RELIC_SOUNDS: { [string]: { ids: { string }, volume: number, skip: number?
 	-- Icy Arctic Fowl's shard rising out of the floor, and landing.
 	IceShardLaunch = { ids = { "rbxassetid://15749927835" }, volume = 0.4 },
 	IceShardImpact = { ids = { "rbxassetid://104849421436739" }, volume = 0.45 },
+	-- Static Shock Sheep's blast (2026-12-08; the electric explosion,
+	-- 2674547670, earlier that day, and the Earth Summoning Horn's ring
+	-- before).
+	SheepBlast = { ids = { "rbxassetid://118075222341359" }, volume = 0.5 },
 	-- Dragon's Flame Sword: the Flame Wave leaving the swing. (It had a
 	-- flight loop too, 112698874460325, for an hour on 2026-11-28.)
 	-- Starts 0.1 s in (2026-11-28): from its first sample it read as late.
@@ -950,6 +1061,9 @@ local OTHER_RELIC_SOUND_IDS = {
 	"rbxassetid://127532852787880",
 	"rbxassetid://97955031766345",
 	"rbxassetid://87048487607804",
+	-- Mechatronic Spider's arrows: the bow's release and landing.
+	"rbxassetid://131139741604825",
+	"rbxassetid://126298119160368",
 }
 
 local function preloadRelicSounds()
@@ -1252,16 +1366,9 @@ local function phoenixTrail(payload: Payload)
 	end
 end
 
--- THE FROST ZONE'S EDGE (2026-12-03): a thin ring of ice-blue strips on
--- the zone's real radius, so its reach is not a guess (the authored disc
--- has no edge of its own). It fades in `after` seconds from now, as the
--- build-up ends, stays for `seconds` and fades out with the zone.
-local FROST_EDGE_SEGMENTS = 32
-local FROST_EDGE_WIDTH = 0.18
-local FROST_EDGE_THICKNESS = 0.05
-local FROST_EDGE_LIFT = 0.12
-local FROST_EDGE_TRANSPARENCY = 0.35
-local FROST_EDGE_FADE_SECONDS = 0.3
+-- (THE FROST ZONE'S EDGE, a thin ring of ice-blue strips on the zone's
+-- radius from 2026-12-03, was removed 2026-12-04, the user's call: the
+-- blue circle on the cast.)
 
 -- A LIGHT PUFF OF GROUND DUST ON EVERY HIT of the Frost Zone (2026-12-03):
 -- the burst as the build-up ends, and each later tick. Sized to the zone
@@ -1285,54 +1392,133 @@ local function frostDust(center: Vector3, radius: number)
 	})
 end
 
-local function frostEdge(center: Vector3, radius: number, after: number, seconds: number)
-	local ring = Instance.new("Model")
-	ring.Name = "FrostZoneEdge"
-	local strips: { Part } = {}
-	local rim = radius - FROST_EDGE_WIDTH / 2
-	local step = math.pi * 2 / FROST_EDGE_SEGMENTS
-	local lift = Vector3.new(0, FROST_EDGE_LIFT, 0)
-	for index = 1, FROST_EDGE_SEGMENTS do
-		local from = center + Vector3.new(math.cos((index - 1) * step), 0, math.sin((index - 1) * step)) * rim + lift
-		local to = center + Vector3.new(math.cos(index * step), 0, math.sin(index * step)) * rim + lift
-		local strip = makePart(
-			"Edge",
-			Vector3.new(FROST_EDGE_WIDTH, FROST_EDGE_THICKNESS, (to - from).Magnitude + FROST_EDGE_WIDTH),
-			ICE_COLOR
-		)
-		strip.Transparency = 1
-		strip.CFrame = CFrame.lookAt((from + to) / 2, to)
-		strip.Parent = ring
-		table.insert(strips, strip)
-	end
-	ring.Parent = effectsFolder()
-	local fade = TweenInfo.new(FROST_EDGE_FADE_SECONDS)
-	GameClock.Delay(after, function()
-		for _, strip in strips do
-			GameClock.Tween(strip, fade, { Transparency = FROST_EDGE_TRANSPARENCY }):Play()
-		end
-	end)
-	GameClock.Delay(after + math.max(seconds - FROST_EDGE_FADE_SECONDS, 0), function()
-		for _, strip in strips do
-			GameClock.Tween(strip, fade, { Transparency = 1 }):Play()
-		end
-	end)
-	GameClock.Debris(ring, after + seconds + 0.5)
+-- A SMALL GROUND SHOCKWAVE (2026-12-07): the same GroundDust ring, kept
+-- small, under a blast of `radius` (the Ice Nova, the Static Shock
+-- Sheep's), washed toward `tint`.
+local SHOCK_DUST_SCALE = 0.7
+local SHOCK_DUST_EMIT_SCALE = 0.6
+-- Only GroundDust's rings on the floor (2026-12-08): its two debris
+-- sprays (EmissionDirection Front, 15-47 studs a second for up to 3 s)
+-- streamed off to one side, so the dust did not sit under the blast.
+local function shockDust(center: Vector3, radius: number, tint: Color3, scale: number?, emitScale: number?)
+	emitVFXPart(FROST_DUST_VFX, CFrame.new(center + Vector3.new(0, 1, 0)), nil, {
+		Prepare = function(prepared: BasePart)
+			for _, descendant in prepared:GetDescendants() do
+				if
+					descendant:IsA("ParticleEmitter")
+					and descendant.EmissionDirection ~= Enum.NormalId.Top
+					and descendant.EmissionDirection ~= Enum.NormalId.Bottom
+				then
+					descendant:Destroy()
+				end
+			end
+		end,
+		GroundSnapDistance = FROST_DUST_SNAP_STUDS,
+		Scale = radius / FROST_DUST_AUTHORED_RADIUS * (scale or SHOCK_DUST_SCALE),
+		EmitScale = emitScale or SHOCK_DUST_EMIT_SCALE,
+		MaxParticleSize = FROST_DUST_MAX_PARTICLE_STUDS,
+		Tint = tint,
+	})
 end
 
 local function frostField(payload: Payload)
 	-- The authored zone: it builds for FROST_FIELD_WINDUP_SECONDS, bursts,
 	-- then lingers; a pulse marks each later damage tick (one a second).
-	local field = spawnPrefab("FrostField", payload.From, payload.Radius)
+	-- THE CIRCLE IS DOWN BEFORE THE BURST (2026-12-04, the user's call: the
+	-- burst and the circle together). The lingering disc's layers (the part
+	-- named FROST_FIELD_DISC_NAME) were authored to start 0.4 s in and fade
+	-- up from there, so the burst at 0.55 s went off over bare floor and the
+	-- circle arrived after it. They now start with the cast, each running
+	-- that much longer so the disc still ends when it did: by the burst the
+	-- circle is fully there and the burst lands on it.
+	local field = spawnPrefab("FrostField", payload.From, payload.Radius, nil, nil, nil, function(model: Model)
+		local starter = model:FindFirstChild(FROST_FIELD_STARTER_NAME, true)
+		local starterFlake = starter and starter:FindFirstChild(FROST_FIELD_STARTER_FLAKE_NAME)
+		if starterFlake and starterFlake:IsA("ParticleEmitter") then
+			starterFlake.Enabled = false
+			starterFlake:SetAttribute("EmitCount", 0)
+			starterFlake:SetAttribute("EmitDuration", 0)
+		end
+		local disc = model:FindFirstChild(FROST_FIELD_DISC_NAME)
+		if not disc then
+			return
+		end
+		for _, emitter in disc:GetDescendants() do
+			if emitter:IsA("ParticleEmitter") and emitter.Name == FROST_SNOWFLAKE_NAME then
+				-- Its size as the prefab was scaled to this zone (ScaleTo has
+				-- run), so the flake still fits the zone it lies in.
+				local size = 0
+				for _, keypoint in emitter.Size.Keypoints do
+					size = math.max(size, keypoint.Value)
+				end
+				-- One life, the zone's whole span from now (a late joiner's is
+				-- shorter), and the fades as shares of it.
+				local life = math.max(FROST_FIELD_WINDUP_SECONDS + payload.Duration - elapsedOf(payload), 1)
+				local fadeIn = math.min(FROST_SNOWFLAKE_FADE_IN_SECONDS / life, 0.45)
+				local fadeOut = math.max(1 - FROST_SNOWFLAKE_FADE_OUT_SECONDS / life, fadeIn + 0.05)
+				emitter.Size = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, size * FROST_SNOWFLAKE_START_SCALE),
+					-- Most of the growth early, then settling into its size.
+					NumberSequenceKeypoint.new(fadeIn * 0.5, size * (0.85 + FROST_SNOWFLAKE_START_SCALE * 0.15)),
+					NumberSequenceKeypoint.new(fadeIn, size),
+					NumberSequenceKeypoint.new(1, size * 1.04),
+				})
+				emitter.Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 1),
+					NumberSequenceKeypoint.new(fadeIn, FROST_SNOWFLAKE_PEAK_TRANSPARENCY),
+					NumberSequenceKeypoint.new(fadeOut, FROST_SNOWFLAKE_PEAK_TRANSPARENCY),
+					NumberSequenceKeypoint.new(1, 1),
+				})
+				emitter.Rotation = NumberRange.new(0, 360)
+				emitter.RotSpeed = NumberRange.new(FROST_SNOWFLAKE_SPIN)
+				emitter.Lifetime = NumberRange.new(life)
+				-- One burst of one, at the cast, and no stream after it.
+				emitter:SetAttribute("EmitCount", 1)
+				emitter:SetAttribute("EmitDelay", 0)
+				emitter:SetAttribute("EmitDuration", 0)
+				continue
+			end
+			if emitter:IsA("ParticleEmitter") then
+				local delay = emitter:GetAttribute("EmitDelay")
+				local streams = emitter:GetAttribute("EmitDuration")
+				if type(delay) == "number" and delay > 0 then
+					emitter:SetAttribute("EmitDelay", 0)
+					if type(streams) == "number" and streams > 0 then
+						emitter:SetAttribute("EmitDuration", streams + delay)
+					end
+				end
+			end
+		end
+	end)
 	if field then
 		local late = elapsedOf(payload)
-		local builtIn = math.max(FROST_FIELD_WINDUP_SECONDS - late, 0)
-		frostEdge(
-			payload.From,
-			payload.Radius,
-			builtIn,
-			math.max(FROST_FIELD_WINDUP_SECONDS + payload.Duration - late - builtIn, 0.2)
-		)
+		-- A SMALLER FIRST BURST (2026-12-04, the user's call): every emitter
+		-- that fires as the build-up ends (its EmitDelay at or past
+		-- FROST_FIELD_BURST_FROM_DELAY: the flash, the two waves, the smoke,
+		-- the spikes and the sparkles) is drawn at this share of its size.
+		-- The build-up before it and the zone that lies after are as authored.
+		for _, emitter in field.emitters do
+			local delay = emitter:GetAttribute("EmitDelay")
+			local streams = emitter:GetAttribute("EmitDuration")
+			if
+				type(delay) == "number"
+				and delay >= FROST_FIELD_BURST_FROM_DELAY
+				and not (type(streams) == "number" and streams > 0)
+			then
+				local keypoints = {}
+				for _, keypoint in emitter.Size.Keypoints do
+					table.insert(
+						keypoints,
+						NumberSequenceKeypoint.new(
+							keypoint.Time,
+							keypoint.Value * FROST_FIELD_BURST_SCALE,
+							keypoint.Envelope * FROST_FIELD_BURST_SCALE
+						)
+					)
+				end
+				emitter.Size = NumberSequence.new(keypoints)
+			end
+		end
 		-- Its burst as the build-up ends, and its hum for as long as it lies.
 		local center = payload.From
 		GameClock.Delay(math.max(FROST_FIELD_WINDUP_SECONDS - late, 0), function()
@@ -1356,7 +1542,9 @@ local function frostField(payload: Payload)
 					local pulse = spawnPrefab("FrostPulse", payload.From, payload.Radius)
 					if pulse then
 						for _, emitter in pulse.emitters do
-							if emitter.Name == FROST_PULSE_SPIKES_NAME then
+							-- Its snowflake too (FROST_PULSE_FLAKE_NAME): the disc
+							-- already wears one, turning.
+							if emitter.Name == FROST_PULSE_SPIKES_NAME or emitter.Name == FROST_PULSE_FLAKE_NAME then
 								emitter.Enabled = false
 								emitter:Clear()
 							end
@@ -2077,6 +2265,598 @@ local function stepWyrms(deltaTime: number)
 			animateDragon(dragon, now, deltaTime)
 		end
 	end
+end
+
+--[ Phoenix: the Blaze pet ]--
+
+-- THE PHOENIX (2026-12-07, the user's design; rebuilt twice the same day).
+-- GameAssets.VFX.PhoenixRigged, all flat cards (the relic's meshes are
+-- Roblox's and can be neither cut nor read, so the cards are pictures of
+-- them, a decal on each face): per wing five feather WEDGES (LeftWing1..5,
+-- RightWing1..5, 1 the lowest fan, 5 the arm), each on its own Motor6D
+-- "Joint" from Body at the shoulder; and the body as a chain of four
+-- (BodyChest from Body, then BodyBelly, BodyTail, BodyTailTip, each
+-- hinged on the one before at the waist, the tail's root and its middle),
+-- its front art on the front face and its back art on the back. Body is an
+-- invisible hub. Frame: -Z the beak, +Y up the spine, +X the bird's right;
+-- the anchored Root carries the rest. It follows its owner as the Frost
+-- Dragon does (the same spring, drift and bob), on the other shoulder when
+-- both are out, and is animated in code every frame (animatePhoenix):
+--   POSE    flying, not standing (upright it read as "a flying limping
+--           fish"): pitched PHOENIX_PITCH forward, head up and leading,
+--           tail streaming out behind, facing its owner's way; leaning
+--           further the faster it flies and banking into its turns.
+--   FLAP    every wedge turns about the spine, so with the body laid
+--           forward the wings beat down and up (in their own plane, the
+--           first try, they swept forward and back like fanning). The arm
+--           leads and each lower fan trails it (PHOENIX_WEDGES), the
+--           downstroke quicker than the upstroke; the body heaves on it.
+--   BODY    the chain ripples after the beat, each card later and further
+--           than the one before (PHOENIX_BODY_CHAIN), a slow wag runs down
+--           it, and the tail swings out against a turn.
+--   STRIKE  on its burst (PhoenixPetBurst): the wings throw up with the
+--           feathers fanned wide, the body rears and the tail flares, for
+--           PHOENIX_STRIKE_SECONDS.
+local PHOENIX_RIG_NAME = "PhoenixRigged"
+local PHOENIX_COLOR = Color3.fromRGB(255, 140, 40)
+local PHOENIX_FADE_SECONDS = 0.35
+local PHOENIX_SMOOTH_TIME = 0.4
+local PHOENIX_TURN_SMOOTH_TIME = 0.6
+-- Its place: the dragon's, a little higher (it is a smaller body).
+local PHOENIX_ORBIT_BASE = WYRM_ORBIT_BASE + Vector3.new(0, 1.5, 0)
+-- The flying pose (degrees): pitched forward, PHOENIX_SPEED_PITCH more per
+-- stud a second it flies (up to PHOENIX_SPEED_PITCH_MAX), and banked
+-- PHOENIX_BANK per radian a second it turns (up to PHOENIX_BANK_MAX).
+local PHOENIX_PITCH = 40
+local PHOENIX_SPEED_PITCH = 1
+local PHOENIX_SPEED_PITCH_MAX = 8
+local PHOENIX_BANK = 14
+local PHOENIX_BANK_MAX = 28
+-- Its size over the asset's (2026-12-07, the user's call: bigger, in
+-- place of turning it to the camera, which they did not want).
+local PHOENIX_SCALE = 1.4
+-- Beats a second, and the wings' beat (degrees, + down): about
+-- PHOENIX_FLAP_MIDDLE, PHOENIX_FLAP_SWING either way, the authored V
+-- opened PHOENIX_WING_SPREAD so they reach out to the sides.
+local PHOENIX_FLAP_RATE = 1.5
+local PHOENIX_FLAP_MIDDLE = 4
+local PHOENIX_FLAP_SWING = 24
+local PHOENIX_WING_SPREAD = 18
+local PHOENIX_BODY_BOB = 0.18
+local PHOENIX_BODY_HEAVE = 5
+-- Each wedge: its lag behind the arm (radians of the beat), its share of
+-- the swing, and how far it fans (degrees) in a strike.
+local PHOENIX_WEDGES = {
+	{ lag = 0.9, swing = 0.65, fan = 12 },
+	{ lag = 0.68, swing = 0.9, fan = 4 },
+	{ lag = 0.45, swing = 0.95, fan = -6 },
+	{ lag = 0.22, swing = 1, fan = -16 },
+	{ lag = 0, swing = 1, fan = -26 },
+}
+-- The body chain, chest first (degrees, each on the card before it): its
+-- lag behind the beat (radians), how far it curls out of its plane with
+-- the beat and wags in it, the curl it holds (- streams the tail out
+-- behind), and how far it flares in a strike.
+local PHOENIX_BODY_CHAIN = {
+	{ name = "BodyChest", lag = 0.5, curl = -3, wag = 1.5, hold = 0, flare = -6 },
+	{ name = "BodyBelly", lag = 0.9, curl = 5, wag = 4, hold = -4, flare = 6 },
+	{ name = "BodyTail", lag = 1.4, curl = 8, wag = 7, hold = -8, flare = 10 },
+	{ name = "BodyTailTip", lag = 1.9, curl = 11, wag = 10, hold = -8, flare = 14 },
+}
+-- The wag's own rate (a second), slower than the beat, and the share of
+-- the bank each tail card swings out by.
+local PHOENIX_WAG_RATE = 0.55
+local PHOENIX_TAIL_TURN = 0.35
+-- The strike: up in PHOENIX_STRIKE_SNAP_SECONDS, eased off over the rest.
+local PHOENIX_STRIKE_SECONDS = 0.6
+local PHOENIX_STRIKE_SNAP_SECONDS = 0.12
+local PHOENIX_STRIKE_REAR = 18
+local PHOENIX_STRIKE_WINGS_UP = 35
+local PHOENIX_STRIKE_LIFT = 0.5
+-- Its burst (2026-12-07, third pass: the user wanted it around them,
+-- brighter, more orange and more fire, not an explosion), every piece's
+-- colours pushed to flame orange and lit (phoenixFire):
+--   the Flaming Bo Staff's fire particles (its burst's "Part" alone, the
+--   slash and wind taken out), PHOENIX_CORE_SCALE of the burst's size,
+--   a little shorter-lived and thinner than the staff's own (the user:
+--   too strong, too long at 1.5x);
+--   a ring of PHOENIX_RING_COLUMNS flame columns round the owner (the Fire
+--   Blast's cast flames, streaming PHOENIX_RING_STREAM_SECONDS), lit one
+--   after another round the ring;
+--   the Rasenshuriken's ground charge swirling under them.
+local PHOENIX_CORE_VFX = "RelicFX/BoStaffBurst/Part"
+local PHOENIX_CORE_AUTHORED_RADIUS = 6.62
+local PHOENIX_CORE_SCALE = 0.7
+local PHOENIX_CORE_LIFETIME_SCALE = 0.9
+local PHOENIX_CORE_EMIT_SCALE = 0.8
+local PHOENIX_CORE_LIFT = 1.2
+-- The bo staff's slash and wind are its own look; its Filler whited the
+-- middle out once lit.
+local PHOENIX_CORE_DROPS = { Slash = true, Wind = true, Filler = true }
+local PHOENIX_RING_VFX = "Fire Blast/CastFX"
+local PHOENIX_RING_KEEPS = { Flame = true, Flame1 = true, Dust = true }
+local PHOENIX_RING_COLUMNS = 6
+local PHOENIX_RING_SHARE = 0.5
+local PHOENIX_RING_MAX_RADIUS = 5
+local PHOENIX_RING_SCALE = 0.85
+local PHOENIX_RING_STREAM_SECONDS = 0.18
+local PHOENIX_RING_STAGGER_SECONDS = 0.03
+local PHOENIX_RING_SECONDS = 0.8
+local PHOENIX_FLARE_VFX = "Rasenshuriken/GroundCharge"
+local PHOENIX_FLARE_SCALE = 0.5
+local PHOENIX_FLARE_SECONDS = 0.45
+local PHOENIX_FIRE_ORANGE = Color3.fromRGB(255, 150, 30)
+local PHOENIX_FIRE_SHIFT = 0.75
+local PHOENIX_FIRE_LIGHT = 0.45
+local PHOENIX_FIRE_BRIGHTNESS = 1.4
+local PHOENIX_SNAP_STUDS = 12
+-- Its wings: which way each turns in its plane to go down (about the
+-- bird's forward axis) and out of it to beat down (about the spine).
+local PHOENIX_SIDES = {
+	{ name = "LeftWing", down = 1, beat = -1 },
+	{ name = "RightWing", down = -1, beat = 1 },
+}
+
+type PhoenixRig = {
+	model: Model,
+	root: BasePart,
+	joints: { [string]: DragonJoint },
+	parts: { [BasePart]: number },
+	decals: { [Decal]: number },
+	flapPhase: number,
+	wagPhase: number,
+	strikeAt: number?,
+}
+
+type Phoenix = {
+	rig: PhoenixRig,
+	light: PointLight,
+	expiresAt: number,
+	fading: boolean,
+	yaw: number,
+	yawVelocity: number,
+	velocity: Vector3,
+	orbitAngle: number,
+	orbitTarget: number,
+	orbitNextMoveAt: number,
+	bobPhase: number,
+}
+
+local phoenixes: { [Player]: Phoenix } = {}
+
+-- A fresh, invisible copy of the rigged phoenix; nil without the asset.
+local function buildPhoenixRig(): PhoenixRig?
+	local vfxFolder = ReplicatedStorage.GameAssets:FindFirstChild("VFX")
+	local template = vfxFolder and vfxFolder:FindFirstChild(PHOENIX_RIG_NAME)
+	if not template or not template:IsA("Model") or not template.PrimaryPart then
+		return nil
+	end
+	local model = template:Clone()
+	model.Name = "PhoenixPet"
+	-- Scaled before the joints' rest poses are read (ScaleTo scales them).
+	model:ScaleTo(model:GetScale() * PHOENIX_SCALE)
+	local joints: { [string]: DragonJoint } = {}
+	local parts: { [BasePart]: number } = {}
+	local decals: { [Decal]: number } = {}
+	for _, descendant in model:GetDescendants() do
+		if descendant:IsA("Decal") then
+			decals[descendant] = descendant.Transparency
+			descendant.Transparency = 1
+		elseif descendant:IsA("BasePart") then
+			if descendant.Transparency < 1 then
+				parts[descendant] = descendant.Transparency
+				descendant.Transparency = 1
+			end
+			local motor = descendant:FindFirstChild("Joint")
+			if motor and motor:IsA("Motor6D") then
+				joints[descendant.Name] = { motor = motor, rest = motor.C0 }
+			end
+		end
+	end
+	return {
+		model = model,
+		root = model.PrimaryPart :: BasePart,
+		joints = joints,
+		parts = parts,
+		decals = decals,
+		flapPhase = orbitRandom:NextNumber() * 2 * math.pi,
+		wagPhase = orbitRandom:NextNumber() * 2 * math.pi,
+		strikeAt = nil,
+	}
+end
+
+local function posePhoenixJoint(rig: PhoenixRig, name: string, turn: CFrame)
+	local joint = rig.joints[name]
+	if joint then
+		joint.motor.C0 = joint.rest * turn
+	end
+end
+
+-- One frame of the phoenix's animation (see THE PHOENIX): `turnRate` is
+-- its yaw rate (radians a second, + to its left) and `speed` how fast it
+-- flies (studs a second).
+local function animatePhoenix(rig: PhoenixRig, now: number, deltaTime: number, turnRate: number, speed: number)
+	rig.flapPhase += deltaTime * PHOENIX_FLAP_RATE * 2 * math.pi
+	rig.wagPhase += deltaTime * PHOENIX_WAG_RATE * 2 * math.pi
+	local strike = 0
+	local strikeAt = rig.strikeAt
+	if strikeAt then
+		local since = now - strikeAt
+		if since >= PHOENIX_STRIKE_SECONDS then
+			rig.strikeAt = nil
+		elseif since < PHOENIX_STRIKE_SNAP_SECONDS then
+			local share = since / PHOENIX_STRIKE_SNAP_SECONDS
+			strike = share * share * (3 - 2 * share)
+		else
+			local left = 1
+				- (since - PHOENIX_STRIKE_SNAP_SECONDS) / (PHOENIX_STRIKE_SECONDS - PHOENIX_STRIKE_SNAP_SECONDS)
+			strike = left * left
+		end
+	end
+	local idle = 1 - 0.85 * strike
+	-- A beat whose downstroke is quicker than its return (+1 wings down).
+	local function beatAt(phase: number): number
+		return math.sin(phase + 0.35 * math.sin(phase))
+	end
+	local beat = beatAt(rig.flapPhase)
+	for index, wedge in PHOENIX_WEDGES do
+		local flap = (PHOENIX_FLAP_MIDDLE + PHOENIX_FLAP_SWING * wedge.swing * beatAt(rig.flapPhase - wedge.lag)) * idle
+			- PHOENIX_STRIKE_WINGS_UP * strike
+		local spread = PHOENIX_WING_SPREAD + wedge.fan * strike
+		for _, side in PHOENIX_SIDES do
+			posePhoenixJoint(
+				rig,
+				side.name .. index,
+				CFrame.Angles(0, 0, math.rad(spread) * side.down) * CFrame.Angles(0, math.rad(flap) * side.beat, 0)
+			)
+		end
+	end
+	-- The body: laid forward, further the faster it flies, banked into a
+	-- turn, rising and heaving on the downstroke; a strike rears it.
+	local bank = math.clamp(turnRate * PHOENIX_BANK, -PHOENIX_BANK_MAX, PHOENIX_BANK_MAX)
+	local pitch = PHOENIX_PITCH + math.min(speed * PHOENIX_SPEED_PITCH, PHOENIX_SPEED_PITCH_MAX)
+	local lift = beat * PHOENIX_BODY_BOB * idle + PHOENIX_STRIKE_LIFT * strike
+	local lean = -pitch + PHOENIX_BODY_HEAVE * beat * idle + PHOENIX_STRIKE_REAR * strike
+	posePhoenixJoint(
+		rig,
+		"Body",
+		CFrame.new(0, lift, 0) * CFrame.Angles(0, 0, math.rad(bank)) * CFrame.Angles(math.rad(lean), 0, 0)
+	)
+	-- The chain ripples after the beat and the wag, swings out against the
+	-- turn, and flares in a strike.
+	for index, card in PHOENIX_BODY_CHAIN do
+		local curl = card.hold + card.curl * beatAt(rig.flapPhase - card.lag) * idle + card.flare * strike
+		local wag = card.wag * math.sin(rig.wagPhase - card.lag)
+		if index > 1 then
+			wag += bank * PHOENIX_TAIL_TURN / (#PHOENIX_BODY_CHAIN - 1)
+		end
+		posePhoenixJoint(rig, card.name, CFrame.Angles(math.rad(curl), 0, math.rad(wag)))
+	end
+end
+
+local function dismissPhoenix(caster: Player)
+	local phoenix = phoenixes[caster]
+	if not phoenix or phoenix.fading then
+		return
+	end
+	phoenix.fading = true
+	for part in phoenix.rig.parts do
+		GameClock.Tween(part, TweenInfo.new(PHOENIX_FADE_SECONDS), { Transparency = 1 }):Play()
+	end
+	for decal in phoenix.rig.decals do
+		GameClock.Tween(decal, TweenInfo.new(PHOENIX_FADE_SECONDS), { Transparency = 1 }):Play()
+	end
+	GameClock.Tween(phoenix.light, TweenInfo.new(PHOENIX_FADE_SECONDS), { Brightness = 0 }):Play()
+	GameClock.Delay(PHOENIX_FADE_SECONDS, function()
+		if phoenixes[caster] == phoenix then
+			phoenixes[caster] = nil
+		end
+		phoenix.rig.model:Destroy()
+	end)
+end
+
+-- PhoenixSummon: Caster's phoenix is up for Duration more (the server's
+-- keep-alive, once a second while the relic is held).
+local function summonPhoenix(payload: Payload)
+	local caster = payload.Caster
+	local character = caster and caster.Character
+	local anchor = character and wyrmAnchorPart(character)
+	if not caster or not anchor then
+		return
+	end
+	local expiresAt = GameClock.Now() + math.max(payload.Duration - elapsedOf(payload), 0)
+	local existing = phoenixes[caster]
+	if existing and not existing.fading then
+		existing.expiresAt = expiresAt
+		return
+	end
+	local rig = buildPhoenixRig()
+	if not rig then
+		return
+	end
+	local frame = wyrmFrame(character, anchor)
+	rig.root.CFrame = CFrame.new((frame * CFrame.new(PHOENIX_ORBIT_BASE)).Position) * (frame - frame.Position)
+	local light = Instance.new("PointLight")
+	light.Color = PHOENIX_COLOR
+	light.Brightness = 0
+	light.Range = 12
+	light.Parent = rig.root
+	rig.model.Parent = effectsFolder()
+	for part, authored in rig.parts do
+		GameClock.Tween(part, TweenInfo.new(PHOENIX_FADE_SECONDS), { Transparency = authored }):Play()
+	end
+	for decal, authored in rig.decals do
+		GameClock.Tween(decal, TweenInfo.new(PHOENIX_FADE_SECONDS), { Transparency = authored }):Play()
+	end
+	GameClock.Tween(light, TweenInfo.new(PHOENIX_FADE_SECONDS), { Brightness = 1.5 }):Play()
+	local look = frame.LookVector
+	phoenixes[caster] = {
+		rig = rig,
+		light = light,
+		expiresAt = expiresAt,
+		fading = false,
+		yaw = math.atan2(-look.X, -look.Z),
+		yawVelocity = 0,
+		velocity = Vector3.zero,
+		orbitAngle = 0,
+		orbitTarget = 0,
+		orbitNextMoveAt = 0,
+		bobPhase = orbitRandom:NextNumber() * 2 * math.pi,
+	}
+end
+
+-- Every emitter in `root` pushed to flame orange and lit, never past
+-- PHOENIX_FIRE_LIGHT (the overlapping pieces burned white at full light).
+local function phoenixFire(root: Instance)
+	for _, descendant in root:GetDescendants() do
+		if descendant:IsA("ParticleEmitter") then
+			local keypoints = {}
+			for _, keypoint in descendant.Color.Keypoints do
+				table.insert(
+					keypoints,
+					ColorSequenceKeypoint.new(
+						keypoint.Time,
+						keypoint.Value:Lerp(PHOENIX_FIRE_ORANGE, PHOENIX_FIRE_SHIFT)
+					)
+				)
+			end
+			descendant.Color = ColorSequence.new(keypoints)
+			descendant.LightEmission = PHOENIX_FIRE_LIGHT
+			descendant.Brightness = PHOENIX_FIRE_BRIGHTNESS
+		end
+	end
+end
+
+-- PhoenixPetBurst: Caster's phoenix strikes, and its burst goes off round
+-- the owner (From), Radius wide (see the burst's constants).
+local function phoenixPetBurst(payload: Payload)
+	local caster = payload.Caster
+	local phoenix = caster and phoenixes[caster]
+	if phoenix and not phoenix.fading then
+		phoenix.rig.strikeAt = GameClock.Now()
+	end
+	local at = payload.From
+	playRelicSound("BoStaffBurst", at)
+	emitVFXPart(PHOENIX_FLARE_VFX, CFrame.new(at), nil, {
+		GroundSnapDistance = PHOENIX_SNAP_STUDS,
+		Scale = PHOENIX_FLARE_SCALE,
+		Lifetime = PHOENIX_FLARE_SECONDS,
+		Prepare = function(clone: BasePart)
+			phoenixFire(clone)
+		end,
+	})
+	local core = emitVFXPart(PHOENIX_CORE_VFX, CFrame.new(at + Vector3.new(0, PHOENIX_CORE_LIFT, 0)), nil, {
+		Scale = payload.Radius / PHOENIX_CORE_AUTHORED_RADIUS * PHOENIX_CORE_SCALE,
+		LifetimeScale = PHOENIX_CORE_LIFETIME_SCALE,
+		EmitScale = PHOENIX_CORE_EMIT_SCALE,
+		Prepare = function(clone: BasePart)
+			for _, descendant in clone:GetDescendants() do
+				if PHOENIX_CORE_DROPS[descendant.Name] and descendant:IsA("ParticleEmitter") then
+					descendant:Destroy()
+				end
+			end
+			phoenixFire(clone)
+		end,
+	})
+	if not core then
+		burst(at, payload.Radius, PHOENIX_COLOR)
+	end
+	local ringRadius = math.min(payload.Radius * PHOENIX_RING_SHARE, PHOENIX_RING_MAX_RADIUS)
+	local startAngle = math.random() * 2 * math.pi
+	for index = 1, PHOENIX_RING_COLUMNS do
+		local angle = startAngle + (index - 1) * 2 * math.pi / PHOENIX_RING_COLUMNS
+		local point = at + Vector3.new(math.cos(angle), 0, math.sin(angle)) * ringRadius
+		emitVFXPart(PHOENIX_RING_VFX, CFrame.new(point), nil, {
+			GroundSnapDistance = PHOENIX_SNAP_STUDS,
+			Scale = PHOENIX_RING_SCALE,
+			Lifetime = PHOENIX_RING_SECONDS,
+			DelayOffset = (index - 1) * PHOENIX_RING_STAGGER_SECONDS,
+			Prepare = function(clone: BasePart)
+				for _, descendant in clone:GetDescendants() do
+					if descendant:IsA("ParticleEmitter") then
+						if PHOENIX_RING_KEEPS[descendant.Name] then
+							descendant.Enabled = false
+							descendant:SetAttribute("EmitDuration", PHOENIX_RING_STREAM_SECONDS)
+						else
+							descendant:Destroy()
+						end
+					elseif descendant:IsA("Light") then
+						descendant:Destroy()
+					end
+				end
+				phoenixFire(clone)
+			end,
+		})
+	end
+end
+
+local function stepPhoenixes(deltaTime: number)
+	local now = GameClock.Now()
+	local orbitEase = 1 - math.exp(-SpiritCompanionData.IDLE_ORBIT_EASE_PER_SECOND * deltaTime)
+	for caster, phoenix in phoenixes do
+		local character = caster.Character
+		local anchor = character and wyrmAnchorPart(character)
+		if not anchor or not caster.Parent or now >= phoenix.expiresAt then
+			dismissPhoenix(caster)
+			if not anchor then
+				continue
+			end
+		end
+		-- The other shoulder from the Frost Dragon when both are out, else
+		-- its own drift.
+		local wyrm = wyrms[caster]
+		if wyrm and not wyrm.fading then
+			phoenix.orbitTarget = -wyrm.orbitTarget
+		elseif now >= phoenix.orbitNextMoveAt then
+			phoenix.orbitTarget = pickOrbitTarget(phoenix.orbitAngle)
+			phoenix.orbitNextMoveAt = now
+				+ orbitRandom:NextNumber(
+					SpiritCompanionData.IDLE_ORBIT_DWELL_MIN_SECONDS,
+					SpiritCompanionData.IDLE_ORBIT_DWELL_MAX_SECONDS
+				)
+		end
+		phoenix.orbitAngle += (phoenix.orbitTarget - phoenix.orbitAngle) * orbitEase
+		local frame = wyrmFrame(character, anchor :: BasePart)
+		local home = (frame * CFrame.Angles(0, phoenix.orbitAngle, 0) * CFrame.new(PHOENIX_ORBIT_BASE)).Position
+
+		local bobAmplitude = SpiritCompanionData.BOB_AMPLITUDE * WYRM_SCALE
+		local root = phoenix.rig.root
+		local unbobbed = root.Position - Vector3.new(0, math.sin(phoenix.bobPhase) * bobAmplitude, 0)
+		local position
+		if (home - unbobbed).Magnitude > SpiritCompanionData.TELEPORT_SNAP_DISTANCE then
+			phoenix.velocity = Vector3.zero
+			position = home
+		else
+			position, phoenix.velocity = smoothDamp(unbobbed, home, phoenix.velocity, PHOENIX_SMOOTH_TIME, deltaTime)
+		end
+		phoenix.bobPhase += deltaTime * (2 * math.pi / SpiritCompanionData.BOB_CYCLE_SECONDS)
+		position += Vector3.new(0, math.sin(phoenix.bobPhase) * bobAmplitude, 0)
+
+		-- It faces its owner's way, swung round smoothly.
+		local look = frame.LookVector
+		local wantedYaw = math.atan2(-look.X, -look.Z)
+		local gap = (wantedYaw - phoenix.yaw + math.pi) % (2 * math.pi) - math.pi
+		local swung
+		swung, phoenix.yawVelocity = smoothDampNumber(0, gap, phoenix.yawVelocity, PHOENIX_TURN_SMOOTH_TIME, deltaTime)
+		phoenix.yaw += swung
+		root.CFrame = CFrame.new(position) * CFrame.Angles(0, phoenix.yaw, 0)
+		local flat = phoenix.velocity * Vector3.new(1, 0, 1)
+		animatePhoenix(phoenix.rig, now, deltaTime, phoenix.yawVelocity, flat.Magnitude)
+	end
+end
+
+--[ Takedown and dodge relics (2026-12-07) ]--
+
+-- Each borrows pieces of other effects in the game (2026-12-07, the
+-- user's call: none a copy of another relic's look), picked in a
+-- playtest with the bursts frozen side by side.
+-- Ice Nova (fourth pass, the user's call: the icicle impact itself, just
+-- slightly larger, then 20% more, then 2.0, then 2.3 with the 15-stud Nova
+-- of 2026-12-08, 2.0 having been sized for 13): the Icy Arctic Fowl's icicle impact as
+-- authored, at NOVA_SCALE, one emission. (Earlier passes scaled it to the Nova's
+-- Radius, stretched its lifetime and added a second wave: too strong.)
+local NOVA_IMPACT_VFX = "RelicFX/IceShardImpact/Icy Arctic Fowl Ice Shard [Impact]"
+local NOVA_SCALE = 2.3
+local NOVA_LIFT = 1.5
+local VENOM_BURST_PREFAB = "PoisonCrater/Crater"
+local VENOM_BURST_SCALE = 0.6
+local SHEEP_SPARK_VFX = "Chidori/Impact"
+local SHEEP_SPARK_TINT = Color3.fromRGB(175, 150, 255)
+-- The Chidori impact's size at Scale 1 (studs of radius), and the most
+-- any of its particles may glow (it whites out scaled up at full light).
+local SHEEP_SPARK_AUTHORED_RADIUS = 3
+local SHEEP_SPARK_LIGHT = 0.5
+local SANDWICH_VFX = "Ninetails/Stomp"
+local SANDWICH_TINT = Color3.fromRGB(235, 195, 140)
+local SANDWICH_SCALE = 0.5
+
+-- Korblox Spell Book's Ice Nova (see NOVA_IMPACT_VFX).
+local function iceNova(payload: Payload)
+	playRelicSound("IceShardImpact", payload.From)
+	local at = CFrame.new(payload.From + Vector3.new(0, NOVA_LIFT, 0))
+	if not emitVFXPart(NOVA_IMPACT_VFX, at, nil, { Scale = NOVA_SCALE }) then
+		burst(payload.From, payload.Radius, ICE_COLOR)
+	end
+	shockDust(payload.From, payload.Radius or 10, ICE_DUST_TINT)
+end
+
+-- Mechatronic Spider: VenomBurst on the enemy (the poison crater's green
+-- impact). Its arrows are real shots since 2026-12-07
+-- (RelicShotVFXController's SpiderArrowShot).
+
+local function venomBurst(payload: Payload)
+	local tint = toxicColorFor(payload.Caster)
+	if not playBorrowed(VENOM_BURST_PREFAB, groundBelow(payload.From), VENOM_BURST_SCALE, nil) then
+		burst(payload.From, 3, tint)
+	end
+end
+
+-- Static Shock Sheep's Perfect Dodge blast: the Chidori's impact web,
+-- violet, out to the blast's Radius, and SHEEP_ARCS small white
+-- lightning arcs flicking out from it. It goes off where the dodger is
+-- as this client sees them (the server's position is a beat behind a
+-- dodge) and stays there (it rode along with them, welded, for an hour).
+local SHEEP_ARCS = 6
+-- Its ground shockwave's dust, a pale violet.
+local SHEEP_DUST_TINT = Color3.fromRGB(225, 215, 255)
+-- Its dust out to the blast's edge and fuller (2026-12-08: at the nova's
+-- 0.7 and 0.6 it barely showed round a 6-stud blast).
+local SHEEP_DUST_SCALE = 1.4
+local SHEEP_DUST_EMIT_SCALE = 1
+-- The lightning web's particles live this many times their authored
+-- lifetime (2026-12-08: it was over in well under a second).
+local SHEEP_SPARK_LIFETIME_SCALE = 1.8
+-- The web's particles at this share of the blast's size (2026-12-08:
+-- at full size they read too large).
+local SHEEP_SPARK_SIZE = 0.8
+local SHEEP_ARC_COLOR = Color3.new(1, 1, 1)
+local function sheepArcs(at: Vector3, radius: number)
+	local start = math.random() * 2 * math.pi
+	for index = 1, SHEEP_ARCS do
+		local angle = start + (index - 1) / SHEEP_ARCS * 2 * math.pi + (math.random() - 0.5) * 0.6
+		local reach = radius * (0.45 + math.random() * 0.4)
+		local from = at + Vector3.new(math.cos(angle), 0, math.sin(angle)) * 0.8
+		local to = at + Vector3.new(math.cos(angle) * reach, (math.random() - 0.6) * 2.5, math.sin(angle) * reach)
+		local points = boltPoints(from, to, 4, 0.45)
+		drawLine(points, 0.3, SHEEP_ARC_COLOR, 0.7)
+		drawLine(points, 0.1, SHEEP_ARC_COLOR, 0)
+	end
+end
+local function sheepBlast(payload: Payload)
+	local character = payload.Caster and payload.Caster.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local at = if root and root:IsA("BasePart") then root.Position else payload.From
+	playRelicSound("SheepBlast", at)
+	emitVFXPart(SHEEP_SPARK_VFX, CFrame.new(at), nil, {
+		Tint = SHEEP_SPARK_TINT,
+		Scale = payload.Radius / SHEEP_SPARK_AUTHORED_RADIUS * SHEEP_SPARK_SIZE,
+		Prepare = function(prepared: BasePart)
+			for _, descendant in prepared:GetDescendants() do
+				if descendant:IsA("ParticleEmitter") then
+					descendant.LightEmission = math.min(descendant.LightEmission, SHEEP_SPARK_LIGHT)
+					descendant.Lifetime = NumberRange.new(
+						descendant.Lifetime.Min * SHEEP_SPARK_LIFETIME_SCALE,
+						descendant.Lifetime.Max * SHEEP_SPARK_LIFETIME_SCALE
+					)
+				end
+			end
+		end,
+	})
+	sheepArcs(at, payload.Radius)
+	shockDust(at, payload.Radius, SHEEP_DUST_TINT, SHEEP_DUST_SCALE, SHEEP_DUST_EMIT_SCALE)
+end
+
+-- Leland the Lolturtle (Space Sandwich's until 2026-12-08): the Nine Tails' stomp, small and earthen, where the
+-- Fractured enemy fell.
+-- (Ghost Dragon's fire ring on each tick went 2026-12-08: the relic,
+-- renamed Phoenix, shows its ticks with the PhoenixParticle aura.)
+
+local function sandwichFeast(payload: Payload)
+	emitVFXPart(SANDWICH_VFX, CFrame.new(payload.From), nil, {
+		GroundSnapDistance = PHOENIX_SNAP_STUDS,
+		Tint = SANDWICH_TINT,
+		Scale = SANDWICH_SCALE,
+	})
 end
 
 --[ Orbiting Shield ]--
@@ -3066,6 +3846,9 @@ local HANDLERS: { [string]: (Payload) -> () } = {
 	VolleyballShot = function(payload)
 		RelicShotVFXController:Launch(payload)
 	end,
+	SpiderArrowShot = function(payload)
+		RelicShotVFXController:Launch(payload)
+	end,
 	BrewShot = function(payload)
 		RelicShotVFXController:Throw(payload)
 	end,
@@ -3073,6 +3856,14 @@ local HANDLERS: { [string]: (Payload) -> () } = {
 		RelicShotVFXController:Land(payload)
 	end,
 	WyrmSummon = summonWyrm,
+	-- The Blaze pet and its burst (2026-12-07).
+	PhoenixSummon = summonPhoenix,
+	PhoenixPetBurst = phoenixPetBurst,
+	-- Korblox Spell Book, Mechatronic Spider, Static Shock Sheep (2026-12-07).
+	IceNova = iceNova,
+	VenomBurst = venomBurst,
+	SheepBlast = sheepBlast,
+	SandwichFeast = sandwichFeast,
 	FrostOrb = frostOrb,
 	OrbitShield = keepShield,
 	-- 2026-10-30 prototypes.
@@ -3324,6 +4115,7 @@ function RelicGimmickFXController.Start(_self: typeof(RelicGimmickFXController))
 	-- Heartbeat, as SpiritCompanion: after physics, so the anchor holds
 	-- this frame's position rather than last frame's.
 	RunService.Heartbeat:Connect(stepWyrms)
+	RunService.Heartbeat:Connect(stepPhoenixes)
 end
 
 return RelicGimmickFXController

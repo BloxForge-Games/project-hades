@@ -22,6 +22,9 @@
 	Priority resolver (highest → lowest)
 	==========================================================
 
+	  0. ATTACK WINDUP, WHILE IT IS HELD ON (2026-12-04): the white below,
+	                     over everything, so a hit or a heal never blinks
+	                     the warning off. Its fade-out tail is layer 3.
 	  1. DAMAGE FLASH  — red, ~0.25s decay. Fires on damage events;
 	                     overrides everything because combat feedback
 	                     is the most readable signal.
@@ -947,6 +950,24 @@ function CharacterHighlightController._resolveMobHighlight(
 
 	local now = GameClock.Now()
 	local written = data.written
+
+	-- Priority 0: THE WHITE OF AN ATTACK IS NEVER TAKEN OFF (2026-12-04, the
+	-- user's call). While the server holds the wind-up on
+	-- (MobHighlightAttackActive), a hit or a heal no longer paints its red
+	-- or green over it: the white is the warning, and it used to blink out
+	-- for 0.4 s every time the mob was struck. A flash asked for meanwhile
+	-- is simply not shown (the damage number and the hit effects still
+	-- are); one still running when the white lets go shows its tail.
+	if data.attackActive then
+		showMobLayer(
+			mob,
+			highlight,
+			written,
+			WINDUP_COLOR,
+			1 - data.windupIntensity * (1 - ATTACK_WINDUP_PEAK_TRANSPARENCY)
+		)
+		return
+	end
 
 	-- Priority 1: damage flash (red; held, then an ease-in fade, see
 	-- DAMAGE_HOLD / DAMAGE_FADE).

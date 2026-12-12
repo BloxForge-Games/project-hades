@@ -121,7 +121,8 @@ function relicShots.fire(
 	onHit: (position: Vector3, target: Model?) -> (),
 	follow: boolean?,
 	delayOverride: number?,
-	followSpeedScale: number?
+	followSpeedScale: number?,
+	ignore: { Instance }?
 )
 	nextId = nextId % MAX_ID + 1
 	local id = nextId
@@ -200,7 +201,8 @@ function relicShots.fire(
 					helpers.hitBreakables(player, position, helpers.POINT_BREAK_RADIUS)
 					onHit(position, target)
 				end
-			end
+			end,
+			ignore
 		)
 	end
 	if delaySeconds > 0 then

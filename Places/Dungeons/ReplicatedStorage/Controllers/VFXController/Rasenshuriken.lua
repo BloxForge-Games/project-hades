@@ -54,6 +54,13 @@ local VFX_FOLDER = "Rasenshuriken"
 -- Where the authored animation (2.8 s) throws; it is played at
 -- THROW_POSE_AT / throwDelay, so the throw lands on throwDelay.
 local THROW_POSE_AT = 2.1
+-- ...but never faster than this (2026-12-04). A shorter wind-up used to
+-- be all speed: at throwDelay 1.5 the animation ran at 1.4x and read as
+-- fast-forwarded. Past this speed the START of the animation is skipped
+-- instead (the arm coming up, blended into over SKIP_BLEND_SECONDS), and
+-- the throw still lands on throwDelay. 1.05 is what throwDelay 2.0 gave.
+local MAX_ANIMATION_SPEED = 1.05
+local SKIP_BLEND_SECONDS = 0.15
 -- The charge's own shuriken in the hand is removed this long BEFORE the
 -- throw (2026-11-29; it went on the throw itself. 0.1 until 2026-11-30:
 -- it rides the arm, so it showed tilted in the throw's swing, beside the
@@ -445,7 +452,12 @@ return function(player: Player, preload: boolean?)
 		local track = loadOneShotAnimation(animator, asset)
 		-- Authored at Action; a cast plays over a weapon's own animations.
 		track.Priority = Enum.AnimationPriority.Action4
-		track:Play(0.05, 1, THROW_POSE_AT / throwDelay)
+		local speed = math.min(THROW_POSE_AT / throwDelay, MAX_ANIMATION_SPEED)
+		local skipped = math.max(THROW_POSE_AT - throwDelay * speed, 0)
+		track:Play(if skipped > 0 then SKIP_BLEND_SECONDS else 0.05, 1, speed)
+		if skipped > 0 then
+			track.TimePosition = skipped
+		end
 	end
 
 	-- Rooted through the charge (only the caster's own client moves its

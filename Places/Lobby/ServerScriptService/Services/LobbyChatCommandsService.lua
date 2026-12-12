@@ -42,7 +42,7 @@
 	in any order: a KIND (weapon, melee, gun / ranged, sword, greatsword,
 	daggers, smg / ar / lmg, armor), a RARITY by its start, and a LEVEL
 	(1 to MAX_SET_LEVEL); "/gear sword rare 1" is a level-1 Rare sword.
-	Defaults: a weapon, at a rarity drawn from Uncommon to Legendary so
+	Defaults: a weapon, at a rarity drawn from Rare to Mythic so
 	the lines always roll (ask for "common" to get none), at your level.
 	A weapon whose data pins a rarity keeps it, and is skipped when a
 	different rarity was asked. A fresh uuid is not in profile.Seen, so
@@ -134,10 +134,10 @@ local addAllSpells = require(ReplicatedStorage.Submodules.Core.Shared.Functions.
 -- gear lines, so it only comes when asked), and the scalar range a drop
 -- rolls (GearDrop's SCALAR_MULTIPLIER_MIN / MAX).
 local GEAR_RARITIES: { string } = {
-	ItemRarity.Uncommon,
 	ItemRarity.Rare,
 	ItemRarity.Epic,
 	ItemRarity.Legendary,
+	ItemRarity.Mythic,
 }
 local GEAR_SCALAR_MIN = 0.5
 local GEAR_SCALAR_MAX = 1
@@ -204,7 +204,7 @@ local function matchRarity(arg: string?): string?
 	if not arg or arg == "" then
 		return nil
 	end
-	for _, rarity in { ItemRarity.Common, ItemRarity.Uncommon, ItemRarity.Rare, ItemRarity.Epic, ItemRarity.Legendary } do
+	for _, rarity in { ItemRarity.Common, ItemRarity.Rare, ItemRarity.Epic, ItemRarity.Legendary, ItemRarity.Mythic } do
 		if string.lower(rarity):sub(1, #arg) == arg then
 			return rarity
 		end
@@ -650,7 +650,7 @@ COMMANDS = {
 	},
 	gear = {
 		usage = "/gear [weapon|melee|bow|sword|greatsword|daggers|armor] [rarity] [level]",
-		description = "Puts one random piece of gear in YOUR bag, built like a dungeon drop: a weapon always enchanted, gear lines rolled for its rarity (Uncommon to Legendary unless named), at the level given or yours. Any word order: /gear sword rare 1.",
+		description = "Puts one random piece of gear in YOUR bag, built like a dungeon drop: a weapon always enchanted, gear lines rolled for its rarity (Rare to Mythic unless named), at the level given or yours. Any word order: /gear sword rare 1.",
 		handler = function(player: Player, args: { string }): string?
 			local profile = DataService:GetProfileData(player)
 			if next(profile) == nil then
@@ -709,7 +709,7 @@ COMMANDS = {
 			local name = names[math.random(1, #names)]
 			local data = if wantArmor then ArmorPieceData[name] else (MeleeWeaponData[name] or RangedWeaponData[name])
 
-			-- A pinned rarity (a Legendary unique) wins; else the asked one;
+			-- A pinned rarity (a Mythic unique) wins; else the asked one;
 			-- else a draw that always carries gear lines.
 			local rarity = if type(data) == "table" and type(data.rarity) == "string"
 				then data.rarity
@@ -838,7 +838,7 @@ COMMANDS = {
 				local asLevel = tonumber(word)
 				local asRarity: string? = nil
 				for _, candidate in
-					{ ItemRarity.Common, ItemRarity.Uncommon, ItemRarity.Rare, ItemRarity.Epic, ItemRarity.Legendary }
+					{ ItemRarity.Common, ItemRarity.Rare, ItemRarity.Epic, ItemRarity.Legendary, ItemRarity.Mythic }
 				do
 					if string.lower(candidate) == word then
 						asRarity = candidate

@@ -173,7 +173,13 @@ local ECHO_WET_LEVEL = -16
 local ECHO_REVERB_DECAY_SECONDS = 1
 local ECHO_REVERB_WET_LEVEL = -20
 
-local function playSoundAt(soundId: number | string, position: Vector3, speed: number?, echo: boolean?, volume: number?)
+local function playSoundAt(
+	soundId: number | string,
+	position: Vector3,
+	speed: number?,
+	echo: boolean?,
+	volume: number?
+): Sound
 	local holder = Instance.new("Attachment")
 	holder.WorldPosition = position
 	holder.Parent = workspace.Terrain
@@ -200,6 +206,8 @@ local function playSoundAt(soundId: number | string, position: Vector3, speed: n
 	sound.Parent = holder
 	sound:Play()
 	GameClock.Debris(holder, WORLD_SOUND_SECONDS)
+	-- Handed back so a caller can cut it short (the Spirit Orb's charge).
+	return sound
 end
 
 -- The telegraph effect MobController flies down a strip (Mob.blink Effect).
@@ -315,7 +323,7 @@ local PROJECTILE_BACKSTOP_SECONDS = 0.25
 local PROJECTILE_BACKSTOP_TIGHTEN_STUDS = 1.5
 local PROJECTILE_BACKSTOP_MIN_STUDS = 1.5
 local PROJECTILE_BACKSTOP_HEIGHT_STUDS = 8
--- WizardFireball's MUZZLE_CLEARANCE_DISTANCE: keep the two in step.
+-- ShamanFireball's MUZZLE_CLEARANCE_DISTANCE: keep the two in step.
 local PROJECTILE_MUZZLE_CLEARANCE_STUDS = 5
 
 -- The hit-frame overlap query runs once every this many Heartbeats rather
@@ -423,7 +431,7 @@ function MobService.PlayWorldSound(
 	playSoundAt(soundId, position, speed, nil, volume)
 end
 
--- A PUSH, NOT A RAGDOLL (2026-12-02, the Robombie's Shield Bash): the
+-- A PUSH, NOT A RAGDOLL (2026-12-02, the Sentinel's Shield Bash): the
 -- struck character is shoved straight away from the mob, on its feet, at
 -- `speed` studs a second for PUSH_SECONDS. A BodyVelocity on its root, as
 -- the ragdoll knockback uses (DamageService): the instance replicates, so
@@ -431,9 +439,14 @@ end
 -- jump or a fall is left alone. Not for a character that took nothing
 -- (invulnerable), that is down, or that is braced (SuperArmor).
 local PUSH_SECONDS = 0.2
+-- The push's grip, as an acceleration (studs/s^2 times the body's mass).
+-- Unlimited until 2026-12-08: driven into a wall or a ledge at any force
+-- it took, a player was flung up over the walls. This reaches the push's
+-- speed in a few frames and gives way to a wall.
+local PUSH_MAX_ACCELERATION = 1500
 -- EVERY MELEE HIT PUSHES A LITTLE (2026-12-02): an attack that names no
 -- push of its own shoves the player this many studs, by the kind of mob.
--- Only the Robombie's Shield Bash pushes harder, with its own 8 studs. Projectiles and the miniboss's dragons do not push.
+-- Only the Sentinel's Shield Bash pushes harder, with its own 8 studs. Projectiles and the miniboss's dragons do not push.
 local DEFAULT_PUSH_STUDS = {
 	-- 4 for every mob (2, 4, 3 and 3 at first, then 3.5 with the Elite at 5).
 	[EnemyTypes.Normal] = 4,
@@ -474,7 +487,8 @@ local function pushCharacter(character: Model, mobModel: Model, speed: number)
 	local direction = if away.Magnitude > 0.05 then away.Unit else mobRoot.CFrame.LookVector
 	local push = Instance.new("BodyVelocity")
 	push.Name = "MobPush"
-	push.MaxForce = Vector3.new(math.huge, 0, math.huge)
+	local grip = characterRoot.AssemblyMass * PUSH_MAX_ACCELERATION
+	push.MaxForce = Vector3.new(grip, 0, grip)
 	push.Velocity = direction * speed * GameClock.Scale()
 	push.Parent = characterRoot
 	GameClock.Debris(push, PUSH_SECONDS)
@@ -1020,7 +1034,7 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 			return inside
 		end
 		if travelSpeed then
-			-- A PROJECTILE, like the wizard's (2026-12-01; for an hour the
+			-- A PROJECTILE, like the shaman's (2026-12-01; for an hour the
 			-- mob stood in its hit frame, telegraph lit, for the whole run):
 			-- the dragon is let go here and hits on its own until it has run
 			-- the box, whatever the mob does next (`detached`: its death, a
@@ -1537,6 +1551,24 @@ local TIDAL_LEAP_FADE_SECONDS = 0.25
 local TIDAL_SPEED_SCALE_MIN = 0.8
 local TIDAL_SPEED_SCALE_MAX = 1.5
 local TIDAL_ROOM_ATTRIBUTE = "RoomId"
+-- True on the mob while its Tidal Requiem's waves run (2026-12-08): the
+-- clients keep his water aura looping until it clears (MobController
+-- flyStripDragon). Written only here.
+local TIDAL_ACTIVE_ATTRIBUTE = "TidalRequiemActive"
+
+-- Waits `seconds`, or until `cancelled()` says so. true when the whole wait
+-- ran. For the long holds of a boss move, so that his death (which stamps
+-- AttackInterrupted) ends the move there and then, not when the hold is up.
+local function waitUnless(seconds: number, cancelled: () -> boolean): boolean
+	local endAt = GameClock.Now() + seconds
+	while GameClock.Now() < endAt do
+		if cancelled() then
+			return false
+		end
+		RunService.Heartbeat:Wait()
+	end
+	return not cancelled()
+end
 
 -- The arena the mob fights in: its room model's bounding box, flattened
 -- (centre CFrame on the floor, X / Z extent). nil when the room is unknown.
@@ -1556,13 +1588,20 @@ local function arenaOf(mobModel: Model): (CFrame?, Vector2?)
 end
 
 -- The miniboss's arena-wide move (MobData uniqueAttacks, Hard and up).
--- He fades, reappears at the arena's centre untargetable, and the floor is
+-- He fades, reappears at the arena's centre, and the floor is
 -- cut into parallel lanes `laneWidth` wide along the arena's X. Wave 1
 -- hits the odd lanes, wave 2 the even, wave 3 the odd again: each wave's
 -- strips flash `firstWindUp` (the first) or `waveGap` (the rest) before
 -- they hit. The next wave's flash starts only once the one before has hit
 -- and cleared, plus `wavePause` (2026-11-08; back-to-back before, which
 -- read as too fast). Blocks for the whole move.
+--
+-- HE CAN BE HIT THROUGHOUT (2026-12-04, the user's call: a miniboss or a
+-- boss is never invulnerable in a fight; he was untargetable for the
+-- whole move before). If that kills him the move ends there: no further
+-- wave starts, the lanes already warned never hit (SpawnHitbox's
+-- interrupt gate) and every client fades their strips and dragons
+-- (MobController, on AttackInterrupted).
 --
 -- config: laneWidth, arenaInset, waves, firstWindUp, waveGap, wavePause?,
 -- hitFrameDuration, damage, animation?, speedScale?
@@ -1597,16 +1636,12 @@ function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, c
 			or mobModel:GetAttribute(Attributes.Jailed) == true
 	end
 
-	-- Leap to the centre: fade out, move, fade in, untargetable throughout.
-	local InvulnerabilityService = require(ServerScriptService.Services.InvulnerabilityService) :: any
-	local window = InvulnerabilityService:OpenWindow(mobModel, "Cutscene")
+	-- Leap to the centre: fade out, move, fade in.
 	local startGround = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
 	local rootHeight = root.Position.Y - startGround.Y
 	Combat.MobFade.FireAll({ Mob = mobModel, Phase = "Out", Duration = TIDAL_LEAP_FADE_SECONDS })
-	GameClock.Wait(TIDAL_LEAP_FADE_SECONDS)
-	if cancelled() then
+	if not waitUnless(TIDAL_LEAP_FADE_SECONDS, cancelled) then
 		Combat.MobFade.FireAll({ Mob = mobModel, Phase = "In", Duration = TIDAL_LEAP_FADE_SECONDS })
-		InvulnerabilityService:CloseWindow(window)
 		return
 	end
 	mobModel:PivotTo(arenaCFrame + Vector3.new(0, rootHeight, 0))
@@ -1633,6 +1668,7 @@ function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, c
 		return (laneCFrame(index) * CFrame.new(0, 0, edge)).Position
 	end
 
+	mobModel:SetAttribute(TIDAL_ACTIVE_ATTRIBUTE, true)
 	for wave = 1, config.waves do
 		if cancelled() then
 			break
@@ -1669,12 +1705,16 @@ function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, c
 		-- This wave hits and clears; a breather, then the next one's flash.
 		-- (Each lane's hit lasts its dragon's run down it: SpawnHitbox. The
 		-- wave is over when its slowest dragon is across.)
-		GameClock.Wait(windUp + depth / (waterDragonSpeed() * slowest))
-		if wave < config.waves then
-			GameClock.Wait(config.wavePause or 0)
+		if not waitUnless(windUp + depth / (waterDragonSpeed() * slowest), cancelled) then
+			break
+		end
+		if wave < config.waves and not waitUnless(config.wavePause or 0, cancelled) then
+			break
 		end
 	end
-	InvulnerabilityService:CloseWindow(window)
+	if mobModel.Parent then
+		mobModel:SetAttribute(TIDAL_ACTIVE_ATTRIBUTE, nil)
+	end
 end
 
 --[ Nine Tailed Beast ]--
@@ -1965,6 +2005,9 @@ function MobService.RunClosingRings(self: typeof(MobService), mobModel: Model, c
 end
 
 local SPIRIT_ORB_FADE_SECONDS = 0.25
+-- How long the orb takes to shrink away, and its sound to fade, when the
+-- charge is called off (he died mid-charge).
+local SPIRIT_ORB_CANCEL_SECONDS = 0.35
 local SPIRIT_ORB_BLAST_VFX = "Ninetails/SpiritBomb"
 local SPIRIT_ORB_BLAST_LIFT_STUDS = 0.5
 -- SMALLER, WITH MORE OF IT (2026-12-03): the burst is authored with
@@ -1998,6 +2041,13 @@ local SPIRIT_ORB_DUST_EMIT_SCALE = 6
 -- CameraShakePresets.SpiritBlast: its own, stronger and longer than Large
 -- (Medium, then Large, before).
 local SPIRIT_ORB_BLAST_SHAKE = "SpiritBlast"
+-- THE FREEZE ON THE BLAST (2026-12-04): as it goes off the whole game
+-- drops to this share of its speed at once, holds for this long (real
+-- seconds) and eases back over the last number: a held frame on the
+-- explosion (TimeScaleService, the same slow motion a perfect dodge uses).
+local SPIRIT_ORB_FREEZE_SCALE = 0.08
+local SPIRIT_ORB_FREEZE_HOLD_SECONDS = 0.14
+local SPIRIT_ORB_FREEZE_OUT_SECONDS = 0.3
 -- THE CHARGE (2026-12-03, GameAssets.VFX.Ninetails, from the artist's
 -- workspace.Ninetails.ChargeSpiritOrb). Both are STREAMS: their emitters
 -- are switched on for the charge and off at its end, never burst.
@@ -2040,6 +2090,10 @@ local SPIRIT_ORB_CHARGE_END_ATTRIBUTE = "SpiritOrbChargeEnd"
 -- The sound's explosion is 4 s into the clip (heard in play; 5 s was the
 -- brief), and the charge is 5 s: played this much slower, it is the hit.
 local SPIRIT_ORB_CHARGE_SOUND_SPEED = 0.8
+-- THE EXPLOSION LOUDER (2026-12-05, the user's call): the clip plays at
+-- the usual world volume for the charge and is turned up to this as the
+-- charge ends, the moment its explosion starts, so only the blast is louder.
+local SPIRIT_ORB_EXPLOSION_VOLUME = 0.5
 -- How long a stream's last particles are given to die once it is off.
 local SPIRIT_ORB_CHARGE_LINGER_SECONDS = 3
 
@@ -2105,16 +2159,16 @@ local SPIRIT_ORB_LETHAL_HEALTHS = 100
 -- turn starts `rotationOffsetDegrees` further on, so a gap that was safe
 -- on one pass has an orb down it on the next.
 -- EACH ORB IS A TRAVELLING HITBOX (SpawnHitbox `travelSpeed`), not one of
--- the Wizard's projectiles: those are each bound to ONE player (only that
+-- the Shaman's projectiles: those are each bound to ONE player (only that
 -- player can be hit, and their client reports the hit), which is no use
 -- for a ring thrown at a whole party. Here the server flies each orb down
 -- its lane and hits whoever its head reaches; the lane shows as a thin
--- strip for `windUpDuration` first, and every client flies the Wizard's
--- orb down it (MobController, Effect "WizardOrb").
+-- strip for `windUpDuration` first, and every client flies the Shaman's
+-- orb down it (MobController, Effect "ShamanOrb").
 --
 -- config: chargeSeconds, shots, perRotation, rotationOffsetDegrees,
 -- interval, width, length, speed, damage, windUpDuration
-local ORB_SPIRAL_EFFECT = "WizardOrb"
+local ORB_SPIRAL_EFFECT = "ShamanOrb"
 -- How far from his middle each lane starts, and how close to an orb's
 -- middle (along its lane) a player must be for it to hit.
 local ORB_SPIRAL_START_STUDS = 2
@@ -2126,7 +2180,7 @@ local ORB_SPIRAL_WALL_RAY_HEIGHT_STUDS = 3
 local ORB_SPIRAL_MIN_LENGTH_STUDS = 4
 -- ITS SOUNDS (2026-12-03). A wind that fades in over the charge, holds
 -- through the cast and fades out when the last orb has left; and the
--- Wizard's cast sound on every orb, quieter than a mob sound is (twenty
+-- Shaman's cast sound on every orb, quieter than a mob sound is (twenty
 -- a second).
 local ORB_SPIRAL_WIND_SOUND_ID = 138164652526396
 local ORB_SPIRAL_WIND_VOLUME = 0.5
@@ -2196,7 +2250,7 @@ function MobService.RunOrbSpiral(self: typeof(MobService), mobModel: Model, conf
 		local angle = baseAngle + index * step + math.floor(index / config.perRotation) * offset
 		local direction = Vector3.new(math.sin(angle), 0, math.cos(angle))
 		local from = ground + direction * ORB_SPIRAL_START_STUDS
-		-- IT FLIES UNTIL A WALL, as the Wizard's orb does (2026-12-03; it
+		-- IT FLIES UNTIL A WALL, as the Shaman's orb does (2026-12-03; it
 		-- vanished 45 studs out before): `length` is only the furthest it may
 		-- go where nothing stops it.
 		local length: number = config.length
@@ -2250,7 +2304,7 @@ end
 
 -- SPIRIT ORB: his gimmick, and the lesson of this boss: to live through a
 -- hit that takes the whole room, stand in the safe zone. He goes to the
--- arena's centre, untargetable, and the whole floor fills as a hit over
+-- arena's centre, and the whole floor fills as a hit over
 -- `chargeSeconds`. SAFE ZONES appear only now (nothing to camp between
 -- casts): one per living player, up to `maxZones`, `safeRadius` wide, at
 -- random spots at least `minFromCentre` from him and apart from each other.
@@ -2258,6 +2312,14 @@ end
 -- `damageFraction` of their maximum health (as fixed damage: armour and
 -- reductions do not soften it), or dies when `lethal`. A dodge roll does not
 -- save them: only the zone does.
+--
+-- HE CAN BE HIT THROUGHOUT (2026-12-04, the user's call; untargetable for
+-- the whole move before). KILLED WHILE HE CHARGES, the move is called off
+-- at once and nobody is hit: the orb shrinks away, both streams and the
+-- charge's sound stop, the floor and the safe zones fade on every client
+-- (MobController, on AttackInterrupted) and the turned contrast eases
+-- back without its flash (CameraShakeController, on the cleared
+-- attributes).
 --
 -- config: chargeSeconds, safeRadius, maxZones, minFromCentre, arenaInset,
 -- damageFraction?, lethal?, hitFrameDuration
@@ -2278,9 +2340,7 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 			or mobModel:GetAttribute(Attributes.Jailed) == true
 	end
 
-	-- To the centre: fade out, move, fade in, untargetable throughout.
-	local InvulnerabilityService = require(ServerScriptService.Services.InvulnerabilityService) :: any
-	local window = InvulnerabilityService:OpenWindow(mobModel, "Cutscene")
+	-- To the centre: fade out, move, fade in.
 	local startGround = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
 	local rootHeight = root.Position.Y - startGround.Y
 	-- He leaves as the Runic Executioner does for his Mist Ambush
@@ -2291,10 +2351,8 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 		playSoundAt(soundId, root.Position, nil, true)
 	end
 	Combat.MobFade.FireAll({ Mob = mobModel, Phase = "Out", Duration = SPIRIT_ORB_FADE_SECONDS })
-	GameClock.Wait(SPIRIT_ORB_FADE_SECONDS)
-	if cancelled() then
+	if not waitUnless(SPIRIT_ORB_FADE_SECONDS, cancelled) then
 		Combat.MobFade.FireAll({ Mob = mobModel, Phase = "In", Duration = SPIRIT_ORB_FADE_SECONDS })
-		InvulnerabilityService:CloseWindow(window)
 		return
 	end
 	mobModel:PivotTo(arenaCFrame + Vector3.new(0, rootHeight, 0))
@@ -2389,7 +2447,11 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 	-- The charge: the stream on the floor round him, and the orb growing
 	-- over him with its own stream on it (see SPIRIT_ORB_CHARGE_*).
 	local floorCentre = arenaCFrame.Position
-	playSoundAt(SPIRIT_ORB_CHARGE_SOUND_ID, floorCentre + Vector3.new(0, rootHeight, 0), SPIRIT_ORB_CHARGE_SOUND_SPEED)
+	local chargeSound = playSoundAt(
+		SPIRIT_ORB_CHARGE_SOUND_ID,
+		floorCentre + Vector3.new(0, rootHeight, 0),
+		SPIRIT_ORB_CHARGE_SOUND_SPEED
+	)
 	workspace:SetAttribute(SPIRIT_ORB_CHARGE_START_ATTRIBUTE, startedAt)
 	workspace:SetAttribute(SPIRIT_ORB_CHARGE_END_ATTRIBUTE, startedAt + chargeSeconds)
 	local orbCentre = floorCentre + Vector3.new(0, rootHeight + SPIRIT_ORB_HEIGHT_STUDS, 0)
@@ -2421,11 +2483,24 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 		Size = Vector3.one * SPIRIT_ORB_FULL_STUDS,
 	}):Play()
 
-	GameClock.Wait(chargeSeconds)
+	local charged = waitUnless(chargeSeconds, cancelled)
 	stopFloorStream()
 	stopOrbStream()
-	orb:Destroy()
 	workspace:SetAttribute(SPIRIT_ORB_CHARGE_END_ATTRIBUTE, nil)
+	if not charged then
+		-- CALLED OFF (he died, or was otherwise interrupted, mid-charge): the
+		-- orb shrinks away and its sound fades with it; nothing goes off.
+		local away = TweenInfo.new(SPIRIT_ORB_CANCEL_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		GameClock.Tween(orb, away, { Size = Vector3.one * 0.1, Transparency = 1 }):Play()
+		GameClock.Tween(chargeSound, away, { Volume = 0 }):Play()
+		GameClock.Debris(orb, SPIRIT_ORB_CANCEL_SECONDS)
+		GameClock.Delay(SPIRIT_ORB_CANCEL_SECONDS, function()
+			chargeSound:Stop()
+		end)
+		return
+	end
+	orb:Destroy()
+	chargeSound.Volume = SPIRIT_ORB_EXPLOSION_VOLUME
 	if not cancelled() then
 		-- The blast (GameAssets.VFX.Ninetails.SpiritBomb, 2026-12-03): he
 		-- throws the orb down at his feet, so it goes off ON THE FLOOR at the
@@ -2457,6 +2532,15 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 				cameraShakeService:Shake(player, SPIRIT_ORB_BLAST_SHAKE)
 			end
 		end
+		local timeScaleService = Blitz.OptionalService("TimeScaleService")
+		if timeScaleService then
+			timeScaleService:Slow(
+				SPIRIT_ORB_FREEZE_SCALE,
+				SPIRIT_ORB_FREEZE_HOLD_SECONDS,
+				SPIRIT_ORB_FREEZE_OUT_SECONDS,
+				0
+			)
+		end
 		for _, alive in alivePlayers() do
 			local sheltered = false
 			for _, zone in zones do
@@ -2471,8 +2555,7 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 			end
 		end
 	end
-	GameClock.Wait(hitFrame)
-	InvulnerabilityService:CloseWindow(window)
+	waitUnless(hitFrame, cancelled)
 end
 
 --[ Ranged attack pipeline ]--

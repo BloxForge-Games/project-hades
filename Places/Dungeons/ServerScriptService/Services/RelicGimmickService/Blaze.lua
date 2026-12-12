@@ -11,6 +11,10 @@
 	                        deals a share of the swing's damage as MELEE
 	                        weapon damage (crits, weapon relics, on-hit
 	                        statuses), more to Burning enemies.
+	  Phoenix Pet           THE BLAZE PET (2026-12-07, vaulted): a rigged phoenix
+	                        follows its owner; a melee hit on an enemy, once
+	                        every 3 s, makes it burst into flames around
+	                        the owner (onMeleeHit).
 	  Phoenix               INFERNO CLEAVE (2026-11-01): a CRITICAL
 	                        STRIKE erupts in fire around its target,
 	                        dealing the whole hit again to the nearest few
@@ -54,8 +58,12 @@ local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 local FLAME_SWORD = RelicNames["Dragon's Flame Sword"]
 local BO_STAFF = RelicNames["Flaming Bo Staff"]
--- Berserker's Claymore until 2026-11-05, now Phoenix (same effect).
-local CLAYMORE = RelicNames.Phoenix
+-- Berserker's Claymore (named Phoenix 2026-11-05 to 2026-12-08).
+local CLAYMORE = RelicNames["Berserker's Claymore"]
+-- The Blaze pet (2026-12-07, vaulted).
+local PHOENIX_PET = RelicNames["Phoenix Pet"]
+-- The pet is up while held: each tick keeps the clients' bird this long.
+local PHOENIX_KEEPALIVE_SECONDS = 2
 local PHOENIX = RelicNames["Phoenix Dash"]
 local RONIN = RelicNames["Flame Ronin Katana"]
 local RED_LASER = RelicNames["Red Laser Scythe"]
@@ -91,6 +99,8 @@ local swingCounts: { [Player]: number } = {}
 -- Nil: not yet, so the next swing does.
 local boStaffLastBurst: { [Player]: number } = {}
 local lastCleave: { [Player]: number } = {}
+-- The Phoenix: when each owner's bird last burst (GameClock.Now).
+local phoenixLastBurst: { [Player]: number } = {}
 local nextSwingSpeedPoll = 0
 
 --[ Flame Wave ]--
@@ -134,7 +144,7 @@ local function boStaffBurst(player: Player, swingDamage: number)
 		return
 	end
 	local center = root.Position
-	local radius = helpers.data(BO_STAFF, "burstRadius", 7)
+	local radius = helpers.data(BO_STAFF, "burstRadius", 9)
 	helpers.fx("BoStaffBurst", center, nil, radius, nil, player)
 	helpers.hitBreakables(player, center, radius)
 	-- A REAL guaranteed crit (audit 2026-11-28): DamageService's forced
@@ -224,6 +234,15 @@ end
 -- picked up, or after a respawn cleared the glows), and one that was
 -- dropped loses it.
 function Blaze.onTick(player: Player)
+	-- The Phoenix is up for as long as the relic is held.
+	if helpers.owns(player, PHOENIX_PET) then
+		local petRoot = getRoot.fromPlayer(player)
+		if petRoot then
+			helpers.fx("PhoenixSummon", petRoot.Position, nil, nil, PHOENIX_KEEPALIVE_SECONDS, player)
+		end
+	else
+		phoenixLastBurst[player] = nil
+	end
 	if helpers.owns(player, BO_STAFF) then
 		if boStaffReady(player) then
 			relicTriggers.set(player, BO_STAFF, true)
@@ -307,6 +326,39 @@ local function cleave(player: Player, model: Model, damage: number)
 	for hit = 2, hits do
 		GameClock.Delay(hitInterval * (hit - 1), hitOnce)
 	end
+end
+
+--[ Phoenix: the Blaze pet ]--
+
+-- A MELEE hit on an enemy (MeleeWeapon, once per mob a swing damages),
+-- once every everySeconds: the Phoenix bursts into flames. Every enemy
+-- within burstRadius of the owner (the bird flies at their shoulder)
+-- takes damageFraction of the hit on the relic lane and Burns. The
+-- clients draw the burst on the bird itself (PhoenixPetBurst).
+function Blaze.onMeleeHit(player: Player, _model: Model, damage: number)
+	if damage <= 0 or not helpers.owns(player, PHOENIX_PET) then
+		return
+	end
+	local now = GameClock.Now()
+	local last = phoenixLastBurst[player]
+	if last and now - last < helpers.data(PHOENIX_PET, "everySeconds", 3) then
+		return
+	end
+	local root = getRoot.fromPlayer(player)
+	if not root then
+		return
+	end
+	phoenixLastBurst[player] = now
+	local center = root.Position
+	local radius = helpers.data(PHOENIX_PET, "burstRadius", 10)
+	local burst = damage * helpers.data(PHOENIX_PET, "damageFraction", 0.8)
+	helpers.fx("PhoenixPetBurst", center, nil, radius, nil, player)
+	helpers.hitBreakables(player, center, radius)
+	local statusService = helpers.statusService()
+	forEachEnemyInRadius(center, radius, function(model: Model, humanoid: Humanoid)
+		helpers.takeDamage(player, humanoid, burst, false, false, nil, true)
+		statusService:ApplyStatus(player, model, StatusConditions.Burn)
+	end)
 end
 
 --[ Flame Ronin Katana: Detonate ]--
@@ -396,6 +448,7 @@ function Blaze.onPlayerRemoved(player: Player)
 	swingCounts[player] = nil
 	boStaffLastBurst[player] = nil
 	lastCleave[player] = nil
+	phoenixLastBurst[player] = nil
 end
 
 return Blaze

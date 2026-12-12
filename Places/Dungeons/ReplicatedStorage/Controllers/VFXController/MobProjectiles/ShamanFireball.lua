@@ -1,14 +1,14 @@
 --!strict
 --[[
-	Module: VFXController/MobProjectiles/WizardFireball.lua
+	Module: VFXController/MobProjectiles/ShamanFireball.lua
 	Description:
-	Client-side fireball projectile for Wizard mobs. Mirrors the
+	Client-side fireball projectile for Shaman mobs. Mirrors the
 	FireBlast.lua pattern (task.wait loop + GetPartBoundsInRadius
 	overlap check) but inverted: the LOCAL player (when targeted) is
 	the one who reports the impact, instead of the casting player.
 
 	Asset contract:
-	  ReplicatedStorage.GameAssets.VFX.WizardFireball/
+	  ReplicatedStorage.GameAssets.VFX.ShamanFireball/
 	    .Projectile     → Model with PrimaryPart, the flying body
 	    .ExplosionFX    → Model with attachment + ParticleEmitters
 
@@ -49,7 +49,7 @@ local TICK_INTERVAL = 0.01
 -- still fire inside this window — only the "anything in workspace
 -- triggers an impact" branch is suppressed.
 --
--- Why this exists: the casting wizard has `hipHeight = 0.35`, putting
+-- Why this exists: the casting shaman has `hipHeight = 0.35`, putting
 -- the HRP (and therefore the muzzle, which is `HRP * CFrame.new(0,0,-2)`)
 -- at roughly Y = 1.35 above the floor. The hit-detection sphere
 -- (radius = attack.hitRadius, typically 2) extends down to Y ≈ -0.65,
@@ -60,7 +60,7 @@ local TICK_INTERVAL = 0.01
 -- projectile dies. From farther away the player isn't in the overlap,
 -- so the iteration order doesn't matter as much in practice.
 --
--- 5 studs gives the projectile time to clear the wizard's body + the
+-- 5 studs gives the projectile time to clear the shaman's body + the
 -- floor immediately under them. After that distance the projectile is
 -- airborne and wall hits resume normally — so a real wall in the
 -- middle of the room still stops the fireball as expected.
@@ -79,19 +79,19 @@ return function(
 	-- back to the mob that fired it. It hits no player and no Shadow Clone,
 	-- flies its lifetime (the trip to the mob) and is tinted like the mark.
 	local reflected = attackConfig.reflected == true
-	local vfxFolder = ReplicatedStorage.GameAssets.VFX:FindFirstChild("WizardFireball")
+	local vfxFolder = ReplicatedStorage.GameAssets.VFX:FindFirstChild("ShamanFireball")
 	if not vfxFolder then
-		warn("[WizardFireball] Missing ReplicatedStorage.GameAssets.VFX.WizardFireball")
+		warn("[ShamanFireball] Missing ReplicatedStorage.GameAssets.VFX.ShamanFireball")
 		return
 	end
 	local projectileTemplate = vfxFolder:FindFirstChild("Projectile")
 	if not projectileTemplate then
-		warn("[WizardFireball] Missing .Projectile child under GameAssets.VFX.WizardFireball")
+		warn("[ShamanFireball] Missing .Projectile child under GameAssets.VFX.ShamanFireball")
 		return
 	end
 
 	-- Clone + place the projectile at the muzzle, facing the target.
-	-- Flatten the aim vector to the muzzle's Y plane: the wizard only
+	-- Flatten the aim vector to the muzzle's Y plane: the shaman only
 	-- rotates horizontally to face the player, and the fireball flies
 	-- straight out of their chest in a level line. Without this flatten
 	-- the projectile angles downward (or up) toward the player's
@@ -171,7 +171,7 @@ return function(
 	--
 	-- A segment cast can only report geometry the projectile actually flew
 	-- INTO, so flying over a floor or past a wall is free. It also makes
-	-- MUZZLE_CLEARANCE unnecessary for walls — the old floor-under-the-wizard
+	-- MUZZLE_CLEARANCE unnecessary for walls — the old floor-under-the-shaman
 	-- false positive can't happen through a level cast.
 	local dungeonRooms = workspace.IgnoreInstances.Map.DungeonRooms
 	local wallParams = RaycastParams.new()
@@ -267,7 +267,7 @@ return function(
 		-- WALL check: cast across the segment actually travelled this tick,
 		-- so geometry is only a hit if the projectile flew INTO it. Walls
 		-- are still suppressed inside MUZZLE_CLEARANCE_DISTANCE — the
-		-- wizard's low hipHeight can put the segment's first steps clipping
+		-- shaman's low hipHeight can put the segment's first steps clipping
 		-- the floor right under it.
 		local insideMuzzleClearance = (projectilePosition - muzzlePosition).Magnitude < MUZZLE_CLEARANCE_DISTANCE
 		if not insideMuzzleClearance then

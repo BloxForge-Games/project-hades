@@ -153,7 +153,7 @@ end
 
 -- The relics the 1 Hz incremental tick exists for. Owning any of them puts
 -- a player in _incrementalOwners; owning none keeps the tick idle.
-local INCREMENTAL_RELICS: { string } = { RelicNames["Summer Fireworks"], RelicNames["Ghost Dragon"] }
+local INCREMENTAL_RELICS: { string } = { RelicNames["Summer Fireworks"], RelicNames.Phoenix }
 
 -- Relics whose callback must NOT be pre-resolved into a snapshot: Ghost
 -- Dragon's callback builds its rig as a side effect (the health-reading
@@ -161,7 +161,7 @@ local INCREMENTAL_RELICS: { string } = { RelicNames["Summer Fireworks"], RelicNa
 -- relic is treated the same way — those callbacks are pickup side
 -- effects, not values.)
 local LIVE_EFFECT_RELICS: { [string]: boolean } = {
-	[RelicNames["Ghost Dragon"]] = true,
+	[RelicNames.Phoenix] = true,
 }
 
 --[ Properties ]--
@@ -209,7 +209,7 @@ function RelicService._fireworks(self: typeof(RelicService), userId: number)
 	end
 
 	local fireworkCount = self:GetSpecificRelicRegistry(player, RelicNames["Summer Fireworks"])
-	local ghostDragonCount = self:GetSpecificRelicRegistry(player, RelicNames["Ghost Dragon"])
+	local ghostDragonCount = self:GetSpecificRelicRegistry(player, RelicNames.Phoenix)
 
 	if
 		fireworkCount ~= 0 and (self._incrementalRegistry[userId] % RelicData["Summer Fireworks"].data.interval == 0)
@@ -228,11 +228,11 @@ function RelicService._fireworks(self: typeof(RelicService), userId: number)
 
 	if
 		ghostDragonCount ~= 0
-		and self._incrementalRegistry[userId] % RelicData["Ghost Dragon"].data.minInterval == 0
+		and self._incrementalRegistry[userId] % RelicData[RelicNames.Phoenix].data.minInterval == 0
 	then
 		local ghostDragon: any = GhostDragon.new(
 			player,
-			self:GetSpecificRelicRegistry(player, RelicNames["Ghost Dragon"]),
+			self:GetSpecificRelicRegistry(player, RelicNames.Phoenix),
 			self,
 			VFXService,
 			IgnoreListService
@@ -704,7 +704,7 @@ function RelicService.RemoveRelicsRegistry(self: typeof(RelicService), player: P
 		-- _cleanupGhostDragon) and was only torn down on respawn / leave,
 		-- so losing the relic silenced the damage but left the dragon
 		-- circling. Gone with the last stack.
-		if relic == RelicNames["Ghost Dragon"] then
+		if relic == RelicNames.Phoenix then
 			self:_cleanupGhostDragon(player.UserId)
 		end
 	end
@@ -1024,7 +1024,11 @@ function RelicService.ApplyRelicFortune(
 		return weights
 	end
 	local epicPoints, legendaryPoints = armorEnchantments:GetRelicFortune(player)
-	local rare = weights[ItemRarity.Rare] or 0
+	-- What the points are taken from: Common first, then Rare (2026-12-04,
+	-- with the Common relic tier; Rare alone before). `rare` is the two
+	-- together.
+	local common = weights[ItemRarity.Common] or 0
+	local rare = common + (weights[ItemRarity.Rare] or 0)
 	if rare <= 0 or (epicPoints <= 0 and legendaryPoints <= 0) then
 		return weights
 	end
@@ -1044,24 +1048,33 @@ function RelicService.ApplyRelicFortune(
 		legendaryAdd *= scale
 	end
 	local shifted = table.clone(weights)
-	shifted[ItemRarity.Rare] = math.max(rare - epicAdd - legendaryAdd, 0)
+	local taken = epicAdd + legendaryAdd
+	local fromCommon = math.min(common, taken)
+	if common > 0 then
+		shifted[ItemRarity.Common] = common - fromCommon
+	end
+	if weights[ItemRarity.Rare] then
+		shifted[ItemRarity.Rare] = math.max(weights[ItemRarity.Rare] - (taken - fromCommon), 0)
+	end
 	shifted[ItemRarity.Epic] = (shifted[ItemRarity.Epic] or 0) + epicAdd
 	shifted[ItemRarity.Legendary] = (shifted[ItemRarity.Legendary] or 0) + legendaryAdd
 	return shifted
 end
 
--- Rolls ONE relic for an offer slot (2026-10-31, GDD.md "Relics"):
+-- Rolls ONE relic for an offer slot (GDD.md "Relics"):
 --   1. Drop candidates the player cannot be offered (IsRelicRollEligible:
 --      retired, or a C relic of a tree they hold nothing of).
---   2. Draw a TREE UNIFORMLY among those with an eligible candidate (one
---      ticket each, so Neutral's larger pool never crowds the elements).
---      No lean toward what the owner holds (2026-11-08; TreeAffinity
---      before).
---   3. Roll a RARITY from the run-stage table within that tree, shifted by
---      the owner's Fortune armor (ApplyRelicFortune).
---   4. Pick UNIFORMLY from that bucket.
--- No pity, keystone or combo weighting: every offerable card of a rarity
--- in the drawn tree is equally likely.
+--   2. Roll a RARITY from the run-stage table, shifted by the owner's
+--      Fortune armor (ApplyRelicFortune), over the rarities that still
+--      have a candidate.
+--   3. Pick UNIFORMLY among EVERY offerable card of that rarity.
+-- NO TREE IS DRAWN (2026-12-04, the user's call: "relics should be random
+-- at ALL times"). From 2026-10-31 a tree was drawn first, one ticket
+-- each, and the rarity rolled inside it: that made a card in a small tree
+-- far likelier than one in a large tree (Neutral's seventeen shared one
+-- ticket; an element tree's five had a ticket to themselves). Now a
+-- card's chance depends on its rarity alone. No pity, keystone, combo or
+-- tree weighting of any kind.
 --
 --   `availableRelics`  caller's candidate list (already ownership- and
 --                      duplicate-filtered -- RelicMachine owns those rules).
@@ -1081,11 +1094,11 @@ function RelicService.RollRandomRelicFromPool(
 		return nil, nil
 	end
 
-	-- Bucket the offerable pool by tree, then rarity. Filtering BEFORE the
-	-- draws matters: a tree or rarity whose every candidate is gated must
-	-- not stay in the plan.
-	local byTree: { [string]: { [string]: { string } } } = {}
-	local trees: { string } = {}
+	-- Bucket the offerable pool by rarity. Filtering BEFORE the draw
+	-- matters: a rarity whose every candidate is gated must not stay in the
+	-- plan.
+	local poolByRarity: { [string]: { string } } = {}
+	local offerable = 0
 	for _, relicName in availableRelics do
 		local data = RelicData[relicName]
 		if not data or not self:IsRelicRollEligible(relicName, nil, ownerPlayer) then
@@ -1094,24 +1107,13 @@ function RelicService.RollRandomRelicFromPool(
 		if weights and not (weights[data.rarity] and weights[data.rarity] > 0) then
 			continue
 		end
-		local tree = data.tree or ElementTrees.Neutral
-		local byRarity = byTree[tree]
-		if not byRarity then
-			byRarity = {}
-			byTree[tree] = byRarity
-			table.insert(trees, tree)
-		end
-		byRarity[data.rarity] = byRarity[data.rarity] or {}
-		table.insert(byRarity[data.rarity], relicName)
+		poolByRarity[data.rarity] = poolByRarity[data.rarity] or {}
+		table.insert(poolByRarity[data.rarity], relicName)
+		offerable += 1
 	end
-	if #trees == 0 then
+	if offerable == 0 then
 		return nil, nil
 	end
-
-	-- The tree draw: flat, one ticket per tree with a candidate left
-	-- (2026-11-08: no lean toward the trees the owner holds).
-	local chosenTree = trees[math.random(1, #trees)]
-	local poolByRarity = byTree[chosenTree]
 
 	-- The rarity: the caller's table or the run-stage one
 	-- (RelicRollConfig), shifted by the owner's Fortune armor.
