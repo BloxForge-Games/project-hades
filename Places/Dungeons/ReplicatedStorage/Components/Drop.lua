@@ -141,10 +141,8 @@ local function finishWithTrail(model: Model)
 	for _, descendant in model:GetDescendants() do
 		if descendant:IsA("BasePart") then
 			descendant.LocalTransparencyModifier = 1
-		elseif descendant:IsA("BillboardGui") then
-			descendant.Enabled = false
-		elseif descendant:IsA("ParticleEmitter") then
-			descendant.Enabled = false
+		elseif descendant:IsA("BillboardGui") or descendant:IsA("ParticleEmitter") then
+			(descendant :: any).Enabled = false
 		end
 	end
 	GameClock.Debris(model, TRAIL_LIFETIME + 0.05)
