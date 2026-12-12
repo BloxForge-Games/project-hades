@@ -691,7 +691,7 @@ function LifeController.Start(self: typeof(LifeController))
 			-- Game Over overlay (title, subtitle, bar) can go without being
 			-- seen. Its gameOver pulse never self-clears (it assumes a
 			-- teleport), so without this the spectating player sat under
-			-- "Eternal Damnation" the whole time -- and the pulse latch
+			-- "Game Over" the whole time -- and the pulse latch
 			-- stayed set, which also swallowed the real wipe screen later.
 			if GameOverGradientInterfaceController then
 				GameOverGradientInterfaceController.Signals.OnClearGradient:Fire()

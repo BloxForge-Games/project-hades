@@ -315,7 +315,10 @@ local function weldPiece(piece: Model, attachmentName: string, target: Instance?
 end
 
 -- Shows every part of a weapon copy (a drawn copy may be hidden while its
--- owner holds the bow), as the loadout's own "visible" does.
+-- owner holds the bow), as the loadout's own "visible" does: its emitters
+-- on AND locked to their part (2026-12-09: a plain asset copy, or one
+-- taken while the owner's was hidden, kept LockedToPart off, so its
+-- particles trailed behind the clone's blade where the player's ride it).
 local function showWeapon(weapon: Model)
 	for _, item in weapon:GetDescendants() do
 		if item:IsA("BasePart") then
@@ -328,6 +331,7 @@ local function showWeapon(weapon: Model)
 				item.Transparency = 0
 			end
 		elseif item:IsA("ParticleEmitter") and not item:HasTag("AlwaysOff") then
+			item.LockedToPart = true
 			item.Enabled = true
 		end
 	end

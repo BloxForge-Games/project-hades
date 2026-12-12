@@ -53,9 +53,8 @@
 	NOT. The four tree status rares roll their RelicData `arcaneChance`
 	on real spell hits instead of their weapon chance.
 
-	Mechatronic Spider: every application by its owner has the relic's
-	chance to ALSO apply a different random elemental status (ApplyStatus
-	wraps _applyStatusOnce for it).
+	(Mechatronic Spider's extra random status left 2026-12-07: the relic
+	fires poison arrows now, RelicGimmickService/Venom.)
 ]]
 
 --[ Roblox Services ]--
@@ -233,21 +232,6 @@ local ICE_BREAKER_DAMAGE_PER_LEVEL = 35
 -- un-gating pass; its Chill chance lives in _sumApplierChances below and
 -- its Magic Damage rider in DamageService/AuraDamage.)
 
--- Mechatronic Spider's pool: the four tree statuses (their upgrades come
--- from the redirects), and which base each status belongs to so the extra
--- one is never the status just applied.
-local SPIDER_STATUSES = {
-	StatusConditions.Burn,
-	StatusConditions.Chill,
-	StatusConditions.Poison,
-	StatusConditions.Shock,
-}
-local SPIDER_BASE_STATUS: { [string]: string } = {
-	[StatusConditions.BlackFlame] = StatusConditions.Burn,
-	[StatusConditions.NoxiousVenom] = StatusConditions.Poison,
-	[StatusConditions.CoilShocked] = StatusConditions.Shock,
-}
-
 -- Minimum gap between two plays of the SAME status sound, globally across
 -- every mob — an AoE fresh-applying one status to eight mobs in a frame
 -- would phase-stack eight identical stings without it.
@@ -273,10 +257,6 @@ StatusConditionService._sweepBuffer = {} :: { StatusRecord }
 -- visualKey is the GameAssets.Auras folder name ("Burn", "BlackFlame",
 -- "Poison", "NoxiousPoison", ...). Four burn stacks = one rig at count 4.
 StatusConditionService._visuals = {} :: { [Model]: { [string]: VisualSlot } }
-
--- [userId] = true while Mechatronic Spider's extra status is being
--- applied, so that application can never roll another.
-StatusConditionService._spiderResolving = {} :: { [number]: boolean }
 
 --[ Private Functions ]--
 
@@ -953,8 +933,6 @@ local RELIC_HIT_STATUSES: {
 -- literally nothing to a player owning no status appliers. Overseer's
 -- Short Sword inherited the role, where it can be gated properly.
 --
--- (Mechatronic Spider used to add here too; it rolls an extra status in
--- ApplyStatus now.)
 -- "Your Elemental Statuses" = the five tree statuses and their upgrades.
 -- Painted is deliberately absent: it belongs to a Neutral relic, and a
 -- Venom card should not quietly buff Magenta Paintball Gun.
@@ -1284,10 +1262,6 @@ end
 -- Returns true on a FRESH application, false on a REFRESH, nil when
 -- nothing was applied. Relic hooks split on that seam (Ice Breaker's
 -- Shatter consumes a re-Chilled target).
---
--- Mechatronic Spider: when anything was applied, its owner rolls the
--- relic's chance to also apply a random DIFFERENT elemental status. The
--- extra application runs latched, so it can never roll a third.
 function StatusConditionService:ApplyStatus(
 	sourcePlayer: Player,
 	targetModel: Model,
@@ -1309,7 +1283,6 @@ function StatusConditionService:ApplyStatus(
 		if gimmicks then
 			gimmicks:OnStatusApplied(sourcePlayer, targetModel, status)
 		end
-		self:_trySpiderExtraStatus(sourcePlayer, targetModel, status)
 		self:_refreshMelted(targetModel, sourcePlayer)
 		-- Medusa Head (duo, 2026-10-30): its owner's Poison, applied while
 		-- Stonebound, also Petrifies (and refreshes a Petrified already up).
@@ -1340,31 +1313,7 @@ function StatusConditionService:GetLiveStatuses(model: Model): { string }
 	return live
 end
 
-function StatusConditionService:_trySpiderExtraStatus(sourcePlayer: Player, targetModel: Model, status: string)
-	if not sourcePlayer or not RelicService or self._spiderResolving[sourcePlayer.UserId] then
-		return
-	end
-	if (RelicService:GetSpecificRelicRegistry(sourcePlayer, RelicNames["Mechatronic Spider"]) or 0) <= 0 then
-		return
-	end
-	local chance = RelicService:GetRelicEffect(sourcePlayer, RelicNames["Mechatronic Spider"]) or 0
-	if math.random() > chance then
-		return
-	end
-	local base = SPIDER_BASE_STATUS[status] or status
-	local choices = {}
-	for _, candidate in SPIDER_STATUSES do
-		if candidate ~= base then
-			table.insert(choices, candidate)
-		end
-	end
-	local extra = choices[math.random(#choices)]
-	self._spiderResolving[sourcePlayer.UserId] = true
-	self:_applyStatusOnce(sourcePlayer, targetModel, extra)
-	self._spiderResolving[sourcePlayer.UserId] = nil
-end
-
--- One application, without Mechatronic Spider's roll (see ApplyStatus).
+-- One application, without ApplyStatus's riders.
 function StatusConditionService:_applyStatusOnce(
 	sourcePlayer: Player,
 	targetModel: Model,

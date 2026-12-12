@@ -158,6 +158,7 @@ local FORGE_OFFER_COUNT = 3
 -- The Forge's rarity ladder: a reforge never rolls below the sacrificed
 -- relic's rung (_onReforgeRelic).
 local FORGE_RARITY_RANK: { [string]: number } = {
+	[ItemRarity.Common] = 0, -- 2026-12-04, with the Common relic tier
 	[ItemRarity.Rare] = 1,
 	[ItemRarity.Epic] = 2,
 	[ItemRarity.Legendary] = 3,
@@ -170,8 +171,10 @@ local MERCHANT_STOCK_SIZE = 5
 -- rest off the vending table with Legendary removed). ~23% of shops
 -- carry a Legendary, ~23% a Duo, ~2% both. Only rarities with stock
 -- left are weighed (see _stockForRoom).
+-- 2026-12-04: Rare's 75 is 30 Common and 45 Rare (the Common relic tier).
 local MERCHANT_RARITY_WEIGHTS: { [string]: number } = {
-	[ItemRarity.Rare] = 75,
+	[ItemRarity.Common] = 30,
+	[ItemRarity.Rare] = 45,
 	[ItemRarity.Epic] = 15,
 	[ItemRarity.Legendary] = 5,
 	[ItemRarity.Duo] = 5,
@@ -184,6 +187,7 @@ local MERCHANT_RARITY_WEIGHTS: { [string]: number } = {
 -- lets a run pay past three quarters of either, so a buy that would is
 -- refused.
 local BUY_PRICES = {
+	[ItemRarity.Common] = 0.10, -- 2026-12-04, with the Common relic tier
 	[ItemRarity.Rare] = 0.15,
 	[ItemRarity.Epic] = 0.20,
 	[ItemRarity.Legendary] = 0.25,

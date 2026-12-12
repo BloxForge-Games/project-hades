@@ -61,6 +61,10 @@ local ROOM_BOUND_ATTRIBUTE = "RoomBound"
 -- walking back for. The clearing kill's own coins spawn a moment AFTER the
 -- signal, so a drop that appears within VACUUM_LATE_SECONDS of a clear is
 -- stamped as well.
+-- OFF since 2026-12-08 (the user's call): a room clear no longer collects
+-- the floor's currency; only Pot Of Gold collects from anywhere. Kept as a
+-- switch.
+local VACUUM_ENABLED = false
 local VACUUM_ATTRIBUTE = "Vacuum"
 local VACUUM_LATE_SECONDS = 3
 local VACUUM_TYPES: { [string]: boolean } = {
@@ -190,7 +194,9 @@ function Drop:Start()
 		armFade(DESTROY_DELAY)
 	end
 
-	local vacuumService = if VACUUM_TYPES[self._dropType] then Blitz.OptionalService("DungeonService") else nil
+	local vacuumService = if VACUUM_ENABLED and VACUUM_TYPES[self._dropType]
+		then Blitz.OptionalService("DungeonService")
+		else nil
 	if vacuumService then
 		watchClears(vacuumService)
 		if os.clock() - lastClearAt <= VACUUM_LATE_SECONDS then

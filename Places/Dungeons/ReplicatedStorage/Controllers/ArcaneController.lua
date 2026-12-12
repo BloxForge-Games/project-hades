@@ -9,6 +9,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 --[ Exports & Types & Defaults ]--
 
@@ -108,6 +109,11 @@ local ArcaneController = {
 function ArcaneController.GetEffectiveManaCost(_self: typeof(ArcaneController), vfxName: string): number
 	local arcaneIndexData = ArcaneData[vfxName]
 	if not arcaneIndexData then
+		return 0
+	end
+
+	-- Studio test sessions cast for free (mirrors VFXService).
+	if RunService:IsStudio() then
 		return 0
 	end
 
@@ -231,6 +237,10 @@ function ArcaneController.CastArcane(self: typeof(ArcaneController), equipSlot: 
 	-- Korblox Mage Staff's free cast leaves no cooldown (the server mirrors
 	-- this in VFXService._onCastRequested).
 	if Players.LocalPlayer:GetAttribute("NextSpellFree") == true then
+		newCooldown = 0
+	end
+	-- Studio test sessions have no cooldowns (the server mirrors this).
+	if RunService:IsStudio() then
 		newCooldown = 0
 	end
 

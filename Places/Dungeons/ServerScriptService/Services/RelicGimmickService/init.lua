@@ -47,6 +47,12 @@
 	  dodges
 	      DodgeService.OnDodgeStarted / OnDodgeLanded, subscribed here; a
 	      tree module gets (player, from, to) once the dodge lands.
+	  OnTakedown(player, model, position, lastHitKind)
+	      MobDeath.RunTakedownRewards, once per player with a takedown (a
+	      kill or an assist) on a mob, while its statuses are still on it;
+	      lastHitKind is that player's last hit on it ("Melee", "Ranged",
+	      "Arcane" or nil; 2026-12-07, the Korblox Spell Book and the Space
+	      Sandwich, Leland the Lolturtle's since 2026-12-08).
 	  OnPerfectDodge(player)
 	      RelicService.OnPlayerPerfectDodged, every Perfect Dodge
 	      (2026-11-01; the Katana's prime).
@@ -94,13 +100,15 @@ type TreeModule = {
 	onDodgeStart: ((player: Player) -> ())?,
 	onPerfectDodge: ((player: Player) -> ())?,
 	onSpellCast: ((player: Player, vfxName: string, castCFrame: CFrame?) -> ())?,
-	onSpellHit: ((player: Player, vfxName: string, model: Model, hitAt: Vector3?) -> ())?,
+	onSpellHit: ((player: Player, vfxName: string, model: Model, hitAt: Vector3?, impactAt: (Vector3 | false)?) -> ())?,
 	onStatusTick: ((player: Player, model: Model, status: string) -> ())?,
 	onStatusApplied: ((player: Player, model: Model, status: string) -> ())?,
 	onCrit: ((player: Player, model: Model, isMelee: boolean, dealt: number, isRanged: boolean) -> ())?,
 	onRangedHit: ((player: Player, model: Model, dealt: number, wasCrit: boolean) -> ())?,
+	onTakedown: ((player: Player, model: Model, position: Vector3, lastHitKind: string?) -> ())?,
 	onRangedFire: ((player: Player, origin: Vector3, direction: Vector3, weaponName: string) -> ())?,
 	shotTint: ((player: Player) -> string?)?,
+	shotOnLand: ((player: Player) -> ((position: Vector3, target: Model?, damage: number, normal: Vector3?) -> ())?)?,
 	onWeaponStowed: ((player: Player, lane: RelicTriggerData.Lane) -> ())?,
 	onAttackHit: ((player: Player, model: Model, isMagic: boolean, fromGimmick: boolean) -> ())?,
 	onHeartbeat: ((now: number) -> ())?,
@@ -166,13 +174,15 @@ function RelicGimmickService.OnSpellHit(
 	player: Player,
 	vfxName: string,
 	model: Model,
-	hitAt: Vector3?
+	hitAt: Vector3?,
+	impactAt: (Vector3 | false)?
 )
 	-- `hitAt`: where the mob stood as the spell struck (the hit may have
-	-- killed it and taken its body away).
+	-- killed it and taken its body away). `impactAt`: where the spell itself
+	-- landed (VFXService._spellHit), or false for a hit that is not its impact.
 	for _, tree in self._trees do
 		if tree.onSpellHit then
-			tree.onSpellHit(player, vfxName, model, hitAt)
+			tree.onSpellHit(player, vfxName, model, hitAt, impactAt)
 		end
 	end
 end
@@ -218,6 +228,21 @@ function RelicGimmickService.OnCrit(
 	end
 end
 
+-- A takedown (see OnTakedown in the header).
+function RelicGimmickService.OnTakedown(
+	self: typeof(RelicGimmickService),
+	player: Player,
+	model: Model,
+	position: Vector3,
+	lastHitKind: string?
+)
+	for _, tree in self._trees do
+		if tree.onTakedown then
+			tree.onTakedown(player, model, position, lastHitKind)
+		end
+	end
+end
+
 function RelicGimmickService.OnRangedHit(
 	self: typeof(RelicGimmickService),
 	player: Player,
@@ -255,6 +280,25 @@ function RelicGimmickService.ShotTint(self: typeof(RelicGimmickService), player:
 			local tint = tree.shotTint(player)
 			if tint then
 				return tint
+			end
+		end
+	end
+	return nil
+end
+
+-- What should happen where the shot OnRangedFire just counted lands, hit
+-- or miss (2026-12-07, Mechatronic Spider), from the first tree that
+-- waits on it; nil for a plain shot. ProjectileCastService calls it once
+-- with where the shot ended, the mob it hit (or nil) and its damage.
+function RelicGimmickService.ShotOnLand(
+	self: typeof(RelicGimmickService),
+	player: Player
+): ((position: Vector3, target: Model?, damage: number, normal: Vector3?) -> ())?
+	for _, tree in self._trees do
+		if tree.shotOnLand then
+			local onLand = tree.shotOnLand(player)
+			if onLand then
+				return onLand
 			end
 		end
 	end

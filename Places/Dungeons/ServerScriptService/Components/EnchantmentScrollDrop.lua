@@ -13,7 +13,7 @@
 	    Blink event is needed.
 	  * This component checks the player is alive, in reach and the owner
 	    (Attributes.OwnerId), then EnchantmentScrollService:Grant adds the
-	    scroll to the profile at once (gear banks at pickup too).
+	    scroll to the profile at once (unlike gear, which rides the Run Bag).
 	  * On a grant it stamps CollectedById and Expired, which every client
 	    watches, and destroys the model once the client fade has played.
 

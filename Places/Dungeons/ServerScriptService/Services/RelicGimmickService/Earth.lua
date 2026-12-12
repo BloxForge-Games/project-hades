@@ -73,6 +73,9 @@ local ORB_SPENT_ATTRIBUTE = "EarthOrbSpent"
 local TNT = RelicNames["Bundle of TNT"]
 local HORN = RelicNames["Earth Summoning Horn"]
 local GOLEM = RelicNames["Golem's Hammer"]
+-- Health and Mana back on Fractured takedowns (2026-12-07; Space
+-- Sandwich's until 2026-12-08).
+local LELAND = RelicNames["Leland the Lolturtle"]
 
 -- The character attribute carrying the bank: one letter per stored orb
 -- (ORB_LETTERS), nil when empty. EarthOrbBankController reads it.
@@ -563,6 +566,21 @@ function Earth.onTick(player: Player)
 	else
 		dropGolem(player)
 	end
+end
+
+-- LELAND THE LOLTURTLE (2026-12-08; Space Sandwich's 2026-12-07): a takedown of a FRACTURED enemy gives back
+-- healthFraction of max Health and manaFraction of max Mana. Read before
+-- MobDeath spends the Fracture on its orb roll.
+function Earth.onTakedown(player: Player, model: Model, position: Vector3, _lastHitKind: string?)
+	if not helpers.owns(player, LELAND) then
+		return
+	end
+	if not helpers.statusService():IsStatusActive(model, StatusConditions.Fractured) then
+		return
+	end
+	helpers.restoreHealth(player, helpers.data(LELAND, "healthFraction", 0.01))
+	helpers.restoreMana(player, helpers.data(LELAND, "manaFraction", 0.01))
+	helpers.fx("SandwichFeast", position, nil, nil, nil, player)
 end
 
 function Earth.onPlayerRemoved(player: Player)

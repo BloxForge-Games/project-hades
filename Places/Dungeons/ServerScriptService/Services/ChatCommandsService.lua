@@ -189,7 +189,7 @@ end
 -- a new /allcards or "/allcards stop" replaces it, ending the old one).
 local galleries: { [Player]: {} } = {}
 local GALLERY_TREE_ORDER = { "Blaze", "Frost", "Storm", "Venom", "Earth", "Neutral" }
-local GALLERY_RARITY_ORDER = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Duo", "Cursed" }
+local GALLERY_RARITY_ORDER = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Duo", "Cursed" }
 
 local function getRelicOfferService(): any
 	return (require :: any)(ServerScriptService.Services.RelicOfferService)
@@ -1111,7 +1111,7 @@ COMMANDS = {
 				local asLevel = tonumber(word)
 				local asRarity: string? = nil
 				for _, candidate in
-					{ ItemRarity.Common, ItemRarity.Uncommon, ItemRarity.Rare, ItemRarity.Epic, ItemRarity.Legendary }
+					{ ItemRarity.Common, ItemRarity.Rare, ItemRarity.Epic, ItemRarity.Legendary, ItemRarity.Mythic }
 				do
 					if string.lower(candidate) == word then
 						asRarity = candidate

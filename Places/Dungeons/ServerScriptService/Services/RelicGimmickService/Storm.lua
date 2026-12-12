@@ -66,6 +66,8 @@ local BOLT_SWORD = RelicNames["Lightning Bolt Sword"]
 local HOVERBOARD = RelicNames["Sparkle Time Hoverboard"]
 local KATANA = RelicNames.Katana
 local HORN = RelicNames["Lightning Horn of the Heavens"]
+-- A Perfect Dodge sets off a damaging Shock blast (2026-12-07).
+local SHEEP = RelicNames["Static Shock Sheep"]
 
 -- Chain Lightning: the beat between jumps (so the chain reads as
 -- travelling, enemy to enemy). Its reach is data.jumpRange.
@@ -224,10 +226,34 @@ local function thunderTrail(player: Player, from: Vector3, to: Vector3)
 	end
 end
 
+-- STATIC SHOCK SHEEP (2026-12-07; its fourth pass the same day): a
+-- Perfect Dodge sets off a blast on the dodger: every enemy within
+-- shockRadius takes a Storm bolt (damagePerLevel x level, its own crit
+-- roll, and a Shock), and the breakables there break. No Mana and no
+-- dodge refund. The clients draw it on the dodger (SheepBlast).
+local function sheepPerfectDodge(player: Player)
+	if not helpers.owns(player, SHEEP) then
+		return
+	end
+	local root = getRoot.fromPlayer(player)
+	if not root then
+		return
+	end
+	local radius = helpers.data(SHEEP, "shockRadius", 8)
+	local damage = helpers.levelDamage(player, helpers.data(SHEEP, "damagePerLevel", 20))
+	helpers.hitBreakables(player, root.Position, radius)
+	forEachEnemyInRadius(root.Position, radius, function(model: Model, humanoid: Humanoid)
+		boltHit(player, model, humanoid, damage)
+	end)
+	-- Drawn at its own size: the hit reaches past it (2026-12-08).
+	helpers.fx("SheepBlast", root.Position, nil, helpers.data(SHEEP, "vfxRadius", 6), nil, player)
+end
+
 -- A PERFECT Dodge: the Sword primes (its glint shows on both weapons until
 -- the next weapon hit chains; it never lapses). Any dodge primed it for
 -- part of 2026-11-28.
 function Storm.onPerfectDodge(player: Player)
+	sheepPerfectDodge(player)
 	if helpers.owns(player, BOLT_SWORD) then
 		swordPrimed[player] = true
 		relicTriggers.set(player, BOLT_SWORD, true)

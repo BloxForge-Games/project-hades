@@ -3,9 +3,9 @@
 	Module: RelicGimmickService/Neutral
 	Description:
 	Neutral's gimmick relics that ride the combat hooks:
-	  Midnight Sword  MANA ON HIT: a melee swing that connects, or a gun
-	                  shot that lands, restores manaFraction of the owner's
-	                  max Mana. Per hit EVENT, never per enemy: a cleave
+	  Midnight Sword  MANA ON HIT: a melee swing that connects (once per
+	                  swing, 2026-12-08), or a gun shot that lands,
+	                  restores manaFraction (2%) of the owner's max Mana. Per hit EVENT, never per enemy: a cleave
 	                  through five mobs is one restore, five bullets are
 	                  five. (Korblox Mage Staff's free cast lives in
 	                  VFXService's cast path, not here.)
@@ -35,7 +35,6 @@ local WeaponData = require(ReplicatedStorage.Submodules.Core.Shared.Data.WeaponD
 local computeWeaponDamage = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.computeWeaponDamage)
 local ArcaneService = require(ServerScriptService.Services.ArcaneService)
 local helpers = require(script.Parent.Lib.gimmickHelpers)
-local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local relicTriggers = require(script.Parent.Lib.relicTriggers)
 local relicShots = require(script.Parent.Lib.relicShots)
 
@@ -69,25 +68,36 @@ local function restoreMana(player: Player)
 	if not data or not data.maxMana or data.mana >= data.maxMana then
 		return
 	end
-	local fraction = helpers.data(MIDNIGHT, "manaFraction", 0.03)
+	local fraction = helpers.data(MIDNIGHT, "manaFraction", 0.02)
 	ArcaneService:SetPlayerArcaneData(player, math.min(data.mana + data.maxMana * fraction, data.maxMana), data.maxMana)
 end
 
 -- Once per swing that hits an ENEMY (audit 2026-11-28: it answered the
 -- swing's "connected" flag, which a pot or a crate sets too, so breaking
--- props refilled Mana). The latch makes a swing through several enemies
--- one restore.
-local MELEE_RESTORE_LATCH_SECONDS = 0.1
-local lastMeleeRestore: { [Player]: number } = {}
+-- props refilled Mana). PER CLEAVE (2026-12-08, the user's call): a hit
+-- only marks the swing; the swing's own hook (MeleeWeapon, after all its
+-- hits) restores once, however many enemies it went through. (A 0.1 s time
+-- latch did this before.)
+local meleeSwingHit: { [Player]: boolean } = {}
 
 function Neutral.onMeleeHit(player: Player, _model: Model, _damage: number)
-	local now = GameClock.Now()
-	local last = lastMeleeRestore[player]
-	if last and now - last < MELEE_RESTORE_LATCH_SECONDS then
-		return
+	meleeSwingHit[player] = true
+end
+
+function Neutral.onMeleeSwing(
+	player: Player,
+	_origin: Vector3,
+	_look: Vector3,
+	_swingDamage: number,
+	_connected: boolean,
+	_weaponType: string?,
+	_startedAt: number?,
+	_comboStep: number?
+)
+	if meleeSwingHit[player] then
+		meleeSwingHit[player] = nil
+		restoreMana(player)
 	end
-	lastMeleeRestore[player] = now
-	restoreMana(player)
 end
 
 -- Once per gun shot that lands.
@@ -179,7 +189,7 @@ function Neutral.onWeaponStowed(player: Player, lane: string)
 end
 
 function Neutral.onPlayerRemoved(player: Player)
-	lastMeleeRestore[player] = nil
+	meleeSwingHit[player] = nil
 	volleyballShots[player] = nil
 	paintballShots[player] = nil
 end

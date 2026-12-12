@@ -55,6 +55,7 @@ local ClientSettingsController = require(ReplicatedStorage.Submodules.Core.Sourc
 local Combat = require(ReplicatedStorage.Submodules.Core.Source.Network.Combat)
 local CameraShakeData = require(ReplicatedStorage.Submodules.Core.Shared.Data.CameraShakeData)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
+local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 
 --[ Types ]--
 
@@ -90,7 +91,9 @@ local TAU = math.pi * 2
 -- it holds) runs under it. When the charge ends the picture SNAPS back
 -- over CHARGE_RELEASE_SECONDS behind a white flash; cut short, it eases
 -- back without the flash. Its own ColorCorrectionEffect, so nothing
--- else's is touched.
+-- else's is touched. Since 2026-12-04 the camera also pulls back through
+-- the charge and the rumble builds (CHARGE_PULLBACK_*, CHARGE_RUMBLE_PEAK);
+-- the short freeze on the blast is the server's (MobService, TimeScaleService).
 local CHARGE_START_ATTRIBUTE = "SpiritOrbChargeStart"
 local CHARGE_END_ATTRIBUTE = "SpiritOrbChargeEnd"
 local CHARGE_EFFECT_NAME = "SpiritOrbCharge"
@@ -105,6 +108,19 @@ local CHARGE_EASE_POWER = 1.5
 local CHARGE_RELEASE_SECONDS = 0.3
 local CHARGE_FLASH_BRIGHTNESS = 0.15
 local CHARGE_RUMBLE_PRESET = "DomainAmbient"
+-- THE RUMBLE BUILDS (2026-12-04): the preset at its own strength as the
+-- charge starts, this many times it as the charge ends (0.32 studs to
+-- about 1.1, still under half the blast's own 2.4), rising faster toward
+-- the end (the alpha is raised to CHARGE_RUMBLE_EASE_POWER).
+local CHARGE_RUMBLE_PEAK = 3.5
+local CHARGE_RUMBLE_EASE_POWER = 1.6
+-- THE CAMERA PULLS BACK (2026-12-04): out to this much further away over
+-- this share of the charge, so the room, the safe zones and the orb are
+-- all in the picture; back in over CHARGE_PULLBACK_RETURN_SECONDS when it
+-- ends, a punch in on the blast (or an easy return when it is cut short).
+local CHARGE_PULLBACK_SCALE = 1.22
+local CHARGE_PULLBACK_SHARE = 0.7
+local CHARGE_PULLBACK_RETURN_SECONDS = 0.5
 local CHARGE_RUMBLE_REARM_SECONDS = 0.4
 -- A charge whose end is this far past still counts as having run out
 -- (the attribute is cleared a moment after its end, not before).
@@ -124,6 +140,10 @@ local CameraShakeController = {
 	_chargeStart = nil :: number?,
 	_chargeEnd = nil :: number?,
 	_chargeRumbleAt = 0,
+	-- What the charge multiplies its rumble by this frame (1 = as authored).
+	_chargeRumbleGain = 1,
+	-- Whether this charge has the camera pulled back.
+	_chargePulledBack = false,
 	_chargeEffect = nil :: ColorCorrectionEffect?,
 	_releaseStart = nil :: number?,
 	_releaseContrast = 0,
@@ -219,6 +239,11 @@ function CameraShakeController._update(self: typeof(CameraShakeController))
 
 	-- Per-axis frequency detuning (×1.31 / ×0.87) keeps X, Y and roll out
 	-- of phase so the motion reads as jitter, not a circular orbit.
+	-- The Spirit Orb's rumble builds through its charge (_chargeRumbleGain);
+	-- every other shake is as authored.
+	if config == (CameraShakeData :: any)[CHARGE_RUMBLE_PRESET] then
+		envelope *= self._chargeRumbleGain
+	end
 	local x = sampleAxis(elapsed, config.frequency, active.phaseX) * config.magnitude * envelope
 	local y = sampleAxis(elapsed, config.frequency * 1.31, active.phaseY) * config.magnitude * envelope
 	local roll = sampleAxis(elapsed, config.frequency * 0.87, active.phaseRoll) * config.roll * envelope
@@ -247,12 +272,15 @@ function CameraShakeController._updateCharge(self: typeof(CameraShakeController)
 		effect.Contrast = CHARGE_CONTRAST * eased
 		effect.Saturation = CHARGE_SATURATION * eased
 		effect.Brightness = 0
+		local through = math.clamp((now - chargeStart) / math.max(chargeEnd - chargeStart, 0.01), 0, 1)
+		self._chargeRumbleGain = 1 + (CHARGE_RUMBLE_PEAK - 1) * through ^ CHARGE_RUMBLE_EASE_POWER
 		if now - self._chargeRumbleAt >= CHARGE_RUMBLE_REARM_SECONDS then
 			self._chargeRumbleAt = now
 			self:Shake(CHARGE_RUMBLE_PRESET)
 		end
 		return
 	end
+	self._chargeRumbleGain = 1
 	local releaseStart = self._releaseStart
 	local effect = self._chargeEffect
 	if not releaseStart or not effect then
@@ -277,11 +305,22 @@ function CameraShakeController._onChargeChanged(self: typeof(CameraShakeControll
 	local startAt = workspace:GetAttribute(CHARGE_START_ATTRIBUTE)
 	local endAt = workspace:GetAttribute(CHARGE_END_ATTRIBUTE)
 	local now = GameClock.Now()
+	local isometricCamera = Blitz.OptionalController("IsometricCameraController") :: any
 	if typeof(startAt) == "number" and typeof(endAt) == "number" and endAt > now then
 		self._chargeStart = startAt
 		self._chargeEnd = endAt
 		self._releaseStart = nil
+		if isometricCamera and not self._chargePulledBack then
+			self._chargePulledBack = true
+			isometricCamera:SetFocusZoom(CHARGE_PULLBACK_SCALE, (endAt - now) * CHARGE_PULLBACK_SHARE, "InOut")
+		end
 		return
+	end
+	if self._chargePulledBack then
+		self._chargePulledBack = false
+		if isometricCamera then
+			isometricCamera:SetFocusZoom(1, CHARGE_PULLBACK_RETURN_SECONDS, "Out")
+		end
 	end
 	local chargeEnd = self._chargeEnd
 	self._chargeStart = nil

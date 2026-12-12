@@ -50,7 +50,7 @@ return function(vfxService: any, player: Player, _cframe: CFrame)
 	if not character then
 		return
 	end
-	local spinSeconds = data.spinSeconds or 1.5
+	local spinSeconds = data.spinSeconds or 0
 	local stunSeconds = data.stunSeconds or 1.5
 
 	local invulnerability = Blitz.OptionalService("InvulnerabilityService")
@@ -105,12 +105,15 @@ return function(vfxService: any, player: Player, _cframe: CFrame)
 		end
 	end
 
-	-- ONE PULSE, AS THE SPIN ENDS (2026-11-30, the user's call; half-way
+	-- ONE PULSE, ON THE CAST since 2026-12-07 (spinSeconds 0: no spin).
+	-- AS THE SPIN ENDS (2026-11-30, the user's call; half-way
 	-- through it for an hour): everything within the release radius is
 	-- hit, pushed and stunned then, once. Before, the dome hit whatever
 	-- touched it all through the spin and released at its end, so the push
 	-- came at the cast's first moment and again at its last.
-	GameClock.Wait(spinSeconds)
+	if spinSeconds > 0 then
+		GameClock.Wait(spinSeconds)
+	end
 	sweep(data.releaseRadius or data.hitboxSize.X, false)
 	settleStuns()
 	-- A mob that was mid-attack is stunned as soon as its attack is over

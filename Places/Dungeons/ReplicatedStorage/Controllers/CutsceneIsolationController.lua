@@ -56,6 +56,13 @@ local CutsceneIsolationController = {
 
 -- Outstanding SetActive(true) calls.
 CutsceneIsolationController._depth = 0
+-- THE LAST RESORT (2026-12-03): no isolation outlives this. Whatever went
+-- wrong with the cutscene that asked for it (it threw, it never came back
+-- from a yield, its caster left), the world is given back after this
+-- long. Far past any cutscene there is; a stuck one used to hide every
+-- other player and mob on that screen until the run ended.
+local MAX_ISOLATION_SECONDS = 20
+CutsceneIsolationController._window = 0
 -- [instance] = what to put back (the value of hidingFor's property). Strong keys: a replicated
 -- part nothing else references must not drop its restore.
 CutsceneIsolationController._originals = {} :: { [Instance]: number | boolean }
@@ -247,7 +254,21 @@ function CutsceneIsolationController._stop(self: typeof(CutsceneIsolationControl
 	for instance, original in self._originals do
 		local property = hidingFor(instance)
 		if property and instance.Parent then
-			(instance :: any)[property] = original
+			-- A PART OR DECAL ALWAYS COMES BACK SHOWN (2026-12-03). What was
+			-- cached for it is not trusted: when the isolation began inside
+			-- the tenth of a second a perfect dodge hides the dodger's body
+			-- (vanishCharacter, through this same modifier), the cached value
+			-- was "hidden", and it was put back as hidden for good: a
+			-- teammate seen as a name and a face over nothing for the rest of
+			-- the run after a Susanoo cast. Nothing else holds this modifier
+			-- on another player's character or a mob for longer than that
+			-- tenth of a second, so 0 is always what it should go back to.
+			local value: any = if property == "LocalTransparencyModifier" then 0 else original
+			-- One instance that will not take its value back must not
+			-- strand all the others.
+			pcall(function()
+				(instance :: any)[property] = value
+			end)
 		end
 	end
 	table.clear(self._originals)
@@ -261,6 +282,16 @@ function CutsceneIsolationController.SetActive(self: typeof(CutsceneIsolationCon
 		self._depth += 1
 		if self._depth == 1 then
 			self:_start()
+			self._window += 1
+			local window = self._window
+			task.delay(MAX_ISOLATION_SECONDS, function()
+				if self._window == window and self._depth > 0 then
+					warn("[CutsceneIsolationController] isolation never ended; the world is restored")
+					self._depth = 0
+					self._window += 1
+					self:_stop()
+				end
+			end)
 		end
 		return
 	end
@@ -269,6 +300,7 @@ function CutsceneIsolationController.SetActive(self: typeof(CutsceneIsolationCon
 	end
 	self._depth -= 1
 	if self._depth == 0 then
+		self._window += 1
 		self:_stop()
 	end
 end

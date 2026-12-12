@@ -223,7 +223,7 @@ function RunSummaryService._progress(
 			table.insert(unlocks, string.format("Stronger %s Gear Chest (%s)", name, tierNow))
 		end
 		if GearChestData.LegendaryOpen(profile, dungeonId) and not GearChestData.LegendaryOpen(before, dungeonId) then
-			table.insert(unlocks, string.format("Legendary gear in the %s Gear Chest", name))
+			table.insert(unlocks, string.format("Mythic gear in the %s Gear Chest", name))
 		end
 	end
 	-- Dungeons opened by the new level.

@@ -6,7 +6,7 @@
                   the player. Tagged "Breakable" via CollectionService.
 
                   Hit accounting:
-                    - Melee hit = 1 count, bullet = 0.5, breaks at the
+                    - Melee hit = 1 count, bullet = 1 (2026-12-05), breaks at the
                       model's BreakHits attribute (default 3)
                     - Arcane spell hit = instant break, unless the model
                       sets ArcaneHits (the loot veins / pots), which is
@@ -266,10 +266,10 @@ function Breakable:Hit(isMagic: boolean, isMelee: boolean, origin: Vector3, play
 		self.Instance.PrimaryPart.HitSound:Play()
 	end
 
-	-- A bullet is half a hit -- a crystal takes twice its melee hits in
-	-- shots -- except on a pot ("Shatter"), which one bullet breaks.
-	local isPot = self.Instance:GetAttribute(Attributes.BreakStyle) == "Shatter"
-	self._hitCount += if isMagic then arcaneHits :: number elseif isMelee or isPot then 1 else 0.5
+	-- A bullet is a whole hit, the same as a swing (2026-12-05, the user's
+	-- call: a barricade or crystal takes as many arrows as melee hits; a
+	-- bullet was half a hit before, so it took twice as many shots).
+	self._hitCount += if isMagic then arcaneHits :: number else 1
 	local breakHits = self.Instance:GetAttribute(Attributes.BreakHits)
 	local maxHits = if type(breakHits) == "number" then breakHits else MAX_WEAPON_HITS
 

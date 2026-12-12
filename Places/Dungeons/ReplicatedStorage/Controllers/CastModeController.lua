@@ -5,24 +5,31 @@
 	Owns the QUICK CAST / NORMAL CAST toggle for arcane on keyboard + mouse
 	(League-style), and the topbar button that flips it.
 
-	  Quick Cast  (default)  Press the spell key -> fires instantly toward
-	                         the cursor. This is the behavior the game
-	                         always had; nothing about it changed.
-	  Normal Cast            Press the spell key -> the spell's indicator
-	                         comes up and STAYS up; the character keeps
-	                         turning to follow the mouse (AimController's
-	                         usual cursor-follow, so the player angles the
-	                         spell by moving the mouse). Releasing the key
-	                         does NOTHING -- the aim is armed until the
-	                         player commits. LEFT-CLICK the world to fire.
-	                         RIGHT-CLICK or ESCAPE cancels with nothing
-	                         spent. Pressing the SAME spell key again, or
-	                         ANY OTHER spell key / toolbar slot, also
-	                         cancels (it does not switch -- press the new
-	                         spell again to aim it). Clicking a arcane slot
-	                         on the toolbar arms it the same way; the next
-	                         left-click on the WORLD fires it (a click on UI
-	                         is gameProcessed and ignored).
+	  Quick Cast             Press the spell key -> fires instantly toward
+	                         the cursor.
+	  Normal Cast (default   HOLD TO AIM, RELEASE TO FIRE (2026-12-04, the
+	  since 2026-12-04)      user's call; until then the press armed the aim
+	                         and a LEFT-CLICK fired it, the release doing
+	                         nothing, and Quick Cast was the default).
+	                         Pressing the spell key turns the character to
+	                         the cursor AT ONCE (a snap, so the line starts
+	                         where the cursor is and never sweeps round to
+	                         it) and from then on it follows the mouse
+	                         smoothly (AimController's cursor-follow).
+	                         RELEASING the key fires. The indicator comes up
+	                         only once the key has been held for
+	                         AIM_INDICATOR_HOLD_SECONDS, so a quick tap is a
+	                         cast with no line shown. RIGHT-CLICK or ESCAPE
+	                         cancels with nothing spent, and the release
+	                         that follows does nothing. A left-click on the
+	                         world still fires as well. Pressing ANY OTHER
+	                         spell key / toolbar slot while one is held
+	                         cancels it (it does not switch). Clicking an
+	                         arcane slot on the toolbar has no key to let
+	                         go of, so it arms as before: indicator up at
+	                         once, the next left-click on the WORLD fires
+	                         it (a click on UI is gameProcessed and
+	                         ignored), the same slot again cancels.
 
 	Blocked spells never enter aim mode: the press runs the exact same
 	gates a Quick Cast would (ArcaneController:CanCastArcane -- mana,
@@ -59,11 +66,16 @@ local InputPlatformController = require(ReplicatedStorage.Submodules.Core.Source
 local DataController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.DataController)
 local PlayerNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Player)
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
+local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 
 --[ Constants ]--
 
--- Default when the profile has no saved preference yet.
-local DEFAULT_QUICK_CAST = true
+-- Default when the profile has no saved preference yet. Normal Cast since
+-- 2026-12-04 (DataTemplate Settings.QuickCast says the same).
+local DEFAULT_QUICK_CAST = false
+-- How long a spell key must be held before its indicator shows. A tap
+-- shorter than this casts with no line on screen.
+local AIM_INDICATOR_HOLD_SECONDS = 0.15
 
 --[ Controller ]--
 
@@ -81,6 +93,13 @@ CastModeController._quickCast = DEFAULT_QUICK_CAST
 -- Slot currently being aimed in Normal Cast, or nil.
 CastModeController._aimingSlot = nil :: number?
 CastModeController._aimWatch = nil :: RBXScriptConnection?
+-- The open aim was armed by a HELD KEY (its release fires it), not by a
+-- toolbar click (a left-click fires that).
+CastModeController._aimHeldKey = false
+-- Whether the open aim's indicator is up yet, and a number that changes
+-- with every aim, so a late "show it" for an aim already over does nothing.
+CastModeController._aimIndicatorShown = false
+CastModeController._aimToken = 0
 
 --[ Public: mode ]--
 
@@ -135,11 +154,13 @@ end
 
 --[ Public: Normal Cast aim ]--
 
--- Arms `slot` if the spell can fire right now: indicator up immediately and
--- held until a left-click fires it or something cancels it. Any spell input
+-- Arms `slot` if the spell can fire right now, until its key is let go, a
+-- left-click fires it or something cancels it. Any spell input
 -- while an aim is already open -- the SAME slot again or a DIFFERENT one --
 -- is a cancel, never a switch: the player re-presses the spell they want.
-function CastModeController.BeginAim(self: typeof(CastModeController), slot: number)
+-- `heldKey`: armed by a spell key going down. Its indicator waits for
+-- AIM_INDICATOR_HOLD_SECONDS and the key's release fires it (OnSpellKey).
+function CastModeController.BeginAim(self: typeof(CastModeController), slot: number, heldKey: boolean?)
 	if self._aimingSlot ~= nil then
 		self:CancelAim()
 		return
@@ -151,7 +172,32 @@ function CastModeController.BeginAim(self: typeof(CastModeController), slot: num
 	end
 
 	self._aimingSlot = slot
-	self:_setIndicator(slot, true)
+	self._aimHeldKey = heldKey == true
+	self._aimToken += 1
+	local token = self._aimToken
+
+	-- THE LINE STARTS ON THE CURSOR: the character faces it in this frame,
+	-- and AimController lerps after it from here (it tracks while
+	-- IsAiming). Without the snap the line swept round from wherever the
+	-- character happened to be facing.
+	local aimController = Blitz.OptionalController("AimController") :: any
+	if aimController then
+		aimController:SnapFacingToCursor()
+	end
+
+	if self._aimHeldKey then
+		-- Shown only if the key is still down after the hold.
+		self._aimIndicatorShown = false
+		task.delay(AIM_INDICATOR_HOLD_SECONDS, function()
+			if self._aimToken == token and self._aimingSlot == slot and not self._aimIndicatorShown then
+				self._aimIndicatorShown = true
+				self:_setIndicator(slot, true)
+			end
+		end)
+	else
+		self._aimIndicatorShown = true
+		self:_setIndicator(slot, true)
+	end
 
 	self._aimWatch = RunService.Heartbeat:Connect(function()
 		-- Anything that would block the cast mid-aim (dodge, death,
@@ -170,11 +216,16 @@ function CastModeController._closeAim(self: typeof(CastModeController)): number?
 		return nil
 	end
 	self._aimingSlot = nil
+	self._aimHeldKey = false
+	self._aimToken += 1
 	if self._aimWatch then
 		self._aimWatch:Disconnect()
 		self._aimWatch = nil
 	end
-	self:_setIndicator(slot, false)
+	if self._aimIndicatorShown then
+		self._aimIndicatorShown = false
+		self:_setIndicator(slot, false)
+	end
 	return slot
 end
 
@@ -202,11 +253,16 @@ function CastModeController.OnSpellKey(self: typeof(CastModeController), slot: n
 		return
 	end
 
-	-- Press arms (or cancels an open aim -- see BeginAim). RELEASE is
-	-- deliberately ignored: the aim stays armed until a left-click fires it
-	-- or a right-click / Escape / another spell input cancels it.
+	-- Press arms (or cancels an open aim -- see BeginAim); RELEASE FIRES
+	-- the aim that same key armed. A release with no such aim open (it was
+	-- cancelled by a right-click, Escape or another spell key, fired by a
+	-- left-click, or never armed) does nothing.
 	if inputState == Enum.UserInputState.Begin then
-		self:BeginAim(slot)
+		self:BeginAim(slot, true)
+	elseif inputState == Enum.UserInputState.End then
+		if self._aimingSlot == slot and self._aimHeldKey then
+			self:FireAim()
+		end
 	end
 end
 

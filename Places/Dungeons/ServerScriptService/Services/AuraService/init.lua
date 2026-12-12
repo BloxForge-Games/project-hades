@@ -128,19 +128,13 @@ end
 
 -- The OWNER-relic riders on a Stonebound payload. The aura's own
 -- magnitude is AuraData's damage reduction; its damage half is riders
--- ONLY (Spartan, Leland), so a Stonebound with no riders deals no bonus.
-function AuraService._computeStoneboundPayload(_self: typeof(AuraService), ownerPlayer: Player): (number, number)
+-- ONLY, so a Stonebound with no riders deals no bonus. (Leland's +20%
+-- Damage Reduction rider left 2026-12-08: Leland took Space Sandwich's
+-- Fractured-takedown effect. No rider is left.)
+function AuraService._computeStoneboundPayload(_self: typeof(AuraService), _ownerPlayer: Player): (number, number)
 	local config = AuraData[AuraNames.Stonebound]
 	local damageBonus = 0
 	local damageReduction = config.damageReduction
-
-	if RelicService then
-		-- Leland: Damage Reduction only (its callback); its damage half
-		-- left 2026-10-29.
-		if (RelicService:GetSpecificRelicRegistry(ownerPlayer, RelicNames["Leland the Lolturtle"]) or 0) > 0 then
-			damageReduction += RelicService:GetRelicEffect(ownerPlayer, RelicNames["Leland the Lolturtle"]) or 0
-		end
-	end
 
 	return damageBonus, damageReduction
 end

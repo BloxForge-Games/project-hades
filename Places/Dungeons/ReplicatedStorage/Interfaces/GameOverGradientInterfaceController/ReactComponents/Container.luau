@@ -112,8 +112,10 @@ local REVIVE_CORNER = UDim.new(0.1, 0)
 -- Fixed subtitle per spec. No randomization (the death screen picks
 -- from DEATH_REASON_TEXTS); Game Over has a single deterministic line
 -- because it represents a specific server event (lobby teleport).
-local TITLE_PLAIN = "Eternal Damnation"
-local SUBTITLE_PLAIN = "The Spire claims the eternally damned, but never the determined."
+-- "Game Over" since 2026-12-08 ("Eternal Damnation" and a line about the
+-- eternally damned before: less Hades, the user's call).
+local TITLE_PLAIN = "Game Over"
+local SUBTITLE_PLAIN = "The Spire claims the fallen, but never the determined."
 
 -- Typography, carried over from the TextLabels these replaced. Stroke
 -- thickness is in the same ScaledSize units HyperText uses per glyph.
@@ -591,7 +593,7 @@ local function Container(props: any)
 			Visible = false,
 		}),
 
-		-- "Eternal Damnation" headline. A CanvasGroup that HyperText prints
+		-- "Game Over" headline. A CanvasGroup that HyperText prints
 		-- into (see the header); GroupTransparency carries the fly-in so the
 		-- envelope matches the death screen's exactly.
 		GameOverTitle = React.createElement("CanvasGroup", {

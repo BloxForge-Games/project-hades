@@ -128,6 +128,11 @@ local OFFER_SOURCE = "Vending"
 -- from the 2026-08-31 call before that.
 local STARTER_GUARANTEED_ELEMENTS = 0
 
+-- Whether every hand is made to hold at least one plain Neutral card (a
+-- design call of 2026-11-01). OFF since 2026-12-04, the user's call: a
+-- hand is whatever the roll gives, with no tree forced into it.
+local GUARANTEE_NEUTRAL_CARD = false
+
 -- Slot roles for one pull, shuffled in place. See the call site for the
 -- per-machine rules.
 -- Picks ONE offer. Selection is PURE RANDOM inside a rolled rarity -- the
@@ -157,7 +162,9 @@ function RelicMachine:_getStarterRelicData(tree: string)
 	end
 	local rares = {}
 	for _, relicName in candidates do
-		if RelicData[relicName].rarity == ItemRarity.Rare then
+		-- Common too since 2026-12-04, when one of each tree's Rares became it.
+		local rarity = RelicData[relicName].rarity
+		if rarity == ItemRarity.Rare or rarity == ItemRarity.Common then
 			table.insert(rares, relicName)
 		end
 	end
@@ -413,7 +420,7 @@ function RelicMachine:Start()
 					break
 				end
 			end
-			if not hasNeutral and #offers > 0 then
+			if GUARANTEE_NEUTRAL_CARD and not hasNeutral and #offers > 0 then
 				local freeSlots = {}
 				for slot = 1, #offers do
 					if not (starterTrees and starterTrees[slot]) then

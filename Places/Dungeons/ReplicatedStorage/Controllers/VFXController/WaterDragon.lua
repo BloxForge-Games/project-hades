@@ -24,6 +24,8 @@ local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneD
 local ArcaneNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ArcaneNames)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local loadOneShotAnimation = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.loadOneShotAnimation)
+local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
+local vfxFade = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.vfxFade)
 local claimWalkSpeed = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Movement.claimWalkSpeed)
 local restoreWalkSpeed = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Movement.restoreWalkSpeed)
 
@@ -37,11 +39,15 @@ local SPELL = ArcaneNames["Water Dragon"]
 -- last frame while the dragon is out, and blends away over
 -- HAND_SEAL_FADE_OUT. The caster can walk off after `duration`, hands
 -- still in the seal.
+-- QUICKER (2026-12-08, the user's call): the seal plays over 0.7 s (1.1
+-- before) and is let go so its fade ends with the cast lock (`duration`),
+-- not held for the dragon's whole run, which kept the hands up after the
+-- caster could move again.
 local HAND_SEAL_ID = "rbxassetid://121360847047261"
 local HAND_SEAL_SECONDS = 0.73
-local HAND_SEAL_PLAY_SECONDS = 1.1
+local HAND_SEAL_PLAY_SECONDS = 0.7
 local HAND_SEAL_FADE_IN = 0.15
-local HAND_SEAL_FADE_OUT = 0.35
+local HAND_SEAL_FADE_OUT = 0.15
 local HAND_SEAL_END_MARGIN = 1 / 60
 local CAST_WALK_SPEED = 1
 -- IN STEP WITH THE SERVER (2026-11-30). The dragon here is drawn
@@ -60,9 +66,6 @@ handSeal.AnimationId = HAND_SEAL_ID
 local WATER = Color3.fromRGB(70, 160, 255)
 local FOAM = Color3.fromRGB(210, 240, 255)
 local SPRAY_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
--- Body spheres trailing the head, and the gap between them (studs).
-local BODY_SEGMENTS = 7
-local SEGMENT_GAP = 2.2
 -- How high above the caster's root the dragon flies, and its swim: it
 -- rises BOB_STUDS above that line and comes back to it every BOB_LENGTH
 -- studs (2026-11-29: up and down only, and only ever UP from the line, so
@@ -111,6 +114,24 @@ local BLAST_SPRAY_COUNT = 45
 -- jaw: the angles are from the pose the mesh was modelled in (open), in
 -- degrees, negative towards shut.
 local HEAD_ASSET = "WaterDragonHead"
+-- THE ARTIST'S PIECES (2026-12-07): GameAssets.VFX.WaterDragon holds the
+-- head (its own particles, beams and trails, all switched on here; the
+-- bare GameAssets.VFX.WaterDragonHead is the fallback), Ground (a
+-- splash emitted where the head breaks out of the floor) and Aura (a
+-- water aura round the caster on the cast: Start's trails spiral up to
+-- End while the Aura part streams, then it all fades away).
+local ASSET_FOLDER = "WaterDragon"
+-- The floor under the caster's root.
+local FLOOR_DROP = 2.9
+local GROUND_EMIT_COUNT = 12
+local AURA_RISE_SECONDS = 0.5 -- 0.7 until 2026-12-08
+local AURA_TURNS = 1.5
+local AURA_HOLD_SECONDS = 0.5
+local AURA_FADE_SECONDS = 0.6
+-- A strip caster's aura fades this long after their dragon comes out.
+local AURA_AFTER_LAUNCH_SECONDS = 0.2
+-- A looping aura (Strip.auraWhile) rises again this often.
+local AURA_LOOP_SECONDS = 0.8
 local HEAD_SCALE = 1.3 -- 1 until 2026-12-01 (with the 13-stud lane)
 -- -22, then -25: still open. At -35 the teeth mesh (checked in Blender).
 -- The head mesh only covers the jaw's back down to -26, so past that a
@@ -134,13 +155,51 @@ local HEAD_LIFT_WIDE = 16
 local JAW_SNAP_SECONDS = 0.1
 local HEAD_FADE_SECONDS = 0.25
 local TRAILS_ASSET = "WaterDragonWindTrails"
+-- The trails' (and the head's beams') fade on the explosion (2026-12-08;
+-- cut at full size before): they clear over TRAIL_FADE_SECONDS at their
+-- full size, and only once that is done thin away over
+-- TRAIL_SHRINK_SECONDS.
+local TRAIL_FADE_SECONDS = 0.45
+-- BRIGHTER AND LONGER (2026-12-11, the user's call): the trail's beams at
+-- this Brightness (15 as authored: at their 95% see-through that never
+-- reached the Lighting bloom's threshold of 2.7), and their far ends this
+-- many times as far back, with as many more segments so the curve stays
+-- as smooth. Transparency and widths as authored.
+local TRAIL_BRIGHTNESS = 60
+local TRAIL_LENGTH_SCALE = 1.4
+local TRAIL_SHRINK_SECONDS = 0.2
 -- THE SOUNDS (2026-12-01, the user's): the cast, on the dragon's HEAD so
 -- it travels with it (every dragon, the miniboss's too; the spell's
 -- `castSound` on the caster before), and two together on the explosion.
 -- Two together since 2026-12-02: the roar (104003579725868) and the cast
 -- (97955031766345, which replaced the roar for an hour).
 local CAST_SOUND_IDS = { "rbxassetid://104003579725868", "rbxassetid://97955031766345" }
-local EXPLOSION_SOUND_IDS = { "rbxassetid://125125924384701", "rbxassetid://77299611168406" }
+local JUTSU_SOUND_ID = "rbxassetid://147722098"
+-- Two more on the caster with the jutsu sound (2026-12-09, the user's call).
+local CAST_EXTRA_SOUND_IDS = { "rbxassetid://87337078478980", "rbxassetid://94551686813628" }
+-- Three on the explosion since 2026-12-09 (140462902871177 added;
+-- 130293516985070, then 86489407360691, before it the same day).
+local EXPLOSION_SOUND_IDS =
+	{ "rbxassetid://125125924384701", "rbxassetid://77299611168406", "rbxassetid://140462902871177" }
+-- A rushing-water loop on the head (2026-12-09, the user's call): faded in
+-- with the roar, faded out with it on the explosion.
+local WATER_LOOP_SOUND_ID = "rbxassetid://1131150296"
+-- MEASURED (2026-12-09: the water sounds came late and quiet). The cast
+-- pair swell to their peak 0.2 s in and the explosion's (86489407360691 then) 0.3 s in, so
+-- each starts that far IN, minus a beat of attack; the loop is a quiet
+-- recording (a quarter of full scale), so it plays at WATER_LOOP_GAIN
+-- times the dragon's volume and comes up quickly.
+local CAST_EXTRA_SOUND_START = 0.12
+local EXPLOSION_WATER_SOUND_ID = "rbxassetid://140462902871177"
+-- It peaks 0.17 s in (measured 2026-12-09).
+local EXPLOSION_WATER_SOUND_START = 0.08
+local EXPLOSION_WATER_GAIN = 1.6
+local WATER_LOOP_FADE_IN = 0.12 -- 0.4 at first
+local WATER_LOOP_GAIN = 2.2
+-- The roar (104003579725868, by far the loudest) at this share of the
+-- dragon's volume (2026-12-09, the user's call: lower).
+local ROAR_SOUND_ID = "rbxassetid://104003579725868"
+local ROAR_GAIN = 0.55
 -- QUIETER (2026-12-02; 0.8 for every dragon before). A strip dragon (the
 -- miniboss's) is quieter still, and when several sound at once (his Tidal
 -- Requiem lanes) each one after the first within CROWD_SECONDS is turned
@@ -177,7 +236,14 @@ local ROAR_FADE_OUT = 0.5
 task.spawn(function()
 	-- As Sound instances: a bare id is fetched as an image and fails.
 	local sounds: { Instance } = {}
-	for _, soundId in { CAST_SOUND_IDS[1], CAST_SOUND_IDS[2], table.unpack(EXPLOSION_SOUND_IDS) } do
+	local ids = { JUTSU_SOUND_ID, WATER_LOOP_SOUND_ID, CAST_SOUND_IDS[1], CAST_SOUND_IDS[2] }
+	for _, soundId in EXPLOSION_SOUND_IDS do
+		table.insert(ids, soundId)
+	end
+	for _, soundId in CAST_EXTRA_SOUND_IDS do
+		table.insert(ids, soundId)
+	end
+	for _, soundId in ids do
 		local sound = Instance.new("Sound")
 		sound.SoundId = soundId
 		table.insert(sounds, sound)
@@ -207,6 +273,24 @@ export type Strip = {
 	-- The roar starts this long BEFORE the dragon appears (at the strip's
 	-- start, then on its head).
 	roarLead: number?,
+	-- Who lets it go (the miniboss): the cast's water aura rises round
+	-- them as the player's does, sized to them, in the strip's colour
+	-- (2026-12-08).
+	caster: Model?,
+	-- Seconds from the call until the dragon is let go (the attack's
+	-- wind-up). Given, the module is called as the wind-up STARTS: the
+	-- caster's aura rises at once and holds until AURA_AFTER_LAUNCH_SECONDS
+	-- after the dragon comes out (2026-12-08, the user's call; it rose as
+	-- the dragon was let go before), and the roar and the dragon wait.
+	launchIn: number?,
+	-- Asked as the roar would start: false calls the dragon off (the
+	-- caster died or was interrupted) and lets the aura fade.
+	stillGo: (() -> boolean)?,
+	-- While this says true the caster's aura LOOPS (its trails spiralling
+	-- up again and again) and does not fade; once it says false the aura
+	-- fades at once (2026-12-08: the Tidal Requiem, held for the whole
+	-- move, until it ends or he dies).
+	auraWhile: (() -> boolean)?,
 }
 
 -- The side each player's last dragon started tipped to (1 or -1).
@@ -260,6 +344,36 @@ local function worldSound(soundId: string, parent: Instance, volume: number): So
 	return sound
 end
 
+-- THE JUTSU SOUND (2026-12-08, the user's call): the hand-seal cast sound
+-- Fire Blast, Lighting Shatter and Shadow Clone Barrage play, on the
+-- caster, at their settings (3D, heard nearby). (JUTSU_SOUND_ID is up
+-- with the other sound ids, for the preload.)
+local JUTSU_SOUND_VOLUME = 0.8
+local CAST_EXTRA_SOUND_VOLUME = 0.7 -- 0.5 at first: too quiet
+local function playJutsuSound(root: BasePart)
+	local entries: { { id: string, volume: number, start: number } } = {
+		{ id = JUTSU_SOUND_ID, volume = JUTSU_SOUND_VOLUME, start = 0 },
+	}
+	for _, soundId in CAST_EXTRA_SOUND_IDS do
+		table.insert(entries, { id = soundId, volume = CAST_EXTRA_SOUND_VOLUME, start = CAST_EXTRA_SOUND_START })
+	end
+	for _, entry in entries do
+		local sound = Instance.new("Sound")
+		sound.Name = "JutsuSound"
+		sound.SoundId = entry.id
+		sound.Volume = entry.volume
+		sound.RollOffMode = Enum.RollOffMode.InverseTapered
+		sound.RollOffMinDistance = 15
+		sound.RollOffMaxDistance = 90
+		sound.Parent = root
+		sound.TimePosition = entry.start
+		sound:Play()
+		-- Again once it plays: Play can put it back to the start.
+		sound.TimePosition = entry.start
+		GameClock.Debris(sound, 5)
+	end
+end
+
 -- The explosion at `at`, out to `radius`.
 local function explode(at: Vector3, radius: number, water: Color3, foam: Color3, volume: number)
 	local blast = sphere(radius * 2 * BLAST_START_SHARE, water, 0.25)
@@ -296,7 +410,12 @@ local function explode(at: Vector3, radius: number, water: Color3, foam: Color3,
 	holder.WorldPosition = at
 	holder.Parent = workspace.Terrain
 	for _, soundId in EXPLOSION_SOUND_IDS do
-		worldSound(soundId, holder, volume):Play()
+		local isWaterSound = soundId == EXPLOSION_WATER_SOUND_ID
+		local sound = worldSound(soundId, holder, if isWaterSound then volume * EXPLOSION_WATER_GAIN else volume)
+		sound:Play()
+		if isWaterSound then
+			sound.TimePosition = EXPLOSION_WATER_SOUND_START
+		end
 	end
 	GameClock.Debris(holder, SOUND_SECONDS)
 end
@@ -327,6 +446,52 @@ local function floorHeight(position: Vector3): number?
 	return if hit then hit.Position.Y else nil
 end
 
+-- `beams` clear over `seconds` at full size, then thin to nothing over
+-- TRAIL_SHRINK_SECONDS and switch off.
+local function fadeBeams(beams: { Beam }, seconds: number)
+	type Authored = { beam: Beam, transparency: NumberSequence, width0: number, width1: number }
+	local authored: { Authored } = {}
+	for _, beam in beams do
+		table.insert(authored, {
+			beam = beam,
+			transparency = beam.Transparency,
+			width0 = beam.Width0,
+			width1 = beam.Width1,
+		})
+	end
+	local started = GameClock.Now()
+	local connection: RBXScriptConnection
+	connection = RunService.RenderStepped:Connect(function()
+		local since = GameClock.Now() - started
+		local cleared = math.clamp(since / seconds, 0, 1)
+		local eased = math.sin(cleared * math.pi / 2)
+		local shrink = math.clamp((since - seconds) / TRAIL_SHRINK_SECONDS, 0, 1)
+		local width = 1 - shrink * shrink
+		local progress = shrink
+		for _, entry in authored do
+			if not entry.beam.Parent then
+				continue
+			end
+			local keypoints = {}
+			for _, keypoint in entry.transparency.Keypoints do
+				table.insert(
+					keypoints,
+					NumberSequenceKeypoint.new(keypoint.Time, keypoint.Value + (1 - keypoint.Value) * eased)
+				)
+			end
+			entry.beam.Transparency = NumberSequence.new(keypoints)
+			entry.beam.Width0 = entry.width0 * width
+			entry.beam.Width1 = entry.width1 * width
+			if progress >= 1 then
+				entry.beam.Enabled = false
+			end
+		end
+		if progress >= 1 then
+			connection:Disconnect()
+		end
+	end)
+end
+
 local function ballHead(folder: Instance): Head
 	local ball = sphere(4.5, WATER, 0.05)
 	ball.Parent = folder
@@ -343,7 +508,9 @@ local function ballHead(folder: Instance): Head
 end
 
 local function buildHead(folder: Instance): Head
-	local template = ReplicatedStorage.GameAssets.VFX:FindFirstChild(HEAD_ASSET)
+	local assets = ReplicatedStorage.GameAssets.VFX:FindFirstChild(ASSET_FOLDER)
+	local template = (assets and assets:FindFirstChild(HEAD_ASSET))
+		or ReplicatedStorage.GameAssets.VFX:FindFirstChild(HEAD_ASSET)
 	if not template or not template:IsA("Model") then
 		return ballHead(folder)
 	end
@@ -365,12 +532,24 @@ local function buildHead(folder: Instance): Head
 	end
 
 	-- Everything is anchored and placed by hand each frame: the fixed parts
-	-- ride the pivot, the jaw turns about the hinge's Z axis.
-	local pivot = model:GetPivot()
+	-- ride the pivot, the jaw turns about the hinge's Z axis. The pivot is
+	-- the model's centre, faced from the hinge (the snout its -X, the top
+	-- its +Y), not the model's own pivot rotation: a pivot reset in Studio
+	-- (2026-12-07) turned the head sideways.
+	local hingeFrame = hinge.WorldCFrame
+	local pivot = CFrame.fromMatrix(model:GetPivot().Position, hingeFrame.LookVector, hingeFrame.UpVector)
 	local hingeFromPivot = pivot:ToObjectSpace(hinge.WorldCFrame)
 	local jawFromHinge = hinge.WorldCFrame:ToObjectSpace(jaw.CFrame)
 	local fixed: { [BasePart]: CFrame } = {}
 	local parts: { BasePart } = {}
+	-- Its own particles, beams and trails, all on while it flies.
+	local effects: { any } = {}
+	for _, descendant in model:GetDescendants() do
+		if descendant:IsA("ParticleEmitter") or descendant:IsA("Beam") or descendant:IsA("Trail") then
+			descendant.Enabled = true
+			table.insert(effects, descendant)
+		end
+	end
 	local below = 0
 	for _, descendant in model:GetDescendants() do
 		if descendant:IsA("BasePart") then
@@ -407,6 +586,15 @@ local function buildHead(folder: Instance): Head
 			jaw.CFrame = hingeAt * CFrame.Angles(0, 0, math.rad(jawDegrees)) * jawFromHinge
 		end,
 		fade = function()
+			local beams: { Beam } = {}
+			for _, effect in effects do
+				if effect:IsA("Beam") then
+					table.insert(beams, effect)
+				else
+					effect.Enabled = false
+				end
+			end
+			fadeBeams(beams, TRAIL_FADE_SECONDS)
 			local info = TweenInfo.new(HEAD_FADE_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 			for _, part in parts do
 				TweenService:Create(part, info, { Transparency = 1 }):Play()
@@ -415,9 +603,198 @@ local function buildHead(folder: Instance): Head
 	}
 end
 
--- The caster's side of the spell: the hand seal and the slowed walk. (Not
--- for a strip dragon, which nobody casts.)
+-- The water aura round the caster (see ASSET_FOLDER): it rises with them,
+-- its trails spiralling up, then fades away. `floorDrop`: the floor's
+-- depth under `root` (a player's by default); `scale` sizes it to a
+-- bigger caster; `tint` recolours it. `fadeAt` (os.clock time, asked
+-- each frame) holds it until then in place of AURA_HOLD_SECONDS;
+-- `onGone` runs once it is destroyed. While `loopWhile` says true it
+-- rises again every AURA_LOOP_SECONDS (its trails cleared at each
+-- restart, so none streaks back down) and never fades.
+local function castAura(
+	root: BasePart,
+	floorDrop: number?,
+	scale: number?,
+	tint: Color3?,
+	fadeAt: (() -> number)?,
+	onGone: (() -> ())?,
+	loopWhile: (() -> boolean)?
+)
+	local assets = ReplicatedStorage.GameAssets.VFX:FindFirstChild(ASSET_FOLDER)
+	local template = assets and assets:FindFirstChild("Aura")
+	if not template or not template:IsA("Model") then
+		return
+	end
+	local aura = template:Clone()
+	if scale and scale > 1 then
+		aura:ScaleTo(aura:GetScale() * scale)
+	end
+	if tint then
+		for _, descendant in aura:GetDescendants() do
+			if descendant:IsA("ParticleEmitter") or descendant:IsA("Trail") or descendant:IsA("Beam") then
+				descendant.Color = ColorSequence.new(tint)
+			end
+		end
+	end
+	local start = aura:FindFirstChild("Start")
+	local finish = aura:FindFirstChild("End")
+	if not start or not start:IsA("BasePart") or not finish or not finish:IsA("BasePart") then
+		aura:Destroy()
+		if onGone then
+			onGone()
+		end
+		return
+	end
+	for _, descendant in aura:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			descendant.Anchored = true
+			descendant.CanCollide = false
+			descendant.CanQuery = false
+			descendant.CanTouch = false
+			descendant.CastShadow = false
+		elseif descendant:IsA("ParticleEmitter") or descendant:IsA("Trail") or descendant:IsA("Beam") then
+			descendant.Enabled = true
+		end
+	end
+	-- Every piece kept where it was authored relative to Start, which sits
+	-- on the floor under the caster.
+	local startAt = start.CFrame
+	local offsets: { [BasePart]: CFrame } = {}
+	for _, descendant in aura:GetDescendants() do
+		if descendant:IsA("BasePart") and descendant ~= start then
+			offsets[descendant] = startAt:ToObjectSpace(descendant.CFrame)
+		end
+	end
+	local rise = startAt:ToObjectSpace(finish.CFrame).Position
+	local trails: { Trail } = {}
+	for _, descendant in aura:GetDescendants() do
+		if descendant:IsA("Trail") then
+			table.insert(trails, descendant)
+		end
+	end
+	local loopStartedAt: number? = nil
+	local targets = vfxFade.capture(aura)
+	vfxFade.apply(targets, 0)
+	local function base(): CFrame
+		return CFrame.new(root.Position - Vector3.new(0, floorDrop or FLOOR_DROP, 0))
+	end
+	local function place(progress: number)
+		local at = base()
+		for part, offset in offsets do
+			part.CFrame = at * offset
+		end
+		local eased = 1 - (1 - progress) ^ 2
+		start.CFrame = at * CFrame.new(rise * eased) * CFrame.Angles(0, eased * AURA_TURNS * math.pi * 2, 0)
+	end
+	place(0)
+	aura.Parent = effectsFolder()
+	task.spawn(vfxFade.run, targets, 0, 1, 0.15)
+	local started = os.clock()
+	local fading = false
+	local connection: RBXScriptConnection
+	local gone = false
+	local function destroy()
+		connection:Disconnect()
+		aura:Destroy()
+		if not gone then
+			gone = true
+			if onGone then
+				onGone()
+			end
+		end
+	end
+	connection = RunService.RenderStepped:Connect(function()
+		if not aura.Parent or not root.Parent then
+			destroy()
+			return
+		end
+		local now = os.clock()
+		local elapsed = now - started
+		local holding = not fading and loopWhile ~= nil and loopWhile()
+		if holding and elapsed >= AURA_LOOP_SECONDS then
+			-- Looping: rise again from the floor every AURA_LOOP_SECONDS.
+			local cycleStart = started + math.floor(elapsed / AURA_LOOP_SECONDS) * AURA_LOOP_SECONDS
+			if loopStartedAt ~= cycleStart then
+				loopStartedAt = cycleStart
+				place(0)
+				for _, trail in trails do
+					trail:Clear()
+				end
+			end
+			place(math.clamp((now - cycleStart) / AURA_RISE_SECONDS, 0, 1))
+		else
+			local from = loopStartedAt or started
+			place(math.clamp((now - from) / AURA_RISE_SECONDS, 0, 1))
+		end
+		local due = if holding
+			then false
+			elseif fadeAt then now >= fadeAt()
+			else elapsed >= AURA_RISE_SECONDS + AURA_HOLD_SECONDS
+		if not fading and due then
+			fading = true
+			vfxFade.disableEmitters(targets)
+			task.spawn(vfxFade.run, targets, 1, 0, AURA_FADE_SECONDS)
+			GameClock.Delay(AURA_FADE_SECONDS + 0.4, destroy)
+		end
+	end)
+end
+
+-- A strip caster's aura (the miniboss), one per caster at a time: a
+-- second dragon from the same wind-up (Tidal Requiem's lanes) pushes the
+-- one aura's fade back rather than stacking another.
+type CasterAura = { fadeAt: number, holdWhile: (() -> boolean)?, held: boolean }
+local casterAuras: { [Model]: CasterAura } = {}
+
+local function casterAura(strip: Strip, fadeAt: number): CasterAura?
+	local caster = strip.caster
+	local casterRoot = caster and (caster:FindFirstChild("HumanoidRootPart") or caster.PrimaryPart)
+	if not caster or not casterRoot or not casterRoot:IsA("BasePart") then
+		return nil
+	end
+	local entry = casterAuras[caster]
+	if entry then
+		entry.fadeAt = math.max(entry.fadeAt, fadeAt)
+		if strip.auraWhile then
+			entry.holdWhile = strip.auraWhile
+		end
+		return entry
+	end
+	local fresh: CasterAura = { fadeAt = fadeAt, holdWhile = strip.auraWhile, held = false }
+	casterAuras[caster] = fresh
+	-- The miniboss's cast sounds like the player's: once per aura, so the
+	-- Tidal Requiem's lanes do not stack it.
+	playJutsuSound(casterRoot)
+	-- The floor under the mob's root, and its size next to a player's.
+	local humanoid = caster:FindFirstChildOfClass("Humanoid")
+	local drop = casterRoot.Size.Y / 2 + (if humanoid then humanoid.HipHeight else 0)
+	castAura(casterRoot, drop, drop / FLOOR_DROP, strip.water, function()
+		return fresh.fadeAt
+	end, function()
+		if casterAuras[caster] == fresh then
+			casterAuras[caster] = nil
+		end
+	end, function(): boolean
+		local holdWhile = fresh.holdWhile
+		local holding = holdWhile ~= nil and holdWhile()
+		if fresh.held and not holding then
+			-- The move is over (or he died): fade now, not on a later dragon's
+			-- schedule.
+			fresh.fadeAt = os.clock()
+		end
+		fresh.held = holding
+		return holding
+	end)
+	return fresh
+end
+
+-- The caster's side of the spell: the hand seal, the slowed walk and the
+-- water aura. (Not for a strip dragon, which nobody casts.)
 local function castBy(player: Player, character: Model, data: any)
+	local casterRoot = character:FindFirstChild("HumanoidRootPart")
+	if casterRoot and casterRoot:IsA("BasePart") then
+		castAura(casterRoot)
+		playJutsuSound(casterRoot)
+	end
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
 	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
 	local castSeconds = math.max(data.duration or 0.5, 0.05)
@@ -444,12 +821,8 @@ local function castBy(player: Player, character: Model, data: any)
 				holdLastFrame:Disconnect()
 			end
 		end)
-		-- Held for the dragon's whole trajectory (the rise and a full run
-		-- of the lane), then let go.
-		local behind = data.riseBehindStuds or 0
-		local outSeconds = (data.riseSeconds or 0)
-			+ ((data.travelDistance or 0) + behind) / math.max(data.dragonSpeed or 60, 1)
-		GameClock.Delay(math.max(outSeconds, HAND_SEAL_PLAY_SECONDS), function()
+		-- Let go so it has faded out as the cast lock ends.
+		GameClock.Delay(math.max(castSeconds - HAND_SEAL_FADE_OUT, HAND_SEAL_PLAY_SECONDS), function()
 			holdLastFrame:Disconnect()
 			if track.IsPlaying then
 				track:Stop(HAND_SEAL_FADE_OUT)
@@ -470,17 +843,26 @@ end
 local function startRoar(parent: Instance, volume: number): { Sound }
 	local roars: { Sound } = {}
 	for _, soundId in CAST_SOUND_IDS do
-		local roar = worldSound(soundId, parent, volume)
+		local target = if soundId == ROAR_SOUND_ID then volume * ROAR_GAIN else volume
+		local roar = worldSound(soundId, parent, target)
 		roar.Volume = 0
 		roar.TimePosition = ROAR_SKIP_SECONDS
 		roar:Play()
 		-- Again once it plays: Play can put it back to the start.
 		roar.TimePosition = ROAR_SKIP_SECONDS
 		TweenService:Create(roar, TweenInfo.new(ROAR_FADE_IN, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
-			Volume = volume,
+			Volume = target,
 		}):Play()
 		table.insert(roars, roar)
 	end
+	-- The water loop, from silence (it fades out with the roars).
+	local water = worldSound(WATER_LOOP_SOUND_ID, parent, 0)
+	water.Looped = true
+	water:Play()
+	TweenService:Create(water, TweenInfo.new(WATER_LOOP_FADE_IN, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+		Volume = volume * WATER_LOOP_GAIN,
+	}):Play()
+	table.insert(roars, water)
 	return roars
 end
 
@@ -493,6 +875,8 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 	end
 	local data = ArcaneData[SPELL]
 	local root = character and character:FindFirstChild("HumanoidRootPart")
+	-- (A strip caster's aura rises with the wind-up: casterAura, from the
+	-- module's entry with Strip.launchIn.)
 	if not strip then
 		if not character or not root or not root:IsA("BasePart") then
 			return
@@ -515,7 +899,11 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 	-- Its path starts `behind` studs behind the caster, so it is that much
 	-- longer than the lane the server sweeps.
 	local behind = if strip then 0 else math.max(data.riseBehindStuds or 0, 0)
-	local total = if strip then strip.length else (data.travelDistance or 40) + behind
+	-- The longest it can run, an empty lane (emptyTravelDistance): the
+	-- server's BurstAt cuts it short where it hits.
+	local total = if strip
+		then strip.length
+		else math.max(data.emptyTravelDistance or 0, data.travelDistance or 40) + behind
 	local explosionRadius = if strip then strip.blastRadius else data.explosionRadius or 10
 	local speed = if strip then strip.length / math.max(strip.seconds, 0.05) else math.max(data.dragonSpeed or 60, 1)
 	local riseSeconds = if strip then 0 else math.max(data.riseSeconds or 0, 0.01)
@@ -528,6 +916,8 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 		for _, descendant in folder:GetDescendants() do
 			if descendant:IsA("BasePart") then
 				descendant.Color = if descendant.Name == "Eye" then strip.eye else water
+			elseif descendant:IsA("ParticleEmitter") or descendant:IsA("Beam") or descendant:IsA("Trail") then
+				(descendant :: any).Color = ColorSequence.new(strip.foam, water)
 			end
 		end
 	end
@@ -562,11 +952,14 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 				if strip then
 					descendant.Color = ColorSequence.new(foam)
 				end
+				descendant.Brightness = TRAIL_BRIGHTNESS
+				descendant.Segments = math.min(math.ceil(descendant.Segments * TRAIL_LENGTH_SCALE), 1000)
 				table.insert(trailBeams, descendant)
 			end
 		end
 		for _, descendant in copy:GetDescendants() do
 			if descendant:IsA("Attachment") and descendant.Position.Z > TRAIL_FREE_FROM_STUDS then
+				descendant.Position *= TRAIL_LENGTH_SCALE
 				table.insert(trailEnds, { attachment = descendant, offset = descendant.Position })
 			end
 		end
@@ -588,15 +981,18 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 	end
 	origin -= look * behind
 	-- (No spray off the head, and no water welling up under the rise: the
-	-- white smoke puffs were removed 2026-12-01, the user's call.)
-	local body: { Part } = {}
-	for index = 1, BODY_SEGMENTS do
-		local part = sphere(4 - index * 0.35, water, 0.15 + index * 0.08)
-		-- Out of sight under the floor until the first frame places it.
-		part.CFrame = CFrame.new(origin - Vector3.yAxis * 40)
-		part.Parent = folder
-		body[index] = part
-	end
+	-- white smoke puffs were removed 2026-12-01, the user's call. No body of
+	-- water spheres behind the head since 2026-12-07 either: the head's own
+	-- particles and the wind trails are the body now.)
+	-- The splash where the head breaks out of the floor (the rise starts
+	-- under it, behind the caster; a strip dragon starts on its strip).
+	local breakOut = origin - Vector3.new(0, head.below + GROUND_CLEARANCE, 0)
+	emitVFXPart(ASSET_FOLDER .. "/Ground", CFrame.new(breakOut), nil, {
+		DefaultEmitCount = GROUND_EMIT_COUNT,
+		GroundSnapDistance = 10,
+		GroundLift = 0,
+		Tint = if strip then water else nil,
+	})
 	-- A point on the dragon's path, by studs along it. Below 0 is the rise:
 	-- straight up behind the caster, from -RISE_HEIGHT (the flight
 	-- line) to 0 (the top). From 0 it is the lane: straight over the
@@ -724,9 +1120,6 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 
 		if not impactedAt then
 			head.place(headAt, jawAt(elapsed))
-			for index, part in body do
-				part.CFrame = CFrame.new(pathPoint(travelled - index * SEGMENT_GAP))
-			end
 			if ran >= reach then
 				-- The impact: it explodes there and the body is gone.
 				impactedAt = now
@@ -739,18 +1132,13 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 					foam,
 					if strip then crowdVolume("burst", STRIP_SOUND_VOLUME) else SOUND_VOLUME
 				)
-				for _, beam in trailBeams do
-					beam.Enabled = false
-				end
+				fadeBeams(trailBeams, TRAIL_FADE_SECONDS)
 				for _, roar in roars do
 					TweenService:Create(
 						roar,
 						TweenInfo.new(ROAR_FADE_OUT, Enum.EasingStyle.Sine, Enum.EasingDirection.In),
 						{ Volume = 0 }
 					):Play()
-				end
-				for _, part in body do
-					part.Transparency = 1
 				end
 			end
 			return
@@ -771,9 +1159,10 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 	GameClock.Debris(folder, total / speed + riseSeconds + 3)
 end
 
-return function(player: Player, preload: boolean?, cframe: CFrame?, strip: Strip?)
-	local lead = if strip and not preload then strip.roarLead or 0 else 0
-	if strip and lead > 0 then
+-- A strip dragon let go now, its roar `roarLead` ahead of it.
+local function startStrip(player: Player, cframe: CFrame?, strip: Strip)
+	local lead = strip.roarLead or 0
+	if lead > 0 then
 		-- A strip dragon roars before it is let go.
 		local holder = Instance.new("Attachment")
 		holder.WorldPosition = strip.cframe.Position
@@ -785,5 +1174,33 @@ return function(player: Player, preload: boolean?, cframe: CFrame?, strip: Strip
 		end)
 		return
 	end
-	fly(player, preload, cframe, strip, nil)
+	fly(player, false, cframe, strip, nil)
+end
+
+return function(player: Player, preload: boolean?, cframe: CFrame?, strip: Strip?)
+	if strip and not preload and strip.launchIn then
+		-- Called at the wind-up's start: the aura now, the roar and the
+		-- dragon on time.
+		local launchIn = math.max(strip.launchIn, 0)
+		local aura = casterAura(strip, os.clock() + launchIn + AURA_AFTER_LAUNCH_SECONDS)
+		local roarLead = math.clamp(strip.roarLead or 0, 0, launchIn)
+		local launching: Strip = table.clone(strip)
+		launching.launchIn = nil
+		launching.roarLead = roarLead
+		GameClock.Delay(launchIn - roarLead, function()
+			if strip.stillGo and not strip.stillGo() then
+				if aura then
+					aura.fadeAt = os.clock()
+				end
+				return
+			end
+			startStrip(player, cframe, launching)
+		end)
+		return
+	end
+	if strip and not preload then
+		startStrip(player, cframe, strip)
+		return
+	end
+	fly(player, preload, cframe, nil, nil)
 end

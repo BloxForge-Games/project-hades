@@ -172,7 +172,7 @@ end
 -- since their last (or none yet).
 local function brewReady(player: Player): boolean
 	local last = mortarLastThrow[player]
-	return last == nil or GameClock.Now() - last >= helpers.data(MORTAR, "everySeconds", 5)
+	return last == nil or GameClock.Now() - last >= helpers.data(MORTAR, "everySeconds", 4)
 end
 
 -- Every gun shot, the moment it is fired. A TIMED BUFF (2026-11-30; every
@@ -192,7 +192,7 @@ function Ranged.onRangedFire(player: Player, origin: Vector3, direction: Vector3
 	mortarLastThrow[player] = now
 	relicTriggers.set(player, MORTAR, false)
 	throwPotion(player, origin, direction)
-	GameClock.Delay(helpers.data(MORTAR, "everySeconds", 5), function()
+	GameClock.Delay(helpers.data(MORTAR, "everySeconds", 4), function()
 		-- Still this bottle's wait, and still owned.
 		if mortarLastThrow[player] == now and player.Parent and helpers.owns(player, MORTAR) then
 			relicTriggers.set(player, MORTAR, true)

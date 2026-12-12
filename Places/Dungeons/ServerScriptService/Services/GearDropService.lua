@@ -126,10 +126,11 @@ local ATTR_SLOT = "GearSlot"
 -- them as the rarity VFX (consistent visual language across pickups).
 local RARITY_TO_PARTICLE: { [string]: string } = {
 	[ItemRarity.Common] = "UncommonRelicParticles",
-	[ItemRarity.Uncommon] = "UncommonRelicParticles",
 	[ItemRarity.Rare] = "RareRelicParticles",
 	[ItemRarity.Epic] = "EpicRelicParticles",
 	[ItemRarity.Legendary] = "LegendaryRelicParticles",
+	-- Mythic (2026-12-04) has no prefab of its own yet: the Legendary one.
+	[ItemRarity.Mythic] = "LegendaryRelicParticles",
 }
 
 -- Pickup-burst attachment names — match prefabs in
@@ -202,7 +203,7 @@ end
 
 -- Returns the active difficulty's rarity-weight table, or nil if no
 -- dungeon is active OR the difficulty config doesn't define one.
--- Shape: { [ItemRarity.Common] = N, [ItemRarity.Uncommon] = N, ... }
+-- Shape: { [ItemRarity.Common] = N, [ItemRarity.Rare] = N, ... }
 -- See DungeonData[id].difficulties[diff].rarityWeights for authoring.
 function GearDropService._getActiveRarityWeights(_self: typeof(GearDropService))
 	local dungeonService = Blitz.OptionalService("DungeonService")
@@ -962,7 +963,7 @@ function GearDropService._fireSingleDrop(
 	if gearData and gearData.rarity then
 		rarity = gearData.rarity
 	elseif rolledRarity then
-		-- DropGear rolled it before choosing the pool (the Legendary gate).
+		-- DropGear rolled it before choosing the pool (the Mythic gate).
 		rarity = rolledRarity
 	else
 		local weights = self:_getLuckyRarityWeights(player)
@@ -1127,23 +1128,25 @@ function GearDropService.DropGear(
 		if fromChest then
 			task.wait(CHEST_DROP_STAGGER_SECONDS)
 		end
-		-- Rarity FIRST, then the pool it selects from: a Legendary roll draws
-		-- from the dungeon's own legendaryPool (its uniques, pinned
-		-- Legendary in their data), never from the common pool -- a
-		-- Legendary Steel Sword cannot exist (GDD). A dungeon with no uniques
-		-- yet downgrades the roll to Epic rather than dropping nothing.
+		-- Rarity FIRST, then the pool it selects from: a MYTHIC roll draws
+		-- from the dungeon's own legendaryPool (its uniques, pinned Mythic in
+		-- their data; the pool keeps its old name), never from the common
+		-- pool -- a Mythic Steel Sword cannot exist (GDD). A dungeon with no
+		-- uniques yet downgrades the roll to Legendary rather than dropping
+		-- nothing. (2026-12-04: Mythic was "Legendary" and the downgrade
+		-- "Epic"; every standard piece can now roll Legendary.)
 		local rolledRarity = rollItemRarity(self:_getLuckyRarityWeights(player) or {}, ItemRarity.Common)
 		-- The run's weapon + armor guarantee may pin this slot's type.
 		local requiredType = self:_guaranteedType(player, enemyType, dropCount - slot + 1)
 		local slotPool = poolOfType(pool, requiredType)
-		if rolledRarity == ItemRarity.Legendary then
+		if rolledRarity == ItemRarity.Mythic then
 			local legendaryPool = dropConfig.legendaryPool
 			local uniques = if legendaryPool then poolOfType(legendaryPool, requiredType) else nil
 			if uniques and #uniques > 0 and (requiredType == nil or uniques[1].type == requiredType) then
 				slotPool = uniques
 			else
-				-- No unique of the required type (or none at all): Epic.
-				rolledRarity = ItemRarity.Epic
+				-- No unique of the required type (or none at all): Legendary.
+				rolledRarity = ItemRarity.Legendary
 			end
 		end
 		local candidates = table.clone(slotPool)

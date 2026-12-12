@@ -36,8 +36,8 @@
 	the copy's HEAD each frame (the cast animation crouches it).
 
 	The words ride the band's edges as it opens: "DOMAIN" just inside the
-	top edge, "EXPANSION" just inside the bottom one; black, white
-	outline.
+	top edge, "EXPANSION" just inside the bottom one; white with a thin
+	black outline (2026-12-08: black with a thick white one before).
 
 	  local cancel = DomainBanner.play(character, startedAt)  -- a cleanup
 
@@ -148,13 +148,17 @@ local VIEWPORT_BACKGROUND = Color3.fromRGB(55, 0, 10)
 -- The game's UI font (Montserrat, its heading weight).
 local TEXT_FONT =
 	Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.ExtraBold, Enum.FontStyle.Normal)
-local TEXT_COLOR = Color3.new(0, 0, 0)
-local TEXT_OUTLINE = Color3.new(1, 1, 1)
+local TEXT_COLOR = Color3.new(1, 1, 1)
+local TEXT_OUTLINE = Color3.new(0, 0, 0)
+-- 3 until 2026-12-08 (white then), thinner now.
+local WORD_STROKE = 1.5
 -- How far each word's centre sits OUTSIDE its edge, as a share of its own
 -- height: DOMAIN rides on top of the top edge, EXPANSION under the bottom
 -- one, each cutting into its edge (2026-11-10: just inside them before).
 local WORD_OUTSET = 0.28
-local WORD_STROKE = 3
+-- The label's inset in its group, px a side (kept from the outline it had
+-- until 2026-12-08, so the words stay the same size).
+local WORD_INSET = 6
 -- Each word's box, as a share of the screen width (see wordSize).
 local WORD_BOX_WIDTH = 0.6
 -- Where each word sits along the band, as a share of the screen width
@@ -318,43 +322,47 @@ local function tween(instance: Instance, seconds: number, goals: { [string]: any
 		:Play()
 end
 
--- A word: its label inside a CanvasGroup, faded as ONE image through the
--- group (2026-11-10: fading the text and its outline separately showed the
--- outline through the half-faded fill, a muddy, uneven fade). The label is
--- inset by the outline so the group never clips it.
--- The label's own fill and outline fade TOO (fadeWord): a CanvasGroup
--- falls back to drawing its children plainly where the device cannot
--- render it (or its texture budget is spent), and GroupTransparency then
--- does nothing (2026-11-10: the words stopped fading).
-type Word = { group: CanvasGroup, label: TextLabel, stroke: UIStroke }
+-- A word: a plain holder frame (placed and sized each frame) and its
+-- label, which carries the tilt.
+-- ONE FADE (2026-12-08): the words sat in a CanvasGroup whose
+-- GroupTransparency faded on top of the label's own TextTransparency, so
+-- the text faded twice over (gone well before the band closed) and the
+-- outline, faded once, lagged behind it. Now the text and outline fade
+-- on the same value, the outline LEADING it (OUTLINE_FADE_LEAD): a dark
+-- stroke under half-faded white text read as a dirty smear round the
+-- letters, so it is gone before the fill is half faded out, and comes in
+-- only once the fill is half in.
+local OUTLINE_FADE_LEAD = 2
+type Word = { group: Frame, label: TextLabel, stroke: UIStroke }
 
 local function fadeWord(entry: Word, hidden: number)
-	entry.group.GroupTransparency = hidden
 	entry.label.TextTransparency = hidden
-	entry.stroke.Transparency = hidden
+	entry.stroke.Transparency = math.min(hidden * OUTLINE_FADE_LEAD, 1)
 end
 
 local function word(parent: Instance, text: string): Word
-	local group = Instance.new("CanvasGroup")
+	local group = Instance.new("Frame")
 	group.Name = text
 	group.AnchorPoint = Vector2.new(0.5, 0.5)
 	group.BackgroundTransparency = 1
-	group.GroupTransparency = 1
-	group.Rotation = TILT
 	group.ZIndex = 5
 	local label = Instance.new("TextLabel")
 	label.Text = text
 	label.FontFace = TEXT_FONT
 	label.TextColor3 = TEXT_COLOR
+	label.TextTransparency = 1
 	label.TextScaled = true
 	label.BackgroundTransparency = 1
 	label.AnchorPoint = Vector2.new(0.5, 0.5)
 	label.Position = UDim2.fromScale(0.5, 0.5)
-	label.Size = UDim2.new(1, -WORD_STROKE * 4, 1, -WORD_STROKE * 4)
+	label.Size = UDim2.new(1, -WORD_INSET * 2, 1, -WORD_INSET * 2)
+	label.Rotation = TILT
+	label.ZIndex = 5
 	label.Parent = group
 	local stroke = Instance.new("UIStroke")
 	stroke.Color = TEXT_OUTLINE
 	stroke.Thickness = WORD_STROKE
+	stroke.Transparency = 1
 	stroke.Parent = label
 	group.Parent = parent
 	return { group = group, label = label, stroke = stroke }

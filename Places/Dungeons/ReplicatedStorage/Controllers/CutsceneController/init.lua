@@ -371,8 +371,17 @@ function CutsceneController.PlayArcaneCutscene(self: typeof(CutsceneController),
 		CutsceneIsolationController:SetActive(true)
 	end
 	if typeof(config.path) == "string" then
-		-- PlayCutscene yields for the whole camera path.
-		self:PlayCutscene(config.path)
+		-- PlayCutscene yields for the whole camera path. UNDER PCALL
+		-- (2026-12-03): if it throws, everything below still runs. The
+		-- isolation hides every other player and mob on this screen, and a
+		-- cutscene that died here left them hidden for the rest of the run
+		-- (a teammate seen as a name over nothing after a Susanoo cast).
+		local played, problem = pcall(function()
+			self:PlayCutscene(config.path)
+		end)
+		if not played then
+			warn("[CutsceneController] arcane cutscene failed: " .. tostring(problem))
+		end
 		if isolate then
 			CutsceneIsolationController:SetActive(false)
 		end
@@ -392,7 +401,13 @@ function CutsceneController.PlayArcaneCutscene(self: typeof(CutsceneController),
 
 	local beat = newCinematicBeat(duration)
 	self._activeCutscene = beat
-	beat:Play()
+	-- Under pcall, like the camera path above: the cleanup below must run.
+	local played, problem = pcall(function()
+		beat:Play()
+	end)
+	if not played then
+		warn("[CutsceneController] arcane cutscene failed: " .. tostring(problem))
+	end
 	self._activeCutscene = nil
 
 	AmbientGradientInterfaceController:SetStrong(false)

@@ -237,10 +237,10 @@ local MOB_WORLD_SOUND_IDS = {
 	71234116852411,
 	86580255667832,
 	83680922290300,
-	-- His Orb Spiral's wind, and the orb sound (the Wizard's cast too).
+	-- His Orb Spiral's wind, and the orb sound (the Shaman's cast too).
 	138164652526396,
 	130293516985070,
-	-- The Wizard's cast burst.
+	-- The Shaman's cast burst.
 	182765513,
 	-- His Closing Rings: two together as each band goes off.
 	140726534248280,
@@ -482,16 +482,16 @@ local function stepFlash(state: FlashState)
 	end
 end
 
--- THE NINE TAILED BEAST'S ORB SPIRAL (2026-12-03): the Wizard's orb
--- (GameAssets.VFX.WizardFireball.Projectile), flown down a box telegraph
+-- THE NINE TAILED BEAST'S ORB SPIRAL (2026-12-03): the Shaman's orb
+-- (GameAssets.VFX.ShamanFireball.Projectile), flown down a box telegraph
 -- from the end its fill sweeps from, at the speed the server sweeps its
 -- hit at (EffectSpeed), let go as the wind-up ends. Only a picture: the
 -- server decides who it hit (MobService.RunOrbSpiral).
-local WIZARD_ORB_EFFECT = "WizardOrb"
-local WIZARD_ORB_VFX = "WizardFireball"
-local WIZARD_ORB_HEIGHT_STUDS = 3
-local WIZARD_ORB_DEFAULT_SPEED = 15
-local WIZARD_ORB_LINGER_SECONDS = 1
+local SHAMAN_ORB_EFFECT = "ShamanOrb"
+local SHAMAN_ORB_VFX = "ShamanFireball"
+local SHAMAN_ORB_HEIGHT_STUDS = 3
+local SHAMAN_ORB_DEFAULT_SPEED = 15
+local SHAMAN_ORB_LINGER_SECONDS = 1
 
 local function flyStripOrb(
 	mobModel: Model?,
@@ -507,8 +507,8 @@ local function flyStripOrb(
 		look = -look
 	end
 	local length = size.Z
-	local start = stripCFrame.Position - look * length / 2 + Vector3.new(0, WIZARD_ORB_HEIGHT_STUDS, 0)
-	local speed = math.max(serverSpeed or WIZARD_ORB_DEFAULT_SPEED, 1)
+	local start = stripCFrame.Position - look * length / 2 + Vector3.new(0, SHAMAN_ORB_HEIGHT_STUDS, 0)
+	local speed = math.max(serverSpeed or SHAMAN_ORB_DEFAULT_SPEED, 1)
 	GameClock.Delay(math.max(windUp, 0), function()
 		if mobModel then
 			local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
@@ -525,7 +525,7 @@ local function flyStripOrb(
 		end
 		local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
 		local vfx = gameAssets and gameAssets:FindFirstChild("VFX")
-		local folder = vfx and vfx:FindFirstChild(WIZARD_ORB_VFX)
+		local folder = vfx and vfx:FindFirstChild(SHAMAN_ORB_VFX)
 		local template = folder and folder:FindFirstChild("Projectile")
 		if not template or not template:IsA("Model") then
 			return
@@ -558,7 +558,7 @@ local function flyStripOrb(
 						descendant.Transparency = 1
 					end
 				end
-				GameClock.Debris(orb, WIZARD_ORB_LINGER_SECONDS)
+				GameClock.Debris(orb, SHAMAN_ORB_LINGER_SECONDS)
 				return
 			end
 			orb:PivotTo(CFrame.new(start + look * travelled) * facing)
@@ -584,6 +584,9 @@ local STRIP_DRAGON_BLAST_STUDS = 6
 -- gets the same head start, during his wind-up (0.15 s at first: the roar
 -- was still coming up with the dragon half way across, and read as late).
 local STRIP_DRAGON_ROAR_LEAD_SECONDS = 0.75
+-- MobService's mark on him while his Tidal Requiem runs: his aura loops
+-- until it clears or he dies, then fades (2026-12-08).
+local TIDAL_ACTIVE_ATTRIBUTE = "TidalRequiemActive"
 
 local function flyStripDragon(
 	mobModel: Model?,
@@ -606,34 +609,43 @@ local function flyStripDragon(
 	local spell = ArcaneData[ArcaneNames["Water Dragon"]]
 	local speed = serverSpeed
 		or math.max(((spell and spell.dragonSpeed) or 35) * ((spell and spell.mobDragonSpeedScale) or 1), 1)
-	-- Its roar leads it: the module is called that much early and holds
-	-- the dragon itself back (WaterDragon Strip.roarLead).
-	local roarLead = math.clamp(STRIP_DRAGON_ROAR_LEAD_SECONDS, 0, math.max(windUp, 0))
-	GameClock.Delay(math.max(windUp, 0) - roarLead, function()
-		if mobModel then
-			local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
-			if
-				not mobModel.Parent
-				or mobModel:GetAttribute("AttackInterrupted") == true
-				or (humanoid and humanoid.Health <= 0)
-			then
-				return
+	if isLocalDeathCinematicPlaying() then
+		return
+	end
+	local function standing(): boolean
+		if not mobModel then
+			return true
+		end
+		local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+		return mobModel.Parent ~= nil
+			and mobModel:GetAttribute("AttackInterrupted") ~= true
+			and not (humanoid and humanoid.Health <= 0)
+	end
+	local tidal = mobModel ~= nil and mobModel:GetAttribute(TIDAL_ACTIVE_ATTRIBUTE) == true
+	-- Called as the wind-up starts (2026-12-08): his water aura rises at
+	-- once and fades 0.2 s after the dragon is let go, at the wind-up's
+	-- end; the roar leads the dragon (WaterDragon Strip.launchIn /
+	-- roarLead), and neither goes if he is dead or interrupted by then.
+	playWaterDragon(Players.LocalPlayer, false, nil, {
+		cframe = CFrame.lookAt(start, start + look),
+		length = length,
+		seconds = length / speed,
+		water = STRIP_DRAGON_WATER,
+		foam = STRIP_DRAGON_FOAM,
+		eye = STRIP_DRAGON_EYE,
+		blastRadius = STRIP_DRAGON_BLAST_STUDS,
+		roarLead = STRIP_DRAGON_ROAR_LEAD_SECONDS,
+		caster = mobModel,
+		launchIn = math.max(windUp, 0),
+		stillGo = function(): boolean
+			return standing() and not isLocalDeathCinematicPlaying()
+		end,
+		auraWhile = if tidal and mobModel
+			then function(): boolean
+				return standing() and mobModel:GetAttribute(TIDAL_ACTIVE_ATTRIBUTE) == true
 			end
-		end
-		if isLocalDeathCinematicPlaying() then
-			return
-		end
-		playWaterDragon(Players.LocalPlayer, false, nil, {
-			cframe = CFrame.lookAt(start, start + look),
-			length = length,
-			seconds = length / speed,
-			water = STRIP_DRAGON_WATER,
-			foam = STRIP_DRAGON_FOAM,
-			eye = STRIP_DRAGON_EYE,
-			blastRadius = STRIP_DRAGON_BLAST_STUDS,
-			roarLead = roarLead,
-		})
-	end)
+			else nil,
+	})
 end
 
 -- Fades out every in-flight hitbox telegraph immediately. Called when a boss
@@ -1162,8 +1174,8 @@ function MobController.Start(self: typeof(MobController))
 		end
 		-- AN ORB HAS NO LANE (2026-12-03, the user's call; a thin red strip
 		-- for 0.4 s at first): the Orb Spiral's orbs are read off the orbs
-		-- themselves, as the Wizard's are. Only the orb is flown.
-		if payload.Effect == WIZARD_ORB_EFFECT then
+		-- themselves, as the Shaman's are. Only the orb is flown.
+		if payload.Effect == SHAMAN_ORB_EFFECT then
 			flyStripOrb(payload.Mob, payload.CFrame, payload.Size, payload.SweepFrom, windUp, payload.EffectSpeed)
 			return
 		end
@@ -1300,7 +1312,7 @@ function MobController.Start(self: typeof(MobController))
 
 	-- Ranged projectile cast. Delegates to VFXController's
 	-- MobProjectiles dispatcher — each projectile type has its own
-	-- per-projectile module (WizardFireball.lua etc.) that owns the
+	-- per-projectile module (ShamanFireball.lua etc.) that owns the
 	-- full client-side trajectory + impact callback. MobController
 	-- stays a thin plumbing layer; the actual VFX logic lives co-
 	-- located with the player arcane spell modules under VFXController/.

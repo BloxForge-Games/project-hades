@@ -2,7 +2,12 @@
 --[[
      Module: RelicInterfaceController.lua
      Description:
-     UI root / React bridge
+     UI root / React bridge for the C tray. Two tabs since 2026-12-08:
+     RELICS (the run's relics) and BAG (the Run Bag: the gear carried this
+     run, RunEscrowService, 5 to 8 by tier, banked on the walk-out and spilled
+     on a full death). A relic or a gear piece that comes in unseen raises
+     a "!" pip on the toolbar's C button and on its tab, cleared once that
+     tab is looked at.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -15,6 +20,8 @@ local RelicController = require(ReplicatedStorage.Controllers.RelicController)
 local InterfaceManagerController =
 	require(ReplicatedStorage.Submodules.Core.Source.Controllers.InterfaceManagerController)
 local RelicNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Relic)
+local PlayerNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Player)
+local RemoteProperty = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Network.RemoteProperty)
 local React = require(ReplicatedStorage.Submodules.Core.Packages.React)
 local ReactRoblox = require(ReplicatedStorage.Submodules.Core.Packages["React-Roblox"])
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
@@ -47,6 +54,15 @@ local INTERFACE_ID = "RelicInterfaceController"
 -- The keyboard toggle (the run inventory's key until 2026-10-31).
 local TOGGLE_KEY = Enum.KeyCode.C
 
+export type Tab = "Relics" | "Bag"
+
+-- The run escrow, { items, gems, coins, arcaneCrystals } for the local
+-- player: the Bag tab reads `items`.
+local EscrowData = RemoteProperty.Client({
+	changed = PlayerNetwork.EscrowDataChanged,
+	get = PlayerNetwork.GetEscrowData,
+})
+
 export type RelicList = {
 	[RelicNames.RelicNames]: number,
 }
@@ -60,6 +76,10 @@ local RelicInterfaceController = {
 	-- Whether the tray is open, by any path (its own toggle, the scope,
 	-- the signals). Read through IsOpen.
 	_isOpen = false,
+	-- The tab the tray shows (the Container reports it).
+	_tab = "Relics" :: Tab,
+	-- Unseen arrivals per tab (the "!" pips).
+	_unseen = { Relics = false, Bag = false } :: { [string]: boolean },
 }
 
 -- False while LifeController hides the toggle (downed, dead); the C key
@@ -91,7 +111,39 @@ RelicInterfaceController.Signals = {
 	-- and true on revive; hiding it also slides the tray shut, since the
 	-- toggle is the way to close it.
 	SetToggleVisible = Signal.new(),
+	-- (unseen: boolean) -- anything unseen on either tab: the toolbar's C
+	-- button pip (ToolBarInterface).
+	OnNotificationChanged = Signal.new(),
+	-- ({ Relics: boolean, Bag: boolean }) -- the per-tab pips.
+	OnUnseenChanged = Signal.new(),
 }
+
+function RelicInterfaceController.HasNotification(self: typeof(RelicInterfaceController)): boolean
+	return self._unseen.Relics == true or self._unseen.Bag == true
+end
+
+-- Marks `tab` unseen (something came in) or seen, and tells the pips.
+function RelicInterfaceController._setUnseen(self: typeof(RelicInterfaceController), tab: Tab, unseen: boolean)
+	if self._unseen[tab] == unseen then
+		return
+	end
+	local before = self:HasNotification()
+	self._unseen = table.clone(self._unseen)
+	self._unseen[tab] = unseen
+	self.Signals.OnUnseenChanged:Fire(self._unseen)
+	local after = self:HasNotification()
+	if after ~= before then
+		self.Signals.OnNotificationChanged:Fire(after)
+	end
+end
+
+-- Something came in on `tab`: unseen unless the tray is open on it.
+function RelicInterfaceController._noteArrival(self: typeof(RelicInterfaceController), tab: Tab)
+	if self._isOpen and self._tab == tab then
+		return
+	end
+	self:_setUnseen(tab, true)
+end
 
 function RelicInterfaceController.IsOpen(self: typeof(RelicInterfaceController)): boolean
 	return self._isOpen
@@ -116,6 +168,33 @@ function RelicInterfaceController._render(_self: typeof(RelicInterfaceController
 	return function()
 		local relicData, setRelicData = React.useState(nil :: { hashmap: RelicList, list: { RelicNames.RelicNames } }?)
 		local relicSlots, setRelicSlots = React.useState(readRelicSlots())
+		local bagItems, setBagItems = React.useState({} :: { any })
+		local bagSize, setBagSize = React.useState(DifficultyData.DefaultBagSlots)
+		local unseen, setUnseen = React.useState(RelicInterfaceController._unseen)
+
+		React.useEffect(function()
+			local conn = RelicInterfaceController.Signals.OnUnseenChanged:Connect(setUnseen)
+			return function()
+				conn:Disconnect()
+			end
+		end, {})
+
+		-- The Run Bag, and its arrivals: a count that went UP (the first
+		-- snapshot only records, so a rejoin never reads as a pickup).
+		React.useEffect(function()
+			local lastCount: number? = nil
+			return EscrowData:Observe(function(value: any)
+				local items = if type(value) == "table" and type(value.items) == "table" then value.items else {}
+				setBagItems(items)
+				-- The tier's bag size (RunEscrowService `capacity`).
+				local capacity = if type(value) == "table" then value.capacity else nil
+				setBagSize(if type(capacity) == "number" then capacity else DifficultyData.DefaultBagSlots)
+				if lastCount ~= nil and #items > lastCount then
+					RelicInterfaceController:_noteArrival("Bag")
+				end
+				lastCount = #items
+			end)
+		end, {})
 
 		-- Re-render the tray whenever the server moves the cap (a new run's
 		-- tier), so the locked boxes follow it live.
@@ -133,11 +212,17 @@ function RelicInterfaceController._render(_self: typeof(RelicInterfaceController
 
 		React.useEffect(function()
 			local onRelicUpdateConn
+			local lastCount: number? = nil
 
 			onRelicUpdateConn = RelicController.Signals.OnRelicsUpdated:Connect(
 				function(userId: number, hashmap: RelicList, list: { RelicNames.RelicNames })
 					if userId == Players.LocalPlayer.UserId then
 						setRelicData({ hashmap = hashmap, list = list })
+						-- A relic came in (the first update only records).
+						if lastCount ~= nil and #list > lastCount then
+							RelicInterfaceController:_noteArrival("Relics")
+						end
+						lastCount = #list
 					end
 				end
 			)
@@ -165,6 +250,18 @@ function RelicInterfaceController._render(_self: typeof(RelicInterfaceController
 
 				relicData = relicData,
 				relicSlots = relicSlots,
+				bagItems = bagItems,
+				bagSize = bagSize,
+				unseen = unseen,
+				-- The tab on screen: looking at it clears its pip.
+				onTabShown = function(tab: Tab)
+					RelicInterfaceController._tab = tab
+					RelicInterfaceController:_setUnseen(tab, false)
+				end,
+				-- The Bag tab's Drop: the piece lands by the player.
+				onDropGear = function(uuid: string): boolean
+					return PlayerNetwork.DropRunItem.Invoke(uuid)
+				end,
 				setVisibleSignal = RelicInterfaceController.Signals.SetVisible,
 				toggleVisibleSignal = RelicInterfaceController.Signals.SetToggleVisible,
 				sellModeSignal = RelicInterfaceController.Signals.SetSellMode,

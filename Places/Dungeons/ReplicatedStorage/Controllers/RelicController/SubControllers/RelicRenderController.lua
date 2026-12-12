@@ -18,6 +18,8 @@ local CollectionService = game:GetService("CollectionService")
 local InCombatController = require(ReplicatedStorage.Controllers.InCombatController)
 local RelicNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Relic)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
+local ItemRarity = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ItemRarity)
+local RarityColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.RarityColors)
 local getRelicModelTemplate = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Relic.getRelicModelTemplate)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local PickupHoverStyle = require(ReplicatedStorage.Submodules.Core.Shared.Data.PickupHoverStyle)
@@ -217,6 +219,22 @@ function RelicRenderController._syncPlayerRelics(
 		end
 		local primaryPart = model.PrimaryPart :: BasePart
 		primaryPart.Anchored = true
+		-- A COMMON RELIC SPARKLES IN THE COMMON COLOUR (2026-12-04, the user's
+		-- call): the ten that came down from Rare kept the blue authored into
+		-- their models. Only Commons are recoloured; every other tier keeps
+		-- the sparkle its model has. (DropService does the same for the drop
+		-- on the floor.)
+		if rarity == ItemRarity.Common then
+			local sparkle = primaryPart:FindFirstChild("RelicParticleAttachment")
+			if sparkle then
+				local commonColor = ColorSequence.new(RarityColors:Get(ItemRarity.Common))
+				for _, emitter in sparkle:GetDescendants() do
+					if emitter:IsA("ParticleEmitter") then
+						emitter.Color = commonColor
+					end
+				end
+			end
+		end
 		-- Enforce PrimaryPart invisibility — anchor / adornee part, must
 		-- never render. Templates SHOULD author it at Transparency=1, but a
 		-- missed authoring shows up as an orange box around the orbiting

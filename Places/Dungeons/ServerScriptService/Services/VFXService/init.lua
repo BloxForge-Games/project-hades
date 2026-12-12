@@ -239,13 +239,19 @@ local BOMB_HITBOXES: { [string]: boolean } = {
 
 -- A real spell's hit on one mob: the damage, then the spell-hit gimmicks
 -- (RelicGimmickService).
+-- `impactAt` (2026-12-04): where the SPELL landed, for the gimmicks that
+-- go down on the spot (the Frost Zone). nil = the hit's own CFrame, which
+-- for every hitbox and sweep is the blast's centre or the projectile's
+-- point; false = this hit is not the spell's impact (the Water Dragon
+-- sweeping past a mob on its way to the explosion), so nothing settles here.
 function VFXService._spellHit(
 	_self: typeof(VFXService),
 	model: Model,
 	cframe: CFrame,
 	activePlayer: Player,
 	vfxName: string,
-	arcaneIndexData: { [any]: any }
+	arcaneIndexData: { [any]: any },
+	impactAt: (Vector3 | false)?
 )
 	-- Where the mob stood, read BEFORE the damage (2026-11-28): a hit that
 	-- kills takes the body away, and the gimmicks that land on the spot
@@ -254,7 +260,8 @@ function VFXService._spellHit(
 	onHitboxDamage(model, cframe, activePlayer, arcaneIndexData, true, false)
 	local gimmicks = Blitz.OptionalService("RelicGimmickService")
 	if gimmicks then
-		gimmicks:OnSpellHit(activePlayer, vfxName, model, hitAt)
+		local impact: Vector3 | false = if impactAt == nil then cframe.Position else impactAt
+		gimmicks:OnSpellHit(activePlayer, vfxName, model, hitAt, impact)
 	end
 end
 
@@ -789,6 +796,11 @@ function VFXService._onCastRequested(self: typeof(VFXService), player: Player, v
 	if freeCast then
 		effectiveManaCost = 0
 	end
+	-- Studio test sessions cast for free (2026-12-07; mirrored in
+	-- ArcaneController:GetEffectiveManaCost).
+	if RunService:IsStudio() then
+		effectiveManaCost = 0
+	end
 
 	local arcaneData = ArcaneService:GetPlayerArcaneData(player)
 	if not arcaneData or arcaneData.mana - effectiveManaCost < 0 then
@@ -824,6 +836,11 @@ function VFXService._onCastRequested(self: typeof(VFXService), player: Player, v
 	newCooldown = math.clamp(newCooldown, math.min(floor or 0, baseCooldown), baseCooldown)
 
 	if freeCast then
+		newCooldown = 0
+	end
+	-- Studio test sessions have no cooldowns (2026-12-09; mirrored in
+	-- ArcaneController). The cast lock still holds for the cast itself.
+	if RunService:IsStudio() then
 		newCooldown = 0
 	end
 
@@ -914,7 +931,9 @@ function VFXService._onCastRequested(self: typeof(VFXService), player: Player, v
 	-- The weapon stays hidden through the cast AND any cutscene it plays
 	-- (2026-11-09; the cast's `duration` alone before, so Susanoo's weapon
 	-- came back 2.25 s into a 9 s cutscene).
-	local weaponHiddenSeconds = duration
+	-- A spell whose pose outlasts its `duration` names how long
+	-- (weaponHiddenSeconds, Water Dragon's seal, 2026-12-08).
+	local weaponHiddenSeconds = math.max(duration, tonumber(arcaneIndexData.weaponHiddenSeconds) or 0)
 	if cutscene and cutscene.enabled == true then
 		weaponHiddenSeconds = math.max(duration, cutscene.duration or DEFAULT_ARCANE_CUTSCENE_SECONDS)
 	end

@@ -8,8 +8,6 @@ local tweenGui = require(ReplicatedStorage.Submodules.Core.Shared.Functions.UI.t
 local uiSound = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.uiSound)
 local shineStroke = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.shineStroke)
 local RarityColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.RarityColors)
-local ElementTreeData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ElementTreeData)
-local ItemRarity = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ItemRarity)
 
 -- A FILLED slot's ring (2026-10-22): the inventory tiles' animated shine
 -- outline in the relic's RARITY colour, at the resting stroke's own
@@ -30,13 +28,8 @@ local LOCK_ICON = "rbxassetid://4830959937"
 local SLOT_ICON_SIZE = 0.85
 local SLOT_ICON_MAX = 1
 -- The padlock keeps its own size.
--- The element-tree badge (2026-11-12): the tree's emblem
--- (ElementTreeData.icon) tucked into a filled box's top-left corner, so a
--- build's trees read at a glance. Neutral relics wear the Neutral star;
--- Cursed relics (also Neutral in RelicData) wear none, their rarity is
--- their identity.
-local TREE_BADGE_SIZE = 0.36
-local TREE_BADGE_POSITION = UDim2.fromScale(0.16, 0.16)
+-- (The element-tree badge in a box's top-left corner, 2026-11-12, went
+-- 2026-12-08: the user's call.)
 local LOCK_ICON_SIZE = 0.75
 -- A FILLED slot (2026-11-04): the tile is the rarity colour taken most of
 -- the way to near-black, so the art reads on it (a gold sword on a solid
@@ -72,6 +65,10 @@ local DEFAULT_LOCKED_LOOK = {
 --                         that same index.
 --   lockedLook            optional { background, icon, shadowVisible }
 --                         override for the locked look.
+--   item                  a GEAR piece instead of a relic (the Bag tab,
+--                         2026-12-08): { image, rarity }. relicName is then
+--                         the piece's uuid (what the selection matches) and
+--                         count 1; it draws like a relic of that rarity.
 --   onHover               optional (relicName: string?, slot: GuiObject?)
 --                         -> (): the tray's hover tooltip. Called with
 --                         the relic and the box on MouseEnter of a FILLED
@@ -80,22 +77,24 @@ local DEFAULT_LOCKED_LOOK = {
 local function RelicEntryContainer(props: any)
 	local relicName = props.relicName
 	local count = props.count
-	local relicInfo = RelicData[relicName]
+	local item = props.item
+	local relicInfo = if item then nil else RelicData[relicName]
 	local selectedRelic = props.selectedRelic
 	local locked = props.locked == true
 	local slotIndex = props.slotIndex
 	local lockedLook = props.lockedLook or DEFAULT_LOCKED_LOOK
 	local iconScale: number = if not locked and relicInfo and relicInfo.icon then relicInfo.iconScale or 1 else 1
 	local slotIconSize = if locked then LOCK_ICON_SIZE else math.min(SLOT_ICON_SIZE * iconScale, SLOT_ICON_MAX)
-	local filled = not locked and relicInfo ~= nil
-	local rarityColor: Color3? = if filled and relicInfo then relicInfo.color else nil
-	local iconImage = if locked then LOCK_ICON else relicInfo and relicInfo.icon or "rbxassetid://72334652371090"
-	local treeData = filled
-		and relicInfo
-		and relicInfo.rarity ~= ItemRarity.Cursed
-		and relicInfo.tree
-		and ElementTreeData[relicInfo.tree]
-	local treeIcon: string? = if treeData then treeData.icon else nil
+	local filled = not locked and (relicInfo ~= nil or item ~= nil)
+	local rarityColor: Color3? = if not filled
+		then nil
+		elseif item then RarityColors:Get(item.rarity)
+		elseif relicInfo then relicInfo.color
+		else nil
+	local iconImage = if locked
+		then LOCK_ICON
+		elseif item then item.image or ""
+		else relicInfo and relicInfo.icon or "rbxassetid://72334652371090"
 	local containerRef = React.useRef(nil)
 	local selectionAnchorRef = React.useRef(nil)
 
@@ -131,8 +130,8 @@ local function RelicEntryContainer(props: any)
 		end
 	end, { selectedRelic })
 
-	local hasRing = not locked and count > 0 and relicInfo ~= nil
-	local ringColor = RarityColors:Get(relicInfo and relicInfo.rarity)
+	local hasRing = not locked and count > 0 and filled
+	local ringColor = RarityColors:Get(if item then item.rarity else relicInfo and relicInfo.rarity)
 	React.useEffect(function()
 		local anchor = selectionAnchorRef.current
 		if not hasRing or not anchor then
@@ -173,7 +172,7 @@ local function RelicEntryContainer(props: any)
 			if interactable then
 				uiSound:PlayHover()
 			end
-			if props.onHover and hasRing then
+			if props.onHover and hasRing and not item then
 				props.onHover(relicName, containerRef.current)
 			end
 			-- TweenService:Create(
@@ -302,22 +301,9 @@ local function RelicEntryContainer(props: any)
 			ImageColor3 = if locked then lockedLook.icon else Color3.fromRGB(255, 255, 255),
 			BackgroundTransparency = 1,
 			ScaleType = Enum.ScaleType.Fit,
-			Visible = locked or relicInfo ~= nil,
+			Visible = locked or filled,
 			ZIndex = 5,
 		}),
-
-		-- The tree's emblem in the corner (see TREE_BADGE_*), over the art.
-		TreeBadge = if treeIcon
-			then React.createElement("ImageLabel", {
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = TREE_BADGE_POSITION,
-				Size = UDim2.fromScale(TREE_BADGE_SIZE, TREE_BADGE_SIZE),
-				Image = treeIcon,
-				BackgroundTransparency = 1,
-				ScaleType = Enum.ScaleType.Fit,
-				ZIndex = 6,
-			})
-			else nil,
 
 		-- Count badge ("1/1") kept in the tree but hidden — toggle Visible back
 		-- on if stacking ever returns. With max stack = 1 the number is noise.

@@ -22,6 +22,11 @@ local CHIP_POSITION = UDim2.fromScale(0.5, 0.78)
 local CHIP_SIZE = UDim2.fromOffset(150, 26)
 local CHIP_COLOR = Color3.fromRGB(20, 28, 22)
 local BONUS_COLOR = Color3.fromRGB(85, 255, 127)
+-- OFF THE SCREEN (2026-12-03, the user's call: with a friend in the run it
+-- sat over the health bar for the whole run). The bonus itself still
+-- applies and the run summary still shows it; flip this to bring the
+-- chip back.
+local SHOW_CHIP = false
 
 local FriendBonusInterfaceController = {
 	Name = "FriendBonusInterfaceController",
@@ -50,7 +55,7 @@ local function Chip()
 		IgnoreGuiInset = true,
 		ClipToDeviceSafeArea = true,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		Enabled = bonus > 0,
+		Enabled = SHOW_CHIP and bonus > 0,
 	}, {
 		Chip = React.createElement("TextLabel", {
 			AnchorPoint = CHIP_ANCHOR,
