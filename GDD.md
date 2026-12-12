@@ -798,3 +798,6 @@ the shelved relics as a rotation.
 - Unresolved tuning: failure chances on late upgrades; the exact Crystal price of an Arcane Chest
   and the direct-feed rate; Earth's numbers once Nightmare is tested.
 - Explicitly postponed: Fate Cards.
+- AFK auto-play v1 is the first post-launch update (2026-12-08): while the player stays connected,
+  a bot plays a dungeon's Easy floor with no boss for a capped share of Gold, Crystals and gear,
+  and nothing else progresses. Spec: `Docs/AfkAutoPlay.md`.
