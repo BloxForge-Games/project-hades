@@ -468,6 +468,7 @@ function RunFlowService.ResolveCrossroads(self: typeof(RunFlowService), onPad: {
 		return
 	end
 	self._crossroadsOpen = false
+	local run = DungeonService:GetRun()
 	local going: { [Player]: boolean } = {}
 	for _, player in onPad do
 		going[player] = true
@@ -479,6 +480,11 @@ function RunFlowService.ResolveCrossroads(self: typeof(RunFlowService), onPad: {
 		end
 		if going[player] or self._descending[player] then
 			descenders += 1
+			-- The descend share per floor (2026-12-14).
+			local analytics = Blitz.OptionalService("AnalyticsService")
+			if analytics then
+				analytics:Custom(player, "Descended", DungeonService:GetFloor() + 1, { run and run.difficulty or "" })
+			end
 		else
 			self:_extractPlayer(player)
 		end
