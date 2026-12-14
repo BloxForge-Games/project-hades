@@ -8,7 +8,8 @@
 
 	Only members of the game's group at Constants.COMMAND_MIN_GROUP_RANK
 	(250) or above may run them, in Studio too (2026-10-27) -- except
-	PUBLIC_COMMANDS (/wipedata, 2026-10-28), which anyone may run. The one
+	PUBLIC_COMMANDS (empty since 2026-12-12; /wipedata was public from
+	2026-10-28), which anyone may run. The one
 	gate is `_canRun` below.
 
 	--- ANATOMY ---
@@ -1693,11 +1694,11 @@ COMMANDS = {
 	},
 }
 
--- Commands ANYONE may run, rank or not (2026-10-28): /wipedata only ever
--- resets the caller's own profile.
-local PUBLIC_COMMANDS: { [string]: boolean } = {
-	wipedata = true,
-}
+-- Commands ANYONE may run, rank or not. Empty since 2026-12-12: /wipedata
+-- was public from 2026-10-28 (it only resets the caller's own profile),
+-- but one typed word in a live game with Robux purchases is a lost save
+-- and a refund dispute, so it is rank-gated like every other command.
+local PUBLIC_COMMANDS: { [string]: boolean } = {}
 
 --[ Private ]--
 
