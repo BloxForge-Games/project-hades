@@ -28,6 +28,30 @@
 	once. A queue waits until it fills; the X on the pill leaves it. A
 	party that changes while queued leaves the queue.
 
+	START NOW (2026-12-13, the user's call: a run can always start short).
+	The leader's Start Now flags the ticket (startNow, in MemoryStore too).
+	The matcher, after its exact squads, builds one more squad around each
+	flagged ticket from the oldest open tickets that fit (see SHORT SQUAD
+	OFFERS), and launches it however full it is. The dungeon already scales enemies and waves to
+	its active players (EnemyScalingService, MobSpawnService). A short
+	squad does not feed the wait estimate (it did not fill).
+
+	SHORT SQUAD OFFERS (2026-12-13, the user's call: nobody is pulled into
+	a short run without saying yes). A ticket queued with "Allow short
+	squads" off (allowShort false) is never part of a Start Now squad. One
+	with it on is OFFERED the seat first: the matcher stamps an offer on
+	it (anchor = the Start Now ticket, OFFER_SECONDS to answer) and
+	announces it (OFFER_TOPIC; the owner's refresh finds the stamp if the
+	message is lost). The leader's Join stamps `accepted`; Decline or
+	silence stamps `declined` for that anchor and the ticket stays queued.
+	The Start Now squad launches once none of its offers is open, with
+	everyone who said yes. Another Start Now ticket joins without asking.
+
+	WAIT (2026-12-12): every formed match folds its tickets' average wait
+	into the queue's rolling estimate (MatchmakingData WAIT_MAP), which a
+	new ticket reads and the pill shows. A ticket still searching after
+	SLOW_QUEUE_SECONDS gets one notification suggesting Solo or friends.
+
 	Closed testing (2026-10-30): every player in the party must hold
 	Constants.QUEUE_MIN_GROUP_RANK in the game's group to queue.
 
@@ -55,6 +79,7 @@ local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.Dif
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
 local MatchmakingData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MatchmakingData)
 local getPlayerLevel = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Player.getPlayerLevel)
+local arcaneIndex = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Arcane.arcaneIndex)
 
 local PartyService = require(script.Parent.PartyService)
 local reserveRunServer = require(ServerScriptService.Submodules.Core.Source.Functions.reserveRunServer)
@@ -75,6 +100,18 @@ type Ticket = {
 	launched: boolean,
 	-- The match it is launching into.
 	launchedMatch: string?,
+	-- The queue's recent fill time (WAIT_MAP), nil while unknown.
+	estimatedWait: number?,
+	-- The slow-queue notice was sent.
+	slowNotified: boolean,
+	-- The leader pressed Start Now: launch with whoever is matched.
+	startNow: boolean,
+	-- Queued with "Allow short squads" on: may be offered a Start Now seat.
+	allowShort: boolean,
+	-- The open short-squad offer, nil when none.
+	offer: LocalOffer?,
+	-- Anchors whose offers this ticket declined or let lapse.
+	declined: { [string]: boolean },
 }
 
 -- What a ticket holds in MemoryStore.
@@ -87,7 +124,23 @@ type StoredTicket = {
 	claim: string?,
 	claimedAt: number?,
 	match: Match?,
+	startNow: boolean?,
+	allowShort: boolean?,
+	-- A seat offered in a Start Now squad (SHORT SQUAD OFFERS).
+	offer: StoredOffer?,
+	-- The anchor whose offer the leader accepted.
+	accepted: string?,
+	-- Anchors whose offers it declined or let lapse.
+	declined: { [string]: boolean }?,
 }
+
+-- A short-squad offer as the matcher stamps it: the Start Now ticket it
+-- is for, the players the squad would have, and when it lapses.
+type StoredOffer = { anchor: string, filled: number, expiresAt: number }
+-- ...and as the ticket's own server holds it.
+type LocalOffer = { anchor: string, filled: number, expiresAt: number, accepted: boolean }
+
+type Entry = { key: string, value: StoredTicket }
 
 type Match = {
 	matchId: string,
@@ -97,6 +150,8 @@ type Match = {
 	difficulty: string,
 	leaderUserId: number,
 	tickets: { string },
+	-- Players in the match (below the squad after a Start Now).
+	size: number,
 }
 
 local MatchmakingService = {
@@ -130,6 +185,31 @@ local function now(): number
 	return workspace:GetServerTimeNow()
 end
 
+local SQUAD_NAMES = { [2] = "Duo", [3] = "Trio", [4] = "Quad" }
+
+-- The queue's recent fill time in seconds, or nil (none, or unreadable).
+local function readWait(key: string): number?
+	local ok, stored = pcall(function()
+		return MemoryStoreService:GetSortedMap(MatchmakingData.WAIT_MAP):GetAsync(key)
+	end)
+	if ok and type(stored) == "number" then
+		return stored
+	end
+	return nil
+end
+
+-- Folds one match's average wait into the queue's estimate.
+local function recordWait(key: string, seconds: number)
+	pcall(function()
+		MemoryStoreService:GetSortedMap(MatchmakingData.WAIT_MAP):UpdateAsync(key, function(old: number?)
+			if type(old) ~= "number" then
+				return seconds
+			end
+			return old + (seconds - old) * MatchmakingData.WAIT_SMOOTHING
+		end, MatchmakingData.WAIT_SECONDS)
+	end)
+end
+
 --[ Queue state to clients ]--
 
 function MatchmakingService._sendState(
@@ -145,6 +225,15 @@ function MatchmakingService._sendState(
 		StartedAt = ticket.startedAt,
 		Matched = matched,
 		Status = status :: any,
+		EstimatedWait = ticket.estimatedWait,
+		StartingNow = ticket.startNow,
+		Offer = if ticket.offer
+			then {
+				Filled = ticket.offer.filled,
+				ExpiresAt = ticket.offer.expiresAt,
+				Accepted = ticket.offer.accepted,
+			}
+			else nil,
 	}
 	for _, player in ticket.players do
 		if player.Parent == Players then
@@ -199,6 +288,10 @@ end
 local function refusal(players: { Player }, dungeonId: string, difficulty: string): string?
 	local dungeon = DungeonData[dungeonId]
 	local tier = DifficultyData.Tiers[difficulty]
+	-- An unshipped dungeon is closed to everyone (2026-12-12).
+	if not arcaneIndex.isDungeonReleased(dungeonId) then
+		return ("%s is coming soon."):format(dungeon.displayName)
+	end
 	for _, player in players do
 		local allowed = canQueue(player)
 		if allowed == nil then
@@ -227,7 +320,8 @@ function MatchmakingService.StartQueue(
 	player: Player,
 	dungeonId: string,
 	difficulty: string,
-	squad: number
+	squad: number,
+	allowShort: boolean
 )
 	local dungeon = DungeonData[dungeonId]
 	if not dungeon or type(dungeon.placeId) ~= "number" or not DifficultyData.IsValid(difficulty) then
@@ -275,6 +369,12 @@ function MatchmakingService.StartQueue(
 		startedAt = now(),
 		launched = false,
 		launchedMatch = nil,
+		estimatedWait = nil,
+		slowNotified = false,
+		startNow = false,
+		allowShort = allowShort,
+		offer = nil,
+		declined = {},
 	}
 	self._tickets[ticket.id] = ticket
 	for _, member in players do
@@ -304,6 +404,32 @@ function MatchmakingService.StartQueue(
 	task.spawn(function()
 		self:_writeTicket(ticket)
 	end)
+	task.spawn(function()
+		local estimate = readWait(ticket.queueKey)
+		if estimate and self._tickets[ticket.id] == ticket and not ticket.launched then
+			ticket.estimatedWait = estimate
+			self:_sendState(ticket, "Searching", #players)
+		end
+	end)
+end
+
+-- Tells a ticket's players once that their queue is slow.
+function MatchmakingService._checkSlow(_self: typeof(MatchmakingService), ticket: Ticket)
+	if ticket.slowNotified or ticket.launched then
+		return
+	end
+	if now() - ticket.startedAt < MatchmakingData.SLOW_QUEUE_SECONDS then
+		return
+	end
+	ticket.slowNotified = true
+	local text = ("Few players are queuing for %s right now. Press Start Now to go with who you have: the dungeon scales to your squad."):format(
+		SQUAD_NAMES[ticket.squad] or "this squad"
+	)
+	for _, player in ticket.players do
+		if player.Parent == Players then
+			notify(player, "Still Searching", text, NotificationColors.System)
+		end
+	end
 end
 
 -- Leaves the queue for `player`'s whole party.
@@ -325,6 +451,136 @@ function MatchmakingService.CancelQueue(self: typeof(MatchmakingService), player
 	end
 end
 
+-- Start Now: the leader launches the queued run with whoever is matched.
+function MatchmakingService.StartNow(self: typeof(MatchmakingService), player: Player)
+	local ticket = self._ticketOf[player]
+	if not ticket or ticket.launched or ticket.startNow then
+		return
+	end
+	if ticket.leader ~= player then
+		notify(player, "Party", "Only your party leader can start the run.")
+		return
+	end
+	ticket.startNow = true
+	-- Now the anchor of its own squad: any seat it was offered is moot.
+	ticket.offer = nil
+	self:_sendState(ticket, "Searching", #ticket.players)
+	task.spawn(function()
+		-- A failed write is healed by the next refresh, which stamps the
+		-- flag too; a claimed ticket is being matched already.
+		pcall(function()
+			queueMap(ticket.queueKey):UpdateAsync(ticket.id, function(stored: StoredTicket?, sortKey)
+				if stored == nil or stored.claim or stored.match then
+					return nil
+				end
+				stored.startNow = true
+				return stored, sortKey
+			end, MatchmakingData.TICKET_SECONDS)
+		end)
+		if self._tickets[ticket.id] == ticket and not ticket.launched then
+			self:_matchQueue(ticket.queueKey)
+		end
+	end)
+end
+
+-- The leader's answer to a short-squad offer: Join (true) or Decline.
+function MatchmakingService.AnswerOffer(self: typeof(MatchmakingService), player: Player, accept: boolean)
+	local ticket = self._ticketOf[player]
+	local offer = if ticket then ticket.offer else nil
+	if not ticket or not offer or ticket.launched or offer.accepted then
+		return
+	end
+	if ticket.leader ~= player then
+		notify(player, "Party", "Only your party leader can answer.")
+		return
+	end
+	if accept then
+		offer.accepted = true
+	else
+		ticket.offer = nil
+		ticket.declined[offer.anchor] = true
+	end
+	self:_sendState(ticket, "Searching", #ticket.players)
+	task.spawn(function()
+		local stamped, claimed = false, false
+		pcall(function()
+			queueMap(ticket.queueKey):UpdateAsync(ticket.id, function(stored: StoredTicket?, sortKey)
+				stamped, claimed = false, false
+				if stored == nil then
+					return nil
+				end
+				if stored.claim or stored.match then
+					claimed = true
+					return nil
+				end
+				local storedOffer = stored.offer
+				if not storedOffer or storedOffer.anchor ~= offer.anchor then
+					return nil
+				end
+				if accept then
+					stored.accepted = offer.anchor
+				else
+					local declined = stored.declined or {}
+					declined[offer.anchor] = true
+					stored.declined = declined
+					stored.offer = nil
+				end
+				stamped = true
+				return stored, sortKey
+			end, MatchmakingData.TICKET_SECONDS)
+		end)
+		if not accept or self._tickets[ticket.id] ~= ticket or ticket.launched then
+			return
+		end
+		if stamped then
+			self:_matchQueue(ticket.queueKey)
+		elseif not claimed and ticket.offer == offer then
+			-- Too late: the offer lapsed or its squad already left.
+			ticket.offer = nil
+			ticket.declined[offer.anchor] = true
+			self:_sendState(ticket, "Searching", #ticket.players)
+			notify(player, "Squad", "That squad already left. You're still in the queue.", NotificationColors.System)
+		end
+	end)
+end
+
+-- Brings a ticket's offer in line with its stamp (or the announcement):
+-- takes a new offer, and drops one that lapsed (an accepted one a little
+-- later, in case its squad never launched).
+function MatchmakingService._syncOffer(self: typeof(MatchmakingService), ticket: Ticket, offer: StoredOffer?)
+	if ticket.launched or ticket.startNow or not ticket.allowShort then
+		return
+	end
+	local current = ticket.offer
+	local time = now()
+	if
+		offer
+		and offer.expiresAt > time
+		and not ticket.declined[offer.anchor]
+		and (current == nil or current.anchor ~= offer.anchor)
+	then
+		ticket.offer = {
+			anchor = offer.anchor,
+			filled = offer.filled,
+			expiresAt = offer.expiresAt,
+			accepted = false,
+		}
+		self:_sendState(ticket, "Searching", #ticket.players)
+		if ticket.leader.Parent == Players then
+			notify(
+				ticket.leader,
+				"Squad Starting",
+				("A %d/%d squad is starting now. Join it from the queue bar."):format(offer.filled, ticket.squad),
+				NotificationColors.System
+			)
+		end
+	elseif current and time > current.expiresAt + (if current.accepted then MatchmakingData.OFFER_SECONDS else 0) then
+		ticket.offer = nil
+		ticket.declined[current.anchor] = true
+		self:_sendState(ticket, "Searching", #ticket.players)
+	end
+end
+
 --[ MemoryStore tickets ]--
 
 function MatchmakingService._userIds(_self: typeof(MatchmakingService), players: { Player }): { number }
@@ -342,6 +598,8 @@ function MatchmakingService._writeTicket(self: typeof(MatchmakingService), ticke
 		leaderUserId = ticket.leader.UserId,
 		jobId = game.JobId,
 		createdAt = ticket.startedAt,
+		startNow = ticket.startNow,
+		allowShort = ticket.allowShort,
 	}
 	local ok, err = pcall(function()
 		queueMap(ticket.queueKey):SetAsync(ticket.id, stored, MatchmakingData.TICKET_SECONDS, ticket.startedAt)
@@ -355,6 +613,7 @@ end
 -- a claim whose matcher died. Recreates a ticket that lapsed.
 function MatchmakingService._refreshTicket(self: typeof(MatchmakingService), ticket: Ticket)
 	local found: Match? = nil
+	local offer: StoredOffer? = nil
 	local ok, err = pcall(function()
 		queueMap(ticket.queueKey):UpdateAsync(ticket.id, function(stored: StoredTicket?, sortKey)
 			if self._tickets[ticket.id] ~= ticket or ticket.launched then
@@ -367,6 +626,8 @@ function MatchmakingService._refreshTicket(self: typeof(MatchmakingService), tic
 					leaderUserId = ticket.leader.UserId,
 					jobId = game.JobId,
 					createdAt = ticket.startedAt,
+					startNow = ticket.startNow,
+					allowShort = ticket.allowShort,
 				},
 					ticket.startedAt
 			end
@@ -378,6 +639,11 @@ function MatchmakingService._refreshTicket(self: typeof(MatchmakingService), tic
 				stored.claim = nil
 				stored.claimedAt = nil
 			end
+			if ticket.startNow then
+				stored.startNow = true
+			end
+			stored.allowShort = ticket.allowShort
+			offer = stored.offer
 			return stored, sortKey
 		end, MatchmakingData.TICKET_SECONDS)
 	end)
@@ -386,6 +652,8 @@ function MatchmakingService._refreshTicket(self: typeof(MatchmakingService), tic
 	end
 	if found then
 		self:_launch(ticket, found)
+	elseif ok then
+		self:_syncOffer(ticket, offer)
 	end
 end
 
@@ -407,8 +675,9 @@ local function takeLock(key: string): boolean
 	return ok and held
 end
 
--- Squads that fill exactly, oldest tickets first.
-local function formSquads(entries: { { key: string, value: StoredTicket } }, squad: number): { { string } }
+-- Squads that fill exactly, oldest tickets first. Also returns the open
+-- tickets and which of them those squads used (for _startNowSquads).
+local function formSquads(entries: { Entry }, squad: number): ({ { string } }, { Entry }, { [string]: boolean })
 	local open = {}
 	for _, entry in entries do
 		local stored = entry.value
@@ -441,7 +710,24 @@ local function formSquads(entries: { { key: string, value: StoredTicket } }, squ
 			table.insert(squads, picked)
 		end
 	end
-	return squads
+	return squads, open, used
+end
+
+-- Marks an unanswered offer lapsed: declined for that anchor.
+local function lapseOffer(map: MemoryStoreSortedMap, id: string, anchorKey: string)
+	pcall(function()
+		map:UpdateAsync(id, function(stored: StoredTicket?, sortKey)
+			local offer = if stored then stored.offer else nil
+			if stored == nil or offer == nil or offer.anchor ~= anchorKey or stored.accepted == anchorKey then
+				return nil
+			end
+			local declined = stored.declined or {}
+			declined[anchorKey] = true
+			stored.declined = declined
+			stored.offer = nil
+			return stored, sortKey
+		end, MatchmakingData.TICKET_SECONDS)
+	end)
 end
 
 -- Claims every ticket of a squad, or none of them. Returns the claimed
@@ -501,39 +787,195 @@ function MatchmakingService._matchQueue(self: typeof(MatchmakingService), key: s
 	if not ok or type(entries) ~= "table" then
 		return
 	end
-	for _, ids in formSquads(entries, squad) do
-		local matchId = HttpService:GenerateGUID(false)
-		local values = claimSquad(map, ids, matchId)
-		if not values then
-			continue
-		end
-		local userIds = {}
-		for _, value in values do
-			for _, userId in value.userIds do
-				table.insert(userIds, userId)
-			end
-		end
-		-- The oldest ticket's leader leads the run (its unlocks bound it).
-		local match = self:_reserve(dungeonId, difficulty, values[1].leaderUserId, ids, userIds, matchId)
-		if not match then
-			continue
-		end
-		for _, id in ids do
-			pcall(function()
-				map:UpdateAsync(id, function(stored: StoredTicket?, sortKey)
-					if stored and stored.claim == matchId then
-						stored.match = match
-						return stored, sortKey
-					end
-					return nil
-				end, MatchmakingData.TICKET_SECONDS)
-			end)
-		end
-		pcall(function()
-			MessagingService:PublishAsync(MatchmakingData.MATCH_TOPIC, match)
-		end)
-		self:_onMatch(match)
+	local squads, open, used = formSquads(entries, squad)
+	for _, ids in squads do
+		self:_formMatch(map, key, dungeonId, difficulty, squad, ids)
 	end
+	self:_startNowSquads(map, key, dungeonId, difficulty, squad, open, used)
+end
+
+-- One squad around each Start Now ticket the exact squads left: another
+-- Start Now ticket joins at once, a ticket that allows short squads is
+-- offered the seat first, and the squad launches once none of its offers
+-- is open, however full it is.
+function MatchmakingService._startNowSquads(
+	self: typeof(MatchmakingService),
+	map: MemoryStoreSortedMap,
+	key: string,
+	dungeonId: string,
+	difficulty: string,
+	squad: number,
+	open: { Entry },
+	used: { [string]: boolean }
+)
+	local time = now()
+	for anchorIndex, anchor in open do
+		if used[anchor.key] or not anchor.value.startNow then
+			continue
+		end
+		used[anchor.key] = true
+		local members = { anchor.key }
+		local filled = anchor.value.size
+		local toOffer = {}
+		local waiting = false
+		for index, entry in open do
+			if filled >= squad then
+				break
+			end
+			local value = entry.value
+			if index == anchorIndex or used[entry.key] or filled + value.size > squad then
+				continue
+			end
+			local offer = value.offer
+			if value.startNow or value.accepted == anchor.key then
+				table.insert(members, entry.key)
+			elseif value.allowShort ~= true or (value.declined and value.declined[anchor.key]) then
+				continue
+			elseif offer and offer.anchor == anchor.key and offer.expiresAt > time then
+				-- Still deciding: the seat is held.
+				waiting = true
+			elseif offer and offer.anchor == anchor.key then
+				task.spawn(lapseOffer, map, entry.key, anchor.key)
+				continue
+			elseif offer and offer.expiresAt > time then
+				-- Deciding on another squad's seat.
+				continue
+			else
+				table.insert(toOffer, entry.key)
+				waiting = true
+			end
+			used[entry.key] = true
+			filled += value.size
+		end
+		if #toOffer > 0 then
+			task.spawn(self._offerSeats, self, map, anchor.key, toOffer, filled)
+		end
+		if not waiting then
+			self:_formMatch(map, key, dungeonId, difficulty, squad, members)
+		end
+	end
+end
+
+-- Stamps a seat offer on each ticket (one with no open offer of its own)
+-- and announces the ones stamped.
+function MatchmakingService._offerSeats(
+	self: typeof(MatchmakingService),
+	map: MemoryStoreSortedMap,
+	anchorKey: string,
+	ids: { string },
+	filled: number
+)
+	local offer: StoredOffer = {
+		anchor = anchorKey,
+		filled = filled,
+		expiresAt = now() + MatchmakingData.OFFER_SECONDS,
+	}
+	local offered = {}
+	for _, id in ids do
+		local stamped = false
+		pcall(function()
+			map:UpdateAsync(id, function(stored: StoredTicket?, sortKey)
+				stamped = false
+				if stored == nil or stored.claim or stored.match or stored.startNow then
+					return nil
+				end
+				local current = stored.offer
+				if current and current.expiresAt > now() then
+					return nil
+				end
+				stored.offer = offer
+				stored.accepted = nil
+				stamped = true
+				return stored, sortKey
+			end, MatchmakingData.TICKET_SECONDS)
+		end)
+		if stamped then
+			table.insert(offered, id)
+		end
+	end
+	if #offered == 0 then
+		return
+	end
+	local message = {
+		anchor = offer.anchor,
+		filled = offer.filled,
+		expiresAt = offer.expiresAt,
+		tickets = offered,
+	}
+	pcall(function()
+		MessagingService:PublishAsync(MatchmakingData.OFFER_TOPIC, message)
+	end)
+	self:_onOffer(message)
+end
+
+-- An offer was announced: show it on the tickets this server owns.
+function MatchmakingService._onOffer(self: typeof(MatchmakingService), message: any)
+	if type(message) ~= "table" or type(message.tickets) ~= "table" or type(message.anchor) ~= "string" then
+		return
+	end
+	local offer: StoredOffer = {
+		anchor = message.anchor,
+		filled = tonumber(message.filled) or 0,
+		expiresAt = tonumber(message.expiresAt) or 0,
+	}
+	for _, id in message.tickets do
+		local ticket = self._tickets[id]
+		if ticket then
+			self:_syncOffer(ticket, offer)
+		end
+	end
+end
+
+-- Claims a squad's tickets, reserves its server, stamps the match on the
+-- tickets and announces it.
+function MatchmakingService._formMatch(
+	self: typeof(MatchmakingService),
+	map: MemoryStoreSortedMap,
+	key: string,
+	dungeonId: string,
+	difficulty: string,
+	squad: number,
+	ids: { string }
+)
+	local matchId = HttpService:GenerateGUID(false)
+	local values = claimSquad(map, ids, matchId)
+	if not values then
+		return
+	end
+	local userIds = {}
+	for _, value in values do
+		for _, userId in value.userIds do
+			table.insert(userIds, userId)
+		end
+	end
+	-- The oldest ticket's leader leads the run (its unlocks bound it).
+	local match = self:_reserve(dungeonId, difficulty, values[1].leaderUserId, ids, userIds, matchId)
+	if not match then
+		return
+	end
+	-- Only a squad that filled says how long filling takes.
+	if #userIds == squad then
+		local waited = 0
+		for _, value in values do
+			waited += math.max(now() - (value.createdAt or now()), 0)
+		end
+		task.spawn(recordWait, key, waited / #values)
+	end
+	for _, id in ids do
+		pcall(function()
+			map:UpdateAsync(id, function(stored: StoredTicket?, sortKey)
+				if stored and stored.claim == matchId then
+					stored.match = match
+					return stored, sortKey
+				end
+				return nil
+			end, MatchmakingData.TICKET_SECONDS)
+		end)
+	end
+	pcall(function()
+		MessagingService:PublishAsync(MatchmakingData.MATCH_TOPIC, match)
+	end)
+	self:_onMatch(match)
 end
 
 -- Reserves a dungeon server and writes its roster. Returns the match, or
@@ -568,6 +1010,7 @@ function MatchmakingService._reserve(
 		difficulty = difficulty,
 		leaderUserId = leaderUserId,
 		tickets = ticketIds,
+		size = #userIds,
 	}
 end
 
@@ -594,7 +1037,7 @@ function MatchmakingService._launch(self: typeof(MatchmakingService), ticket: Ti
 	end
 	ticket.launched = true
 	ticket.launchedMatch = match.matchId
-	self:_sendState(ticket, "Found", ticket.squad)
+	self:_sendState(ticket, "Found", match.size or ticket.squad)
 
 	task.delay(LAUNCH_DELAY, function()
 		task.spawn(function()
@@ -651,10 +1094,20 @@ end
 
 function MatchmakingService.Start(self: typeof(MatchmakingService))
 	PartyNetwork.StartQueue.On(function(player: Player, request)
-		self:StartQueue(player, request.DungeonId, request.Difficulty, request.Squad)
+		self:StartQueue(player, request.DungeonId, request.Difficulty, request.Squad, request.AllowShort)
+	end)
+	PartyNetwork.StartNow.On(function(player: Player)
+		self:StartNow(player)
+	end)
+	PartyNetwork.AnswerOffer.On(function(player: Player, accept: boolean)
+		self:AnswerOffer(player, accept)
 	end)
 	PartyNetwork.CancelQueue.On(function(player: Player)
 		self:CancelQueue(player)
+	end)
+	-- The onboarding funnel's "Opened Play" step (2026-12-12).
+	PartyNetwork.PlayScreenOpened.On(function(player: Player)
+		AnalyticsService:OnboardingStep(player, AnalyticsService.Onboarding.OpenedPlay)
 	end)
 
 	-- A party that changes while queued leaves the queue.
@@ -695,6 +1148,9 @@ function MatchmakingService.Start(self: typeof(MatchmakingService))
 			MessagingService:SubscribeAsync(MatchmakingData.MATCH_TOPIC, function(message)
 				self:_onMatch(message.Data)
 			end)
+			MessagingService:SubscribeAsync(MatchmakingData.OFFER_TOPIC, function(message)
+				self:_onOffer(message.Data)
+			end)
 		end)
 		if not ok then
 			warn(("[MatchmakingService] Subscribe failed (polling only): %s"):format(tostring(err)))
@@ -708,6 +1164,7 @@ function MatchmakingService.Start(self: typeof(MatchmakingService))
 			for _, ticket in table.clone(self._tickets) do
 				if not ticket.launched then
 					task.spawn(self._refreshTicket, self, ticket)
+					self:_checkSlow(ticket)
 				end
 			end
 		end
