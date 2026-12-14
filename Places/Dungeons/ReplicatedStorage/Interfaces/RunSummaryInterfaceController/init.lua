@@ -20,6 +20,11 @@
 
 	One fixed design size, scaled to the screen (UIScale), above every other
 	screen GUI (the game-over gradient is 100000).
+
+	The extraction run (2026-12-14): the header reads EXTRACTED (with the
+	floor reached), RUN COMPLETE or DEFEATED. A death's summary lists what
+	was lost instead of the rewards, has no countdown, and offers Return to
+	Lobby (= Continue) and, while a teammate lives, Spectate (closes it).
 ]]
 
 local HttpService = game:GetService("HttpService")
@@ -250,14 +255,24 @@ local function PartyCard(props: { member: { [string]: any }, x: number, width: n
 	})
 end
 
-local function Panel(props: { summary: Summary, onContinue: () -> () })
+local function Panel(props: { summary: Summary, onContinue: () -> (), onSpectate: () -> () })
 	local summary = props.summary
 	local cleared = summary.cleared == true
 	local resultColor = if cleared then CLEARED_COLOR else DEFEATED_COLOR
+	local resultText = if type(summary.result) == "string"
+		then summary.result
+		elseif cleared then "CLEARED"
+		else "DEFEATED"
+	local lost = if type(summary.lost) == "table" then summary.lost else nil
 
 	-- The countdown to the auto-continue (the server keeps the same one).
-	local secondsLeft, setSecondsLeft = React.useState(tonumber(summary.autoContinue) or 30)
+	-- 0 = none (a death's summary waits for the player).
+	local autoContinue = tonumber(summary.autoContinue) or 30
+	local secondsLeft, setSecondsLeft = React.useState(autoContinue)
 	React.useEffect(function()
+		if autoContinue <= 0 then
+			return function() end
+		end
 		local alive = true
 		task.spawn(function()
 			while alive do
@@ -274,7 +289,7 @@ local function Panel(props: { summary: Summary, onContinue: () -> () })
 		end
 	end, {})
 	React.useEffect(function()
-		if secondsLeft <= 0 then
+		if autoContinue > 0 and secondsLeft <= 0 then
 			props.onContinue()
 		end
 	end, { secondsLeft })
@@ -297,6 +312,10 @@ local function Panel(props: { summary: Summary, onContinue: () -> () })
 	end, {})
 
 	local subtitle = tostring(summary.dungeon or "")
+	local floorCount = tonumber(summary.floorCount) or 1
+	if floorCount > 1 then
+		subtitle ..= string.format("  •  Floor %d of %d", tonumber(summary.floor) or 1, floorCount)
+	end
 	if summary.difficulty and summary.difficulty ~= "" then
 		subtitle ..= "  •  " .. tostring(summary.difficulty)
 	end
@@ -384,6 +403,29 @@ local function Panel(props: { summary: Summary, onContinue: () -> () })
 			y = 78,
 		}),
 	}
+	-- A death (2026-12-14): what it took, in red, under the EXP still kept.
+	if lost then
+		left.Caption = React.createElement(Caption, { text = "Lost", y = 0 })
+		left.Gold = React.createElement(RewardRow, {
+			name = "Gold",
+			amount = "-" .. tostring(lost.gold or 0),
+			color = DEFEATED_COLOR,
+			y = 26,
+		})
+		left.Crystals = React.createElement(RewardRow, {
+			name = "Crystals",
+			amount = "-" .. tostring(lost.crystals or 0),
+			color = DEFEATED_COLOR,
+			y = 52,
+		})
+		left.Exp = React.createElement(RewardRow, {
+			name = "EXP (kept)",
+			amount = "+" .. tostring(summary.exp or 0),
+			color = EXP_COLOR,
+			y = 78,
+		})
+		friendBonus = 0
+	end
 	local gearY = 112
 	if friendBonus > 0 then
 		left.Friend = label({
@@ -399,10 +441,17 @@ local function Panel(props: { summary: Summary, onContinue: () -> () })
 		})
 		gearY = 130
 	end
-	-- Gear Found only when there was some (2026-11-08).
+	-- Gear Found only when there was some (2026-11-08); a death lists the
+	-- bag it spilled.
 	local gear = if type(summary.gear) == "table" then summary.gear else {}
+	if lost then
+		gear = if type(lost.gear) == "table" then lost.gear else {}
+	end
 	if #gear > 0 then
-		left.GearCaption = React.createElement(Caption, { text = "Gear Found", y = gearY })
+		left.GearCaption = React.createElement(Caption, {
+			text = if lost then "Gear Dropped" else "Gear Found",
+			y = gearY,
+		})
 	end
 	for index, piece in gear do
 		local color = RarityColors[piece.rarity] or Theme.TEXT_COLOR
@@ -418,7 +467,7 @@ local function Panel(props: { summary: Summary, onContinue: () -> () })
 			textSize = 14,
 		})
 	end
-	local more = (tonumber(summary.gearCount) or 0) - #gear
+	local more = if lost then 0 else (tonumber(summary.gearCount) or 0) - #gear
 	if more > 0 then
 		left.MoreGear = label({
 			position = UDim2.fromOffset(0, gearY + 24 + #gear * 20),
@@ -514,7 +563,7 @@ local function Panel(props: { summary: Summary, onContinue: () -> () })
 			Result = label({
 				position = UDim2.fromOffset(PAD, 14),
 				size = UDim2.new(1, -PAD * 2, 0, 44),
-				text = if cleared then "CLEARED" else "DEFEATED",
+				text = resultText,
 				color = resultColor,
 				textSize = 40,
 				font = Theme.FONT_HEAVY,
@@ -550,15 +599,42 @@ local function Panel(props: { summary: Summary, onContinue: () -> () })
 				Position = UDim2.fromOffset(PAD + COLUMN_WIDTH + COLUMN_GAP, columnsY),
 				Size = UDim2.fromOffset(COLUMN_WIDTH, 320),
 			}, right),
+			Spectate = if summary.canSpectate == true
+				then React.createElement("TextButton", {
+					AnchorPoint = Vector2.new(0, 1),
+					AutoButtonColor = true,
+					BackgroundColor3 = Theme.PANEL_COLOR,
+					BorderSizePixel = 0,
+					FontFace = Theme.FONT_HEAVY,
+					Position = UDim2.new(0.5, 8, 1, -PAD),
+					Size = UDim2.fromOffset(200, 46),
+					Text = "Spectate",
+					TextColor3 = Theme.TEXT_COLOR,
+					TextSize = 20,
+					ZIndex = 3,
+					[React.Event.Activated] = props.onSpectate,
+				}, {
+					Corner = React.createElement("UICorner", { CornerRadius = UDim.new(0, 10) }),
+					Stroke = React.createElement("UIStroke", {
+						ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+						Color = Theme.MUTED_TEXT_COLOR,
+						Thickness = 2,
+					}),
+				})
+				else nil,
 			Continue = React.createElement("TextButton", {
-				AnchorPoint = Vector2.new(0.5, 1),
+				AnchorPoint = if summary.canSpectate == true then Vector2.new(1, 1) else Vector2.new(0.5, 1),
 				AutoButtonColor = true,
 				BackgroundColor3 = Theme.PLAY_COLOR,
 				BorderSizePixel = 0,
 				FontFace = Theme.FONT_HEAVY,
-				Position = UDim2.new(0.5, 0, 1, -PAD),
+				Position = if summary.canSpectate == true
+					then UDim2.new(0.5, -8, 1, -PAD)
+					else UDim2.new(0.5, 0, 1, -PAD),
 				Size = UDim2.fromOffset(260, 46),
-				Text = string.format("Continue  (%d)", secondsLeft),
+				Text = if lost or not cleared and autoContinue <= 0
+					then "Return to Lobby"
+					else string.format("Continue  (%d)", secondsLeft),
 				TextColor3 = Theme.TEXT_COLOR,
 				TextSize = 20,
 				ZIndex = 3,
@@ -602,6 +678,11 @@ local function Root()
 				onContinue = function()
 					setSummary(nil)
 					DungeonNetwork.RunSummaryContinue.Fire()
+				end,
+				-- Spectate: just close it here; Return to Lobby stays on the
+				-- spectate screen (DungeonNetwork.ReturnToLobby).
+				onSpectate = function()
+					setSummary(nil)
 				end,
 			})
 			else nil,

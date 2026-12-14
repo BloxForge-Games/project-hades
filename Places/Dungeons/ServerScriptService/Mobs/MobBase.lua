@@ -521,7 +521,8 @@ end
 -- the miniboss's own harder). Any other tier gets the attack as written.
 local function attackForRun(attack, runRank: number)
 	local harder = attack.nightmare
-	if harder == nil or runRank < (DifficultyData.Rank(Difficulty.Nightmare) or math.huge) then
+	-- Hard since 2026-12-14 (Nightmare retired; its overlays moved to Hard).
+	if harder == nil or runRank < (DifficultyData.Rank(Difficulty.Hard) or math.huge) then
 		return attack
 	end
 	local merged = table.clone(attack)

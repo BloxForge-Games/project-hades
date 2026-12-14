@@ -221,7 +221,7 @@ function LandingService._runPlayerLanding(self: typeof(LandingService), player: 
 	-- Run loop: players who extracted through a portal are gone; players who
 	-- are DEAD at the transition stay dead (they spectate the next dungeon
 	-- until a revive) -- neither lands.
-	if DungeonService:IsPlayerExited(player) then
+	if DungeonService:IsPlayerExtracted(player) then
 		return
 	end
 	if humanoid.Health <= 0 or character:GetAttribute(Attributes.Death) == true then

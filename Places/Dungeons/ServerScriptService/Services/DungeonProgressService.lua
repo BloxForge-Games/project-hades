@@ -5,8 +5,8 @@
 	The profile's per-dungeon progress (DataTemplate DungeonProgress, rules
 	in Shared/Functions/Dungeon/dungeonProgress):
 
-	  * Records a clear for every player still in the server when the
-	    run's final boss falls (DungeonService.Signals.OnFinalDungeonCompleted):
+	  * Records a clear for every player who extracts after the run's
+	    final boss falls (DungeonService.Signals.OnPlayerExtracted, 2026-12-14):
 	    clear count, highest cleared rank, the Keystone on a Hard-or-
 	    above clear, and the tier's Dungeon Mastery XP (MasteryData).
 	  * Pays the tier's miniboss / elite Mastery XP to the player credited
@@ -139,7 +139,8 @@ function DungeonProgressService._recordRun(
 	dungeonId: string,
 	difficulty: string,
 	cleared: boolean,
-	cause: string?
+	cause: string?,
+	extractedFloor: number?
 )
 	if self._historyRecorded[player.UserId] then
 		return
@@ -163,6 +164,8 @@ function DungeonProgressService._recordRun(
 		Seconds = seconds,
 		EndedAt = now,
 		Cause = if cleared then nil else cause,
+		-- Left through a floor's exit portal before the last (2026-12-14).
+		Extracted = if cleared then nil else extractedFloor,
 	})
 	while #history > RUN_HISTORY_LIMIT do
 		table.remove(history)
@@ -227,17 +230,25 @@ function DungeonProgressService.Start(self: typeof(DungeonProgressService))
 	if not dungeonService then
 		return
 	end
-	dungeonService.Signals.OnFinalDungeonCompleted:Connect(function(dungeon, run)
+	-- THE EXTRACTION RUN (2026-12-14): a run counts once the player WALKS
+	-- OUT. Through the final floor's portal it is a clear (the clear count,
+	-- the rank, the Keystone, the Mastery XP); through an earlier floor's,
+	-- an extraction row in the history. Dying before the portal loses it,
+	-- even after the final boss falls.
+	dungeonService.Signals.OnPlayerExtracted:Connect(function(player: Player, dungeon)
+		local run = dungeonService:GetRun()
 		if not dungeon or not run then
 			return
 		end
-		local rank = DifficultyData.Rank(run.difficulty)
-		if not rank then
-			return
-		end
-		for _, player in Players:GetPlayers() do
-			self:_recordClear(player, dungeon.id, rank, run.difficulty)
+		if dungeonService:IsRunCleared() then
+			local rank = DifficultyData.Rank(run.difficulty)
+			if rank then
+				self:_recordClear(player, dungeon.id, rank, run.difficulty)
+			end
 			self:_recordRun(player, dungeon.id, run.difficulty, true)
+		else
+			local floor = dungeonService:GetFloor()
+			self:_recordRun(player, dungeon.id, run.difficulty, false, nil, floor)
 		end
 	end)
 

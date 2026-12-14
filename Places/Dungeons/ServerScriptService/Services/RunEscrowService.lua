@@ -27,11 +27,11 @@
 	    veins, banked exactly like the Coins.
 
 	How a run ends decides the share (design call, 2026-10-30):
-	  * CLEAR (the exit portal, :ClaimRewards; or a leave / death after the
-	    final boss is down): ALL the Coins and Crystals bank.
-	  * FULL DEATH, WIPE or LEAVE before the clear: ALL the Coins and
-	    Crystals bank too (OUT_OF_RUN_KEEP = 1 since 2026-10-31; half from
-	    2026-10-30 until then); only the bag's gear is at risk. The bank still waits for
+	  * EXTRACTION (any floor's exit portal, :ClaimRewards; or a death
+	    after the final boss is down): ALL the Coins and Crystals bank.
+	  * FULL DEATH, WIPE or LEAVE otherwise: NOTHING banks
+	    (OUT_OF_RUN_KEEP = 0 since 2026-12-14, the extraction run; all of
+	    it from 2026-10-31, half before). A leave always loses it. The bank still waits for
 	    LifeService.OnPlayerFullyDied for a DOWNED player, so a revive
 	    keeps the run intact.
 	  * Gems die with the run on every path (and no longer drop: Gems have
@@ -128,10 +128,11 @@ local RUN_GEMS_ATTRIBUTE = "RunGems"
 -- escrow is then safe -- a death banks it rather than losing it.
 -- DungeonService is a consumer of this module, so it is reached at call time.
 -- The share of the Coins and Arcane Crystals a player keeps when they are out
--- of a run they did not clear: fully dead, wiped, or gone. ALL of it since
--- 2026-10-31 (design call: dying costs the rest of the run, never what
--- was picked up); half from 2026-10-30 until then. Kept as a knob.
-local OUT_OF_RUN_KEEP = 1
+-- of a run they did not extract from: fully dead, wiped, or gone. NONE since
+-- 2026-12-14 (the extraction run, Docs/Extraction.md: a death or a
+-- disconnect loses everything found in the run; only the exit portal
+-- banks it). ALL of it from 2026-10-31, half before that. Kept as a knob.
+local OUT_OF_RUN_KEEP = 0
 
 local function runIsCleared(): boolean
 	local dungeonService = Blitz.OptionalService("DungeonService")
@@ -661,6 +662,17 @@ function RunEscrowService.Start(self: typeof(RunEscrowService))
 			if runIsCleared() then
 				return
 			end
+			-- What the death takes, for the DEFEATED summary (2026-12-14).
+			local summaries = Blitz.OptionalService("RunSummaryService")
+			local entry = self._escrow[player.UserId]
+			if summaries and entry then
+				summaries:NoteLoss(
+					player,
+					(entry.coins or 0) * (1 - OUT_OF_RUN_KEEP),
+					(entry.arcaneCrystals or 0) * (1 - OUT_OF_RUN_KEEP),
+					entry.items
+				)
+			end
 			self:SpillAll(player, "died")
 			self:BankCurrencies(player, OUT_OF_RUN_KEEP)
 			if isWipe then
@@ -709,13 +721,12 @@ function RunEscrowService.Start(self: typeof(RunEscrowService))
 	-- profile release and the currency registry teardown (both on
 	-- OnPlayerRemoved): on raw PlayerRemoving this raced them, and a
 	-- leaver carrying Coins or Crystals lost them (QA 2026-10-21, P0 #1).
+	-- A DISCONNECT IS A DEATH (2026-12-14, the extraction run): only the
+	-- exit portal banks the run, and it empties the escrow before the
+	-- teleport's leave lands here, so whatever is left is lost.
 	PlayerEventService.OnPlayerLeaving:Connect(function(player: Player)
-		if runIsCleared() then
-			self:BankItems(player)
-		else
-			self:SpillAll(player, "left")
-		end
-		self:BankCurrencies(player, if runIsCleared() then 1 else OUT_OF_RUN_KEEP)
+		self:SpillAll(player, "left")
+		self:BankCurrencies(player, OUT_OF_RUN_KEEP)
 		self._escrow[player.UserId] = nil
 	end)
 end

@@ -41,7 +41,7 @@
 
 	Sets YOUR level (ExperienceService:SetLevel), with 0 EXP into it.
 
-	--- /difficulty <easy|normal|hard|nightmare> ---
+	--- /difficulty <easy|normal|hard> ---
 
 	Switches the RUN's difficulty in place (DungeonService run + the active
 	floor's descriptor), re-stamps the relic level cap, rescales every
@@ -1374,7 +1374,7 @@ COMMANDS = {
 	},
 
 	difficulty = {
-		usage = "/difficulty [easy|normal|hard|nightmare]",
+		usage = "/difficulty [easy|normal|hard]",
 		description = "Switches the run's difficulty in place (mobs rescale; the current floor's layout stays).",
 		handler = function(_player: Player, args: { string }): string?
 			local dungeonService = Blitz.OptionalService("DungeonService")
@@ -1814,7 +1814,7 @@ end
 local PANEL_CATALOGUE_ATTRIBUTE = "AdminCommandCatalogue"
 local PANEL_PRESETS: { [string]: { string } } = {
 	fight = { "miniboss", "boss" },
-	difficulty = { "easy", "normal", "hard", "nightmare" },
+	difficulty = { "easy", "normal", "hard" },
 	event = { "wheel", "memory", "merchant", "shrine", "greater", "coffin", "forge", "fountain", "sword" },
 	give = { "gold 1000", "gems 100", "ore 50" },
 	slowmo = { "0.3", "0.3 5", "off" },

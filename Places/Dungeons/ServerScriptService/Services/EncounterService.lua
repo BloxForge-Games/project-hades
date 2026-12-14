@@ -408,32 +408,41 @@ end
 function EncounterService._countPlayersOnLobbyPad(
 	_self: typeof(EncounterService),
 	padReference: BasePart
-): (number, number)
+): (number, number, { Player })
 	local padPos = padReference.Position
 	local onPad = 0
 	local totalAlive = 0
+	local onPadPlayers: { Player } = {}
 	for _, player in Players:GetPlayers() do
 		local character = player.Character
 		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 		if not character or not humanoid or humanoid.Health <= 0 then
 			continue
 		end
-		-- Run loop: a player who walked into the ExitPortal is out of the
-		-- count (they're leaving / gone), so the vote can complete without them.
-		if DungeonService and DungeonService:IsPlayerExited(player) then
+		-- Run loop: a player who EXTRACTED (took the exit portal, even with
+		-- their summary still open) is out of the count, so the crossroads
+		-- can complete without them.
+		if DungeonService and DungeonService:IsPlayerExtracted(player) then
 			continue
 		end
 		totalAlive += 1
+		-- Pressing Descend on the crossroads panel counts as standing on it.
+		if DungeonService and DungeonService:IsDescending(player) then
+			onPad += 1
+			table.insert(onPadPlayers, player)
+			continue
+		end
 		local hrp = character:FindFirstChild("HumanoidRootPart")
 		if hrp then
 			local delta = hrp.Position - padPos
 			local horizontal = Vector3.new(delta.X, 0, delta.Z).Magnitude
 			if horizontal <= ENCOUNTER_LOBBY_PAD_RADIUS then
 				onPad += 1
+				table.insert(onPadPlayers, player)
 			end
 		end
 	end
-	return onPad, totalAlive
+	return onPad, totalAlive, onPadPlayers
 end
 
 -- Builds the LocationMarker model above the pad.
@@ -503,14 +512,21 @@ function EncounterService._onLobbyExpired(self: typeof(EncounterService))
 	local kind: EncounterKind = lobby.kind
 	local room = lobby.room
 	local gateCFrame = lobby.gateCFrame
+	-- The crossroads: who is going down, read before the pad goes.
+	local onPadPlayers: { Player } = {}
+	if kind == NEXT_DUNGEON_KIND and lobby.padReference then
+		local _, _, players = self:_countPlayersOnLobbyPad(lobby.padReference)
+		onPadPlayers = players
+	end
 
 	self:_cleanupLobby()
 
-	-- Run-loop vote: no fight -- hand off to DungeonService for the
-	-- fade / teardown / next-dungeon generation.
+	-- The crossroads (2026-12-14, extraction): no fight -- RunFlowService
+	-- extracts whoever is not going down and takes the rest to the next
+	-- floor.
 	if kind == NEXT_DUNGEON_KIND then
 		if DungeonService then
-			DungeonService:AdvanceRun()
+			DungeonService:ResolveCrossroads(onPadPlayers)
 		end
 		return
 	end
@@ -607,8 +623,17 @@ function EncounterService._startLobby(
 				local now = workspace:GetServerTimeNow()
 				local normalRemaining = math.max(0, timerDuration - (now - lobby.startedAt))
 
-				local onPad, totalAlive = self:_countPlayersOnLobbyPad(padReference)
+				local onPad, totalAlive, onPadPlayers = self:_countPlayersOnLobbyPad(padReference)
 				local everyoneOnPad = totalAlive > 0 and onPad >= totalAlive
+				-- The crossroads: mirror the party's choices, and end at once
+				-- when nobody is left to decide (everyone extracted).
+				if lobby.kind == NEXT_DUNGEON_KIND and DungeonService then
+					DungeonService:SyncCrossroads(onPadPlayers)
+					if totalAlive == 0 then
+						self:_onLobbyExpired()
+						return
+					end
+				end
 
 				local fastRemaining: number? = nil
 				if everyoneOnPad then
@@ -1391,11 +1416,12 @@ function EncounterService._lobbyLabel(_self: typeof(EncounterService), kind: str
 	return kind .. " Room"
 end
 
--- The DESCEND pad after a non-final floor's boss: the encounter-lobby pad
--- + timers, placed in front of the boss room's exit gate. Standing on it =
--- ready to descend; expiry (30s, or 3s once everyone remaining is on) ->
--- DungeonService:AdvanceRun, which tears the floor down and generates the
--- next one. There is no portal mid-run (no extraction).
+-- THE CROSSROADS after a non-final floor's boss (2026-12-14, extraction):
+-- the encounter-lobby pad + timers, in front of the boss room's exit gate,
+-- whose portal is open too. Standing on the pad (or pressing Descend) =
+-- going down; the portal = extracting. Expiry (60 s, or 3 s once everyone
+-- still deciding is on the pad) -> RunFlowService.ResolveCrossroads:
+-- whoever is not going down extracts, the rest descend.
 function EncounterService.StartNextDungeonVote(self: typeof(EncounterService), room: Room, gateCFrame: CFrame)
 	self:_startLobby(NEXT_DUNGEON_KIND, room, gateCFrame)
 end

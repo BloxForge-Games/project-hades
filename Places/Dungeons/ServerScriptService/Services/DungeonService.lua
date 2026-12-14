@@ -426,6 +426,28 @@ function DungeonService.IsPlayerExited(self: typeof(DungeonService), player: Pla
 	return run ~= nil and run.exited[player] == true
 end
 
+-- True once the player EXTRACTED (took the exit portal, 2026-12-14): their
+-- loot is banked and they are out of the run, even while their summary is
+-- still open (or, in Studio, where the teleport never happens).
+function DungeonService.IsPlayerExtracted(self: typeof(DungeonService), player: Player): boolean
+	local run = self._run
+	return run ~= nil and (run.extracted[player] == true or run.exited[player] == true)
+end
+
+-- The crossroads (RunFlowService owns it; these forward for the consumers
+-- that cannot require it).
+function DungeonService.IsDescending(_self: typeof(DungeonService), player: Player): boolean
+	return subService("RunFlowService"):IsDescending(player)
+end
+
+function DungeonService.SyncCrossroads(_self: typeof(DungeonService), onPad: { Player })
+	subService("RunFlowService"):SyncCrossroads(onPad)
+end
+
+function DungeonService.ResolveCrossroads(_self: typeof(DungeonService), onPad: { Player })
+	subService("RunFlowService"):ResolveCrossroads(onPad)
+end
+
 function DungeonService.GetActiveDungeon(self: typeof(DungeonService)): Dungeon?
 	return self._activeDungeon
 end

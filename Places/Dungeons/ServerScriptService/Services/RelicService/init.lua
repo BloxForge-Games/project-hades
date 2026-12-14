@@ -794,13 +794,14 @@ function RelicService._publishRelicSlots(self: typeof(RelicService), player: Pla
 	player:SetAttribute(Attributes.RelicSlots, self:GetRelicSlots(player))
 end
 
--- The cap the run's tier grants (DifficultyData.RelicSlotsFor).
--- DungeonService is reached at call time, never required (see the top of
--- this file).
+-- The cap the run's FLOOR grants (DifficultyData.RelicSlotsFor: 4 / 5 / 6
+-- since 2026-12-14). DungeonService is reached at call time, never
+-- required (see the top of this file).
 function RelicService._difficultySlots(_self: typeof(RelicService)): number
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	local run = dungeonService and dungeonService:GetRun()
-	return DifficultyData.RelicSlotsFor(run and run.difficulty)
+	local floor = if run and dungeonService then dungeonService:GetFloor() else 1
+	return DifficultyData.RelicSlotsFor(run and run.difficulty, floor)
 end
 
 -- The relic cap for this player this run: how many DISTINCT relics they

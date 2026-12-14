@@ -92,7 +92,10 @@ function QuestTrackingService.Start(self: typeof(QuestTrackingService))
 		local signals = dungeonService.Signals
 		connect(signals.OnFloorTeardown, function()
 			for _, player in Players:GetPlayers() do
-				record(player, Stats.Floors)
+				-- An extracted player counted this floor on the way out.
+				if not dungeonService:IsPlayerExtracted(player) then
+					record(player, Stats.Floors)
+				end
 			end
 		end)
 		connect(signals.OnPlayerExtracted, function(player: Player)

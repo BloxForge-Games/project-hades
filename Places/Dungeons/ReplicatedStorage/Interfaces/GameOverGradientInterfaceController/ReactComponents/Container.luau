@@ -38,6 +38,8 @@
      animation); the wiggle is the only motion.
 ]]
 
+local MarketplaceService = game:GetService("MarketplaceService")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
@@ -46,6 +48,20 @@ local PlayerNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.P
 local DeathCinematicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DeathCinematicData)
 local HyperText = require(ReplicatedStorage.Submodules.Core.Libraries.HyperText)
 local shineStroke = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.shineStroke)
+local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+
+-- The paid revive's dev product (LifeService REVIVE_PRODUCT_ID): its price
+-- goes on the button. Once per run (2026-12-14, the extraction run): the
+-- button is gone once Attributes.PaidReviveUsed is set.
+local REVIVE_PRODUCT_ID = 3598188186
+local revivePrice: number? = nil
+task.spawn(function()
+	local ok, info =
+		pcall(MarketplaceService.GetProductInfo, MarketplaceService, REVIVE_PRODUCT_ID, Enum.InfoType.Product)
+	if ok and type(info) == "table" and type(info.PriceInRobux) == "number" then
+		revivePrice = info.PriceInRobux
+	end
+end)
 
 local PULSE_HIDDEN_TRANSPARENCY = 1
 
@@ -529,7 +545,9 @@ local function Container(props: any)
 	-- player revives, or the screen pulses out. It is LIVE only while the
 	-- bar still has time on it (2026-11-01): at zero it greys and goes
 	-- inert in place, so a press on a spent window can never prompt.
-	local reviveShown = barShown and reviveWindow ~= nil
+	local reviveShown = barShown
+		and reviveWindow ~= nil
+		and Players.LocalPlayer:GetAttribute(Attributes.PaidReviveUsed) ~= true
 	local reviveEnabled = reviveShown and not windowExpired
 	React.useEffect(function()
 		local anchor = reviveRingAnchorRef.current
@@ -685,7 +703,7 @@ local function Container(props: any)
 				Position = UDim2.fromScale(0.5, 0.5),
 				Size = REVIVE_PLATE_SIZE,
 				BackgroundColor3 = if reviveEnabled then REVIVE_PLATE_COLOR else REVIVE_PLATE_DISABLED_COLOR,
-				Text = "Revive",
+				Text = if revivePrice then string.format("Revive  \u{E002}%d", revivePrice) else "Revive",
 				TextColor3 = if reviveEnabled then Color3.fromRGB(255, 255, 255) else REVIVE_TEXT_DISABLED_COLOR,
 				TextScaled = true,
 				FontFace = REVIVE_BUTTON_FONT,
