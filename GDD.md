@@ -21,7 +21,7 @@ first external play-test. Exceptions: bugs, and problems the test shows. New sys
 | Arcane | Permanent | Collectible active spells, 2 equipped, ranked by duplicates. The burst. |
 | Relics | One run | Visible effects that change how a run plays. Never a stat. |
 
-Nothing the player buys with Robux changes a combat number.
+Robux can speed up progress: Gold and Crystal packs, the Epic-or-better spell chest, race spins, boosts (Gold, Crystals, EXP, Luck) and Gear Chest refreshes all touch power, directly or through upgrades. Robux never buys a relic or anything inside a run. (2026-12-13; until then this line read "Nothing the player buys with Robux changes a combat number", which the store had outgrown.)
 
 ## Power and Level
 
@@ -29,7 +29,7 @@ Two numbers, two jobs, shown together ("Lv 14 · Power 820").
 
 | | Level | Power |
 |---|---|---|
-| What it is | Account XP, earned per run | Strength of what is equipped right now |
+| What it is | Account XP, earned mostly from quests and the daily login | Strength of what is equipped right now |
 | Measures | How much you have played | How hard you hit |
 | Gates | Unlocks only: relic slots, Mastery, dungeon tiers, Arcane slots, the gear level you can equip | Nothing hard. The tier-select warning only |
 | Changes when | A run ends | You equip, upgrade or swap anything |
@@ -39,6 +39,14 @@ Two numbers, two jobs, shown together ("Lv 14 · Power 820").
   second is 80. Spell rank is not in the number.
 - Tier select shows a recommended Power per difficulty with a warning below it, never a lock.
 - **Level never multiplies damage.** Power never unlocks anything.
+- **EXP from coming back and from playing (2026-12-13).** The 5 daily and 3 weekly quests and the
+  daily login reward (a fifth of a level every day, on all seven days of the streak) plus runs;
+  from level 5 a run pays three quarters of its EXP (a fifth from 2026-12-12; below 5 it pays in
+  full, so a first session still reaches Normal). One quest unit is 20% of a level (15% for a day,
+  25% before). The level curve is 100 + 30 per level (7,030 EXP to level 20; +60 before). At 3 runs
+  a day with the quests done, level 15 (Nightmare) lands on about day 4 and level 20 on day 5
+  (1 run a day: day 11; 6 runs a day: day 3). It was day 11 at 3 runs a day on 2026-12-12. Mastery's EXP rewards are cut with run EXP. Kill EXP is no longer rounded
+  per kill, so Hard grunts pay their 1.5x (they paid 2 before, Hard earning ~93% of Nightmare).
 
 ## Realms and dungeons
 
@@ -69,7 +77,7 @@ Two numbers, two jobs, shown together ("Lv 14 · Power 820").
 ## A normal run
 
 Enter one dungeon, procedural encounters, pick relics, boss, loot, return to Hub. The relic build
-resets afterwards. Roughly **6 to 15 gear drops** per run.
+resets afterwards. **2 / 3 / 4 / 4 gear pieces** a run on Easy / Normal / Hard / Nightmare (2026-12-13; 2 / 2 / 3 / 3 the day before), plus a 0.25% chance per mob.
 
 - A run is **one floor on every tier** (several floors made runs too long). Combat rooms by
   tier: Easy 3, Normal 4, Hard 5, Nightmare 5, with the miniboss after the middle one and the
@@ -123,6 +131,10 @@ resets afterwards. Roughly **6 to 15 gear drops** per run.
   back 0.5 s after the drop's usual end. The circle's edge is dark green; at the impact it flashes white and fades, as a mob's hit does. Mobs may target the player
   from the impact, and the player is invulnerable for 3 s from it.
 - **No minimap in dungeons** (off again 2026-11-19; the hub keeps its baked map).
+- **One fixed camera view (2026-12-12).** Players can no longer turn the camera (Q / E and the
+  mobile swipe are gone); everyone shares the default corner, the camera on the +X / +Z side.
+  Walls stay full height and fade when they hide the player (camera-facing wall cutting was
+  tried on 2026-12-13 and reverted).
 - **Economy per run** (solo, Runegrove): kill EXP is scaled so a run pays what it always did
   (grunt EXP x 1.98 / 2.56 / 2.84 / 2.25 since the 2026-11-19 mob count; 2.72 / 3.48 / 3.84 / 3.03 before). **A run pays 157 / 325 / 640 / 1274 coins** (150 / 300 /
   600 / 1200 from 2026-11-02 until the 2026-11-04 gear cut): the reward chests 82 / 175 / 340 / 674
@@ -140,6 +152,20 @@ resets afterwards. Roughly **6 to 15 gear drops** per run.
   Gold take is 125 / 250 / 500 / 1000 and Blacksmith prices follow (Gold halved and Crystals
   doubled on 2026-11-01, then the take set to that clean ladder after the first play-test;
   prices are shares of the take, so they move with it).
+  **2026-12-12, gear much harder to get:** the boss chest drops 1 / 1 / 2 / 2, so **a run is
+  2 / 2 / 3 / 3 pieces**, and the drop odds are rarer (table under Gear). Expected sales fell to
+  68 / 72 / 132 / 195 and the reward chests' coins rose to 87 / 228 / 438 / 890 to cover them, so
+  a run pays **162 / 378 / 738 / 1,490 coins** and the take behind the gear chests, quests and
+  treasure chests is still 125 / 250 / 500 / 1,000. **The Blacksmith no longer uses that take:**
+  its prices (and trait rerolls) are built on what a run really pays, coins plus sales,
+  ~230 / 450 / 870 / 1,685, so every upgrade costs the runs the design names (it was ~45% fewer
+  since the 2026-11-02 raise).
+  **2026-12-13:** the miniboss + boss chests drop **1+1 / 1+2 / 2+2 / 2+2, so a run is 2 / 3 / 4 / 4
+  pieces**, and **any mob has a 0.25% chance to drop a piece** for each player who helped kill it
+  (tier rarity odds; about +0.1 / 0.17 / 0.23 / 0.23 pieces a solo run, not counted in the Gold
+  ladder). Expected sales rose to 68 / 108 / 176 / 260 and the chest coins fell to 87 / 192 / 394 /
+  825 to match, so a run pays 162 / 342 / 694 / 1,425 coins and the real take (coins plus sales)
+  is unchanged.
 - **Trading** (2026-11-02, hub only; Shared/Data/TradeData, Lobby TradeService): the Trading
   tab lists the server's players; a request (20 s) opens a trade window for both, the bag on the
   left and both offers on the right. Up to 6 weapons or armour pieces a side (never spells,
@@ -153,8 +179,8 @@ resets afterwards. Roughly **6 to 15 gear drops** per run.
   50% of it back on a sale) and **Valencia's gear chests** (2026-11-02; Shared/Data/GearChestData).
   One chest per dungeon, the Arcane chests' window and roulette with gear in them: one piece of
   that dungeon's gear, rolled like a drop, at the tier the player has cleared there ("Power 300
-  Chest (Lvl 10-15)"), for half that tier's run Gold (Easy a flat 100, since half a run sold back for more). The odds are exactly the dungeon's own drops at that tier (in the names of 2026-12-04: Easy 60 / 30 / 10 Common / Rare / Epic, Normal 45 / 30 / 20 / 5 with Legendary, Hard 30 / 20 / 30 / 20 + a Mythic, Nightmare 15 / 50 / 35 Rare / Epic / Legendary + a Mythic). The Luck line raises everything above Rare. Since 2026-11-02 the Gold chest rolls the dungeon's own drop odds at its tier (above), capped at 3 Gold rolls per player, all back half an hour after the last one is used (offline too); "Refresh!" refills them for 25 Robux. Pity: an Epic every 10 opens per chest. A run still pays about
-  2 to 5 pieces plus its Gold, so running stays the way to gear up. The Imbue, gear-line rerolls and
+  Chest (Lvl 10-15)"), for half that tier's run Gold (Easy a flat 100, since half a run sold back for more). The odds are exactly the dungeon's own drops at that tier (the drop weights table under Gear, rarer since 2026-12-12). The Luck line raises everything above Rare. Since 2026-11-02 the Gold chest rolls the dungeon's own drop odds at its tier (above), capped at 3 Gold rolls per player, all back half an hour after the last one is used (offline too); "Refresh!" refills them for 25 Robux. No pity since 2026-12-13 (it guaranteed a Legendary or better every 10th open, which undid the rarer drops). A run still pays
+  2 or 3 pieces plus its Gold, so running stays the way to gear up. The Imbue, gear-line rerolls and
   Artix's hourly shelves all left the same day.
 - **The event pool opens by tier:** Easy has the Healing Fountain, the Forge and the **Greater Shrine**
   (an event room since 2026-11-13: one free Greater Blessing per player) and the **Mimic Vault**
@@ -504,10 +530,15 @@ Drop weights by difficulty (the Gear Chest rolls the same odds at its tier):
 
 | | Common | Rare | Epic | Legendary | Mythic |
 |---|---|---|---|---|---|
-| Easy | 60 | 30 | 10 | - | - |
-| Normal | 45 | 30 | 20 | 5 | - |
-| Hard | 30 | 20 | 30 | 20 | 0.5 |
-| Nightmare | - | 15 | 50 | 35 | 1 |
+| Easy | 70 | 25 | 5 | - | - |
+| Normal | 57 | 30 | 12 | 1 | - |
+| Hard | 46 | 30 | 20 | 3 | 1 |
+| Nightmare | - | 45 | 48 | 5 | 2 |
+
+Since 2026-12-12 (rarer; before: Easy 60 / 30 / 10, Normal 45 / 30 / 20 / 5, Hard 30 / 20 / 30 / 20
+/ 0.5, Nightmare 15 / 50 / 35 / 1). Each row sums to 100, so a weight is a percent per piece: a
+Mythic is 1% a piece on Hard and 2% on Nightmare, no pity; Legendary is 1 / 3 / 5% on Normal / Hard /
+Nightmare (3 / 5 / 10 for a day). Per run that is about 0.02 / 0.09 / 0.15 Legendaries and a Mythic in 3% / 6% of Hard / Nightmare runs.
 
 Each upgrade counts as one Item Level (+15% of base), so a +2 Level 1 item
 beats a Level 2 one of the same quality.
@@ -726,7 +757,8 @@ Status Chance, Mana Cost Reduction, Orb Potency, Gold Find and Dodge Recovery le
 - Currencies on the profile, never inventory items: **Gold**, **Arcane Crystals** (was Forge Ore)
   and **Gems** (in-run only).
 - **Gold buys Power:** Blacksmith upgrades cost Gold only. The old Ore share is folded into the
-  Gold price so runs-to-max per tier is unchanged. Early upgrades are guaranteed; failure, if any,
+  Gold price so runs-to-max per tier is unchanged. Prices are runs-to-max times what a run of the
+  item's tier really pays (coins plus gear sales; since 2026-12-12, see A normal run). Early upgrades are guaranteed; failure, if any,
   never destroys or downgrades.
 - **Arcane Crystals buy spells:** Arcane Chests are priced in Crystals, and Crystals can be fed
   straight into an owned spell as rank XP at a worse rate than the chest's expected value.
@@ -741,7 +773,7 @@ Status Chance, Mana Cost Reduction, Orb Potency, Gold Find and Dodge Recovery le
 ## Arcane
 
 - Permanently owned active spells; **2 equipped** before a dungeon.
-- **10 spells per dungeon: 4 Common, 3 Rare, 2 Epic, 1 Legendary** (2026-12-04; 5 Rare, 4 Epic, 1 Legendary before, no Commons). Runegrove: Wind Bomb, Fire Blast, Chidori, Mystical Palm (Common); Lightning Shatter, Shadow Clone Barrage (Rare); Rasenshuriken, Water Dragon (Epic); Susanoo Armor (Legendary): 9 in the chest since 2026-12-08, one Rare short. The player's Water Dragon runs 45 studs, or 54 when it reaches no enemy (2026-12-08; the first enemy it reaches brings the end back to 45). Eight Trigrams Rotation (Rare) left the chest that day until its VFX is redone; Divergent Fist and Hollow Purple stay out of the chest too. The Crystal chest rolls 55 / 30 / 14 / 1; a duplicate gives 50 / 75 / 100 / 500 XP and a Rank costs 50 / 60 / 75 / 100 times the current Rank. No spell is Mythic. Fixed rarity and identity per spell. **Balance pass, 2026-12-04 (Mana / cooldown / damage at Rank 1; the pool is 100 Mana, back at 2 a second):** Wind Bomb 25 / 5 s / 150; Fire Blast 20 / 5 s / 125; Chidori 25 / 5 s / 180 (150); Mystical Palm 35 / 25 s / heals up to 32% max health; Eight Trigrams Rotation 25 / 12 s / 90 and reflects for 90 (75); Lightning Shatter 30 (25) / 7 s / 3 x 100; Shadow Clone Barrage 30 / 12 s / 30 hits of 8 (6); Rasenshuriken 35 / 9 s (7) / 6 x 25 + 200 (6 x 20 + 180); Water Dragon 35 / 10 s / 60 passing + 200 (180); Susanoo Armor 50 / 35 s / 6 x 200 at half damage taken. Every free-cast test value is gone from the ten. **2026-12-08:** Water Dragon's cast is 1.15 s (0.85), its dragon rising 0.3 s longer before it dives; it and Mystical Palm play the hand-seal jutsu sound Fire Blast, Lightning Shatter and Shadow Clone Barrage play (so does the Runic Executioner's dragon wind-up, once per wind-up); Mystical Palm's nature ambience is half as loud and its lotus Pulse goes off 0.25 s sooner.
+- **10 spells per dungeon: 4 Common, 3 Rare, 2 Epic, 1 Legendary** (2026-12-04; 5 Rare, 4 Epic, 1 Legendary before, no Commons). Runegrove: Wind Bomb, Fire Blast, Chidori, Mystical Palm (Common); Lightning Shatter, Shadow Clone Barrage (Rare); Rasenshuriken, Water Dragon (Epic); Susanoo Armor (Legendary): 9 in the chest since 2026-12-08, one Rare short. The player's Water Dragon runs 45 studs, or 54 when it reaches no enemy (2026-12-08; the first enemy it reaches brings the end back to 45). Eight Trigrams Rotation (Rare) left the chest that day until its VFX is redone; Divergent Fist and Hollow Purple stay out of the chest too. The Crystal chest rolls 55 / 30 / 14 / 1; a duplicate gives 90 / 60 / 100 / 500 XP and a Rank costs 50 / 60 / 75 / 100 times the current Rank (Common 50 / Rare 75 XP a duplicate until 2026-12-13: a given Rare maxed in ~247 pulls and a Common in ~335; now a Common maxes first, ~190 pulls, then a Rare ~300, an Epic ~500, the Legendary ~1,000). **Domain Expansion (Frostveil) is the first Mythic spell** (2026-12-13), outside the 4 / 3 / 2 / 1 chest split: 60 Mana / 45 s / 18 slashes of 50 (900) to everything in its domain. Fixed rarity and identity per spell. **Balance pass, 2026-12-04 (Mana / cooldown / damage at Rank 1; the pool is 100 Mana, back at 2 a second):** Wind Bomb 25 / 5 s / 150; Fire Blast 20 / 5 s / 125; Chidori 25 / 5 s / 180 (150); Mystical Palm 35 / 25 s / heals up to 32% max health; Eight Trigrams Rotation 25 / 12 s / 90 and reflects for 90 (75); Lightning Shatter 30 (25) / 7 s / 3 x 100; Shadow Clone Barrage 30 / 12 s / 30 hits of 8 (6); Rasenshuriken 35 / 9 s (7) / 6 x 25 + 200 (6 x 20 + 180); Water Dragon 35 / 10 s / 60 passing + 200 (180); Susanoo Armor 50 / 35 s / up to 5 x 200 at half damage taken, up for 20 s (a debug 8.9 s until 2026-12-13, which left time for about one smash). Every free-cast test value is gone from the ten. **2026-12-08:** Water Dragon's cast is 1.15 s (0.85), its dragon rising 0.3 s longer before it dives; it and Mystical Palm play the hand-seal jutsu sound Fire Blast, Lightning Shatter and Shadow Clone Barrage play (so does the Runic Executioner's dragon wind-up, once per wind-up); Mystical Palm's nature ambience is half as loud and its lotus Pulse goes off 0.25 s sooner.
 - Power = base values + internal coefficient + source dungeon's tier + Arcane Rank.
   **Player level never scales Arcane damage.** Spell rank scales spells and nothing else; it is
   not part of the player's Power number.
@@ -750,9 +782,11 @@ Status Chance, Mana Cost Reduction, Orb Potency, Gold Find and Dodge Recovery le
   Legendary 10). Each gives one spell from that dungeon's pool.
 - Reveal: chest opens, an **Arcane Scroll** themed to the dungeon floats out and unrolls, the spell is
   added to the **Arcane Index** at Rank 1.
-- Duplicates give Arcane XP to that exact spell (Rare 50 / Epic 100 / Legendary 500 a copy);
-  **Rank cap 10**. Rank 1 deals base damage and each Rank after adds 50% (Rank 10 is x5.5). Rank 1
-  to 2 costs Rare 50 / Epic 75 / Legendary 100 XP, each later step that times the current Rank.
+- Duplicates give Arcane XP to that exact spell (Common 90 / Rare 60 / Epic 100 / Legendary 500 a
+  copy); **Rank cap 10**. Rank 1 deals base damage and each Rank after adds 50% (Rank 10 is x5.5). Rank 1
+  to 2 costs Common 50 / Rare 60 / Epic 75 / Legendary 100 XP, each later step that times the current Rank.
+- **Rarity damage bonus** (2026-12-13): lower rarities max sooner, so a spell's rarity multiplies its
+  damage at every Rank: Common +0%, Rare +5%, Epic +10%, Legendary +15%, Mythic +20%.
 - A duplicate of a max-rank spell **refunds 75% of the chest's price**. (Arcane Dust was cut on
   2026-10-30.)
 - Post-launch: high ranks gain a perk beyond numbers (an extra projectile, a longer zone, a shorter

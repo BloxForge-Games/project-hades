@@ -20,6 +20,13 @@
 	    rounded away kill by kill.
 	  * A Boss on a floor with no Miniboss (DifficultyData.FloorHasMiniboss)
 	    also pays the Miniboss's kill EXP.
+	NO PER-KILL ROUNDING (2026-12-12): a kill's EXP is the exact product
+	of its value, the tier's `exp`, the bonus and `gruntExpScale`, and the
+	carry below makes it whole. It used to round before the grunt scale,
+	so a Hard grunt (1 x 1.5) paid 2 and Hard earned ~93% of Nightmare.
+	QUESTS FIRST (2026-12-12): every grant, kills and the clear bonus, is
+	multiplied by ExpRewardData.RunScale for a player at
+	ExpRewardData.FullExpBelowLevel or above (_grant).
 
 	LifeService and DungeonService are reached at call time
 	(Blitz.OptionalService): this service is a consumer of both.
@@ -75,12 +82,12 @@ function ExpRewardService._isLiving(_self: typeof(ExpRewardService), player: Pla
 	return true
 end
 
--- The pre-cut grant for one kill of `enemyType` (rounded per kill, as
--- it always was), then the run-length cut's correction (see the
--- header). Fractional; _grant carries what does not round.
+-- The grant for one kill of `enemyType`, then the run-length cut's
+-- correction (see the header). Fractional; _grant carries what does not
+-- make a whole point.
 function ExpRewardService._killExp(self: typeof(ExpRewardService), enemyType: string, bonus: number): number
 	local multiplier = self:_multiplier()
-	local amount = math.round(ExpRewardData.PerKill[enemyType] * multiplier * bonus)
+	local amount = ExpRewardData.PerKill[enemyType] * multiplier * bonus
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	if not dungeonService or not dungeonService:GetRun() then
 		return amount
@@ -90,14 +97,18 @@ function ExpRewardService._killExp(self: typeof(ExpRewardService), enemyType: st
 		return amount * (tier.gruntExpScale or 1)
 	end
 	if enemyType == EnemyTypes.Boss and not DifficultyData.FloorHasMiniboss(tier, dungeonService:GetFloor()) then
-		amount += math.round((ExpRewardData.PerKill[EnemyTypes.Miniboss] or 0) * multiplier * bonus)
+		amount += (ExpRewardData.PerKill[EnemyTypes.Miniboss] or 0) * multiplier * bonus
 	end
 	return amount
 end
 
--- Grants `exact` EXP, carrying the fraction to the player's next grant.
+-- Grants `exact` EXP, scaled by RunScale once the player is past the
+-- newcomer levels, carrying the fraction to the player's next grant.
 function ExpRewardService._grant(self: typeof(ExpRewardService), player: Player, exact: number)
-	local total = (self._carry[player] or 0) + exact
+	local scale = if ExperienceService:GetLevel(player) >= ExpRewardData.FullExpBelowLevel
+		then ExpRewardData.RunScale
+		else 1
+	local total = (self._carry[player] or 0) + exact * scale
 	local whole = math.floor(total)
 	self._carry[player] = total - whole
 	if whole > 0 then
@@ -133,7 +144,7 @@ function ExpRewardService.Start(self: typeof(ExpRewardService))
 		return
 	end
 	dungeonService.Signals.OnPlayerExtracted:Connect(function(player: Player)
-		ExperienceService:GrantExp(player, math.round(ExpRewardData.ClearBonus * self:_multiplier()))
+		self:_grant(player, ExpRewardData.ClearBonus * self:_multiplier())
 	end)
 end
 

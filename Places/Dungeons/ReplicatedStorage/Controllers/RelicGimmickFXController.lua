@@ -2801,8 +2801,12 @@ local SHEEP_ARCS = 6
 local SHEEP_DUST_TINT = Color3.fromRGB(225, 215, 255)
 -- Its dust out to the blast's edge and fuller (2026-12-08: at the nova's
 -- 0.7 and 0.6 it barely showed round a 6-stud blast).
-local SHEEP_DUST_SCALE = 1.4
+local SHEEP_DUST_SCALE = 1.68 -- 1.4 until 2026-12-13 (the user's call: 20% bigger)
 local SHEEP_DUST_EMIT_SCALE = 1
+-- And Sparkle Time Hoverboard's take-off dust under it, as it is (2026-12-13,
+-- the user's call): GroundDust whole and untinted, puffs and debris.
+local SHEEP_PUFF_SCALE = 0.66 -- 0.55 for an hour on 2026-12-13
+local SHEEP_PUFF_EMIT_SCALE = 0.6
 -- The lightning web's particles live this many times their authored
 -- lifetime (2026-12-08: it was over in well under a second).
 local SHEEP_SPARK_LIFETIME_SCALE = 1.8
@@ -2844,6 +2848,11 @@ local function sheepBlast(payload: Payload)
 	})
 	sheepArcs(at, payload.Radius)
 	shockDust(at, payload.Radius, SHEEP_DUST_TINT, SHEEP_DUST_SCALE, SHEEP_DUST_EMIT_SCALE)
+	emitVFXPart(FROST_DUST_VFX, if root and root:IsA("BasePart") then root.CFrame else CFrame.new(at), nil, {
+		GroundSnapDistance = FROST_DUST_SNAP_STUDS,
+		Scale = SHEEP_PUFF_SCALE,
+		EmitScale = SHEEP_PUFF_EMIT_SCALE,
+	})
 end
 
 -- Leland the Lolturtle (Space Sandwich's until 2026-12-08): the Nine Tails' stomp, small and earthen, where the

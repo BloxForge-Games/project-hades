@@ -433,7 +433,15 @@ function DropService.Start(self: typeof(DropService))
 
 				local value = math.random(minValue or 1, maxValue or 1)
 				if asMobCoins then
-					value = math.max(1, scaleStochastic(value, mobCoinScale()))
+					-- No floor of 1 (2026-12-13): with the tier's scale under
+					-- 1 (Easy 0.22, Normal 0.31, Hard 0.49) a floor paid every
+					-- pickup at least 1 and Easy ran about double its
+					-- `mobCoins`. A pickup worth 0 is simply not spawned, so
+					-- the run averages exactly the target.
+					value = scaleStochastic(value, mobCoinScale())
+					if value <= 0 then
+						continue
+					end
 				end
 				local drop = game.ReplicatedStorage.GameAssets.Drops.Default:Clone()
 				drop:SetAttribute(Attributes.IsBoss, isBoss or false)

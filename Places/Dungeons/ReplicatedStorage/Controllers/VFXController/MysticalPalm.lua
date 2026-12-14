@@ -166,15 +166,20 @@ local GLOW_EMITTERS = { circleFlipbook2 = true }
 local GLOW_LIGHT_EMISSION = 0.6
 local GLOW_BRIGHTNESS = 8
 local GLOW_OPACITY_SCALE = 1.8
+-- The Pulse less so since 2026-12-13 (the user's call: too bright; it
+-- had the sigil's 0.6, 8 and 1.8 before).
+local PULSE_GLOW_LIGHT_EMISSION = 0.4
+local PULSE_GLOW_BRIGHTNESS = 4
+local PULSE_GLOW_OPACITY_SCALE = 1.3
 
-local function brightenGlow(root: Instance)
+local function brightenGlow(root: Instance, lightEmission: number, brightness: number, opacityScale: number)
 	for _, descendant in root:GetDescendants() do
 		if descendant:IsA("ParticleEmitter") and GLOW_EMITTERS[descendant.Name] then
-			descendant.LightEmission = math.max(descendant.LightEmission, GLOW_LIGHT_EMISSION)
-			descendant.Brightness = math.max(descendant.Brightness, GLOW_BRIGHTNESS)
+			descendant.LightEmission = math.max(descendant.LightEmission, lightEmission)
+			descendant.Brightness = math.max(descendant.Brightness, brightness)
 			local keypoints = {}
 			for _, keypoint in descendant.Transparency.Keypoints do
-				local opacity = math.min((1 - keypoint.Value) * GLOW_OPACITY_SCALE, 1)
+				local opacity = math.min((1 - keypoint.Value) * opacityScale, 1)
 				table.insert(keypoints, NumberSequenceKeypoint.new(keypoint.Time, 1 - opacity, keypoint.Envelope))
 			end
 			descendant.Transparency = NumberSequence.new(keypoints)
@@ -239,8 +244,10 @@ local CIRCLE_RING_SHARE = 0.94
 -- plain plate.)
 local FILL_TEXTURE = "rbxassetid://137018371984059"
 local FILL_COLOR = Color3.fromRGB(80, 220, 120)
-local FILL_TRANSPARENCY = 0.62
-local FILL_PULSE_TRANSPARENCY = 0.5
+-- Fainter since 2026-12-13 (the user's call: too bright; 0.62 and 0.5
+-- on the heal pulse before).
+local FILL_TRANSPARENCY = 0.74
+local FILL_PULSE_TRANSPARENCY = 0.64
 local FILL_LIFT = 0.04
 
 local function scaleSequence(sequence: NumberSequence, scale: number): NumberSequence
@@ -644,7 +651,7 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 			end
 		end
 		sigilBase = copy.CFrame
-		brightenGlow(copy)
+		brightenGlow(copy, GLOW_LIGHT_EMISSION, GLOW_BRIGHTNESS, GLOW_OPACITY_SCALE)
 		sigilTargets = vfxFade.capture(copy)
 		vfxFade.capture(fallers, sigilTargets)
 		vfxFade.apply(sigilTargets, 0)
@@ -844,7 +851,7 @@ return function(player: Player, preload: boolean?, cframe: CFrame?)
 		emitVFXPart(ASSET_FOLDER .. "/Pulse", bloom.CFrame, nil, {
 			DefaultEmitCount = 1,
 			Prepare = function(clone: BasePart)
-				brightenGlow(clone)
+				brightenGlow(clone, PULSE_GLOW_LIGHT_EMISSION, PULSE_GLOW_BRIGHTNESS, PULSE_GLOW_OPACITY_SCALE)
 			end,
 		})
 	end)
