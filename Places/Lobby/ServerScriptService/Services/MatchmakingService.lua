@@ -82,6 +82,7 @@ local getPlayerLevel = require(ReplicatedStorage.Submodules.Core.Shared.Function
 local arcaneIndex = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Arcane.arcaneIndex)
 
 local PartyService = require(script.Parent.PartyService)
+local DataService = require(ServerScriptService.Submodules.Core.Source.Services.DataService)
 local reserveRunServer = require(ServerScriptService.Submodules.Core.Source.Functions.reserveRunServer)
 
 -- Seconds the "Match found" pill shows before the teleport.
@@ -351,6 +352,14 @@ function MatchmakingService.StartQueue(
 		notify(player, "Can't Queue", refused)
 		return
 	end
+
+	-- Play Again (2026-12-14): the leader's last accepted queue, which
+	-- the Play screen offers back in one click. Optional, server-owned.
+	DataService:SetProfileValue(player, "LastQueue", {
+		DungeonId = dungeonId,
+		Difficulty = difficulty,
+		Squad = squad,
+	})
 
 	-- A new queue replaces the party's old one.
 	local old = self._ticketOf[player]

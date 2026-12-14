@@ -149,6 +149,11 @@ local EventController = {
 	-- splits the two outcome twins (swapped vs stepped back).
 	ForgeReforgeChosen = false,
 	ReforgeDone = false,
+	-- SHRINE OF UNBINDING (2026-12-14): the price the player chose
+	-- ("Health" / "Mana"; nil until then) and whether a relic was unbound.
+	-- The session runs on the Forge's tray mode (_reforgeFlowActive).
+	UnbindStat = nil :: string?,
+	UnbindDone = false,
 	-- The Forge's "Leave" was taken this conversation (2026-10-30).
 	ForgeSkipped = false,
 	_reforgeFlowActive = false,
@@ -510,8 +515,23 @@ end
 function EventController.RequestReforgeMode(self: typeof(EventController))
 	self.ForgeReforgeChosen = true
 	self.ReforgeDone = false
+	self.UnbindStat = nil
 	self._reforgeFlowActive = true
-	self.Signals.OnReforgeModeRequested:Fire()
+	self.Signals.OnReforgeModeRequested:Fire("Reforge")
+end
+
+-- The Shrine of Unbinding's first line: a fresh conversation.
+function EventController.BeginUnbindDialogue(self: typeof(EventController))
+	self.UnbindStat = nil
+	self.UnbindDone = false
+end
+
+-- The Shrine of Unbinding's price was chosen (UnbindStat): the Forge's
+-- tray session, its button reading "Unbind".
+function EventController.RequestUnbindMode(self: typeof(EventController))
+	self.UnbindDone = false
+	self._reforgeFlowActive = true
+	self.Signals.OnReforgeModeRequested:Fire("Unbind")
 end
 
 -- The tray's Reforge button lands here. On success the relic is already
@@ -524,6 +544,26 @@ function EventController.ReforgeRelicViaForge(self: typeof(EventController), rel
 	if not model then
 		return false
 	end
+	-- The Shrine of Unbinding rides this session (RequestUnbindMode).
+	local unbindStat = self.UnbindStat
+	if unbindStat then
+		local unbound, answer = pcall(function()
+			return DungeonNetwork.UnbindRelic.Invoke({ Shrine = model, RelicName = relicName, Stat = unbindStat })
+		end)
+		if not unbound or answer ~= "unbound" then
+			return false
+		end
+		self.UnbindDone = true
+		self._reforgeFlowActive = false
+		if relicInterface then
+			relicInterface.Signals.SetVisible:Fire(false)
+		end
+		if DialogueBillboardInterface then
+			DialogueBillboardInterface:OnAdvanceRequested(true)
+		end
+		return true
+	end
+
 	local ok, result = pcall(function()
 		return DungeonNetwork.ReforgeRelic.Invoke({ Forge = model, RelicName = relicName })
 	end)
@@ -803,7 +843,7 @@ function EventController.RelicCapRefusal(_self: typeof(EventController)): string
 	local owned = tonumber(player:GetAttribute(Attributes.OwnedRelicCount)) or 0
 	local slots = tonumber(player:GetAttribute(Attributes.RelicSlots))
 	if slots ~= nil and owned >= slots then
-		return string.format("Reached Maximum Relics! (%d)", slots)
+		return string.format("Relics full (%d): free a slot at a Shrine of Unbinding", slots)
 	end
 	return nil
 end
@@ -886,6 +926,8 @@ function EventController.Start(self: typeof(EventController))
 		self.ForgeReforgeChosen = false
 		self.ReforgeDone = false
 		self.ForgeSkipped = false
+		self.UnbindStat = nil
+		self.UnbindDone = false
 		self.CoffinStatus = "idle"
 		self.CoffinDeclined = false
 		self.CoffinAccepted = false

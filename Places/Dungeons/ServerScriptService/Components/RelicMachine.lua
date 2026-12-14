@@ -51,7 +51,7 @@ local RelicMachine = Component.new({
 -- keeps its prompt off from then on.
 local PULLED_ATTRIBUTE = "Pulled"
 local RELIC_CAP_COLOR = Color3.fromRGB(250, 70, 70)
-local RELIC_CAP_TEXT = "Reached Maximum Relics! (%d)"
+local RELIC_CAP_TEXT = "Relics full (%d): free a slot at a Shrine of Unbinding"
 local RELIC_CAP_LABEL = "Vending Machine (Relics Full)"
 local ERROR_SOUND_NAME = "Error"
 local ERROR_SOUND_LIFETIME = 3

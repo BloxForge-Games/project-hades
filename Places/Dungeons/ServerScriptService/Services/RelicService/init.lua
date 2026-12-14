@@ -34,23 +34,12 @@ local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.Dif
 local ElementTrees = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ElementTrees)
 local RelicCombo = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicCombo)
 local HumanoidProperties = require(ReplicatedStorage.Submodules.Core.Shared.Data.HumanoidProperties)
-local findFloorBelow = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dungeon.findFloorBelow)
 
 -- Incremental Relics
 local Fireworks = require(script.Incremental.Fireworks)
 local GhostDragon = require(script.Incremental.GhostDragon)
 local SuperStompBoots = require(script.Incremental.SuperStompBoots)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
-
--- DropService requires this module at load, so this side reaches it
--- lazily: required on first use, once both modules exist.
-local dropServiceLazy: any = nil
-local function getDropService(): any
-	if dropServiceLazy == nil then
-		dropServiceLazy = (require :: any)(ServerScriptService.Services.DropService)
-	end
-	return dropServiceLazy
-end
 
 -- EncounterService requires this module at load, so this side reaches it
 -- lazily: required on first use, once both modules exist.
@@ -576,21 +565,6 @@ function RelicService.PlayRelicRemovedFX(_self: typeof(RelicService), player: Pl
 	GameClock.Debris(shockwave, 3)
 end
 
--- Tray DROP: the ring around the player the relic lands in (a random
--- bearing at a random distance between the two), and where the toss
--- starts (chest height, so the arc reads as thrown, not spawned).
--- Scattered rather than always straight ahead: dropping several relics
--- in a row used to pile them on one spot, and the top one hid the rest.
-local DROP_RELIC_MIN_RADIUS_STUDS = 4
-local DROP_RELIC_MAX_RADIUS_STUDS = 8
-local DROP_RELIC_ORIGIN_UP_STUDS = 2
--- Floor find under the player for the landing height (relic drops sit a
--- fixed offset above TargetPosition, client-side). Fallback when no
--- Floor is under them: an R15 root sits about this far above the ground.
-local DROP_RELIC_FLOOR_CAST_UP = 5
-local DROP_RELIC_FLOOR_CAST_DEPTH = 50
-local DROP_RELIC_ROOT_ABOVE_FLOOR = 3
-
 -- Remembers who ORIGINALLY dropped a relic this player has just picked
 -- up off the floor, so dropping it again re-stamps THEIR name rather
 -- than this player's. Called by the Relic component on an accepted
@@ -613,71 +587,6 @@ function RelicService.SetRelicOrigin(
 	else
 		origins[relicName] = nil
 	end
-end
-
--- Player-initiated DROP from the relic tray: the relic leaves the
--- registry and lands on the floor ahead of the player as a PUBLIC drop
--- (DropService, Attributes.PublicDrop) that anyone can pick back up, the
--- dropper included. Nothing is paid (that is the Merchant's SELL in
--- EventService) and nothing is lost. Cursed relics are refused: their
--- drawback is the price of their payoff, and dropping one would make
--- the trade-off free. Validated server-side; the tray button is only a
--- request, and it greys Cursed out on its own. Replaced DestroyRelic.
--- RelicNetwork.DropRelic handler (was a client-callable method).
-function RelicService._onDropRelic(_self: typeof(RelicService), player: Player, relicName: string): boolean
-	if typeof(relicName) ~= "string" or not RelicData[relicName] then
-		return false
-	end
-	if RelicData[relicName].rarity == ItemRarity.Cursed then
-		return false
-	end
-	if RelicService:GetSpecificRelicRegistry(player, relicName) <= 0 then
-		return false
-	end
-	local character = player.Character
-	local hrp = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if not hrp or not getDropService() then
-		return false
-	end
-
-	RelicService:RemoveRelicsRegistry(player, relicName, 1)
-	RelicService:PlayRelicRemovedFX(player)
-
-	-- Tossed to a random spot in the ring around the player, at floor
-	-- height. A wall in the way is DropService's problem: the arc
-	-- ricochets back into the room.
-	local rootPosition = hrp.Position
-	local floorY = rootPosition.Y - DROP_RELIC_ROOT_ABOVE_FLOOR
-	local floor = findFloorBelow(
-		rootPosition.X,
-		rootPosition.Z,
-		rootPosition.Y + DROP_RELIC_FLOOR_CAST_UP,
-		DROP_RELIC_FLOOR_CAST_DEPTH
-	)
-	if floor then
-		floorY = floor.Y
-	end
-	local origin = rootPosition + Vector3.new(0, DROP_RELIC_ORIGIN_UP_STUDS, 0)
-	local bearing = math.random() * math.pi * 2
-	local radius = DROP_RELIC_MIN_RADIUS_STUDS
-		+ math.random() * (DROP_RELIC_MAX_RADIUS_STUDS - DROP_RELIC_MIN_RADIUS_STUDS)
-	local target =
-		Vector3.new(rootPosition.X + math.cos(bearing) * radius, floorY, rootPosition.Z + math.sin(bearing) * radius)
-	-- The ORIGINAL owner if this relic came off the floor, otherwise this
-	-- player is the original. Cleared afterwards: the relic is no longer
-	-- theirs, and whoever picks it up records the origin for themselves.
-	local origins = RelicService._relicOrigins[player.UserId]
-	local recorded = origins and origins[relicName]
-	if origins then
-		origins[relicName] = nil
-	end
-
-	getDropService().OnRelicDropRequested:Fire(player, RelicData[relicName].rarity, relicName, origin, target, {
-		public = true,
-		originalOwnerId = (recorded and recorded.id) or player.UserId,
-		originalOwnerName = (recorded and recorded.name) or player.Name,
-	})
-	return true
 end
 
 function RelicService.RemoveRelicsRegistry(self: typeof(RelicService), player: Player, relic: string, count: number)
@@ -794,13 +703,14 @@ function RelicService._publishRelicSlots(self: typeof(RelicService), player: Pla
 	player:SetAttribute(Attributes.RelicSlots, self:GetRelicSlots(player))
 end
 
--- The cap the run's tier grants (DifficultyData.RelicSlotsFor).
--- DungeonService is reached at call time, never required (see the top of
--- this file).
+-- The cap the run's FLOOR grants (DifficultyData.RelicSlotsFor: 4 / 5 / 6
+-- since 2026-12-14). DungeonService is reached at call time, never
+-- required (see the top of this file).
 function RelicService._difficultySlots(_self: typeof(RelicService)): number
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	local run = dungeonService and dungeonService:GetRun()
-	return DifficultyData.RelicSlotsFor(run and run.difficulty)
+	local floor = if run and dungeonService then dungeonService:GetFloor() else 1
+	return DifficultyData.RelicSlotsFor(run and run.difficulty, floor)
 end
 
 -- The relic cap for this player this run: how many DISTINCT relics they
@@ -1209,9 +1119,8 @@ function RelicService._applyCrimsonAura(self: typeof(RelicService), player: Play
 end
 
 function RelicService.Start(self: typeof(RelicService))
-	RelicNetwork.DropRelic.On(function(player: Player, relicName: string): boolean
-		return self:_onDropRelic(player, relicName)
-	end)
+	-- No dropping relics since 2026-12-14 (the extraction run): a relic is
+	-- a deep choice; a slot is freed at a Shrine of Unbinding.
 
 	-- The relic cap follows the run's tier: re-stamp everyone's once a
 	-- floor is up, for a player who joined before the run existed.

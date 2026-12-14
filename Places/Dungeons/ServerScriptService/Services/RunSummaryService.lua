@@ -72,7 +72,15 @@ type Record = {
 	-- Closed (Continue / timeout); a later exit-gate press goes straight on.
 	closed: boolean?,
 	onClose: (() -> ())?,
+	-- What a death took (2026-12-14, the extraction run): the run's Gold,
+	-- Crystals and bag, read off the escrow before it was spilled.
+	lost: { gold: number, crystals: number, gear: { { name: string, rarity: string } } }?,
+	-- A death's summary: no auto-continue, and Spectate while anyone lives.
+	death: boolean?,
 }
+
+-- The death summary's beat after the full death (the body's fade).
+local DEATH_SUMMARY_DELAY = 2.5
 
 local RunSummaryService = {
 	Name = "RunSummaryService",
@@ -121,6 +129,27 @@ function RunSummaryService._snapshot(self: typeof(RunSummaryService), player: Pl
 end
 
 -- A gear piece the player picked up (RunEscrowService:AddItem).
+-- What a death took (RunEscrowService, before the spill): the summary's
+-- "Lost" column.
+function RunSummaryService.NoteLoss(
+	self: typeof(RunSummaryService),
+	player: Player,
+	gold: number,
+	crystals: number,
+	items: { { [string]: any } }
+)
+	local gear = {}
+	for _, item in items do
+		if type(item) == "table" and type(item.name) == "string" and #gear < MAX_GEAR_ROWS then
+			table.insert(gear, {
+				name = item.name,
+				rarity = if type(item.rarity) == "string" then item.rarity else "Common",
+			})
+		end
+	end
+	self:_record(player).lost = { gold = math.floor(gold), crystals = math.floor(crystals), gear = gear }
+end
+
 function RunSummaryService.NoteGear(self: typeof(RunSummaryService), player: Player, item: { [string]: any }?)
 	local record = self:_record(player)
 	record.gearCount += 1
@@ -298,8 +327,23 @@ function RunSummaryService._build(self: typeof(RunSummaryService), player: Playe
 			damageDealt = math.floor(memberDealt),
 		})
 	end
+	-- The extraction run (2026-12-14): how far the player got, and what the
+	-- header says.
+	local runComplete = dungeonService ~= nil and dungeonService:IsRunCleared() == true
+	local someoneAlive = false
+	local lifeService = Blitz.OptionalService("LifeService")
+	for _, member in Players:GetPlayers() do
+		if member ~= player and lifeService and not lifeService:IsFullyDead(member) then
+			someoneAlive = true
+		end
+	end
 	return {
 		cleared = cleared,
+		result = if not cleared then "DEFEATED" elseif runComplete then "RUN COMPLETE" else "EXTRACTED",
+		floor = if dungeonService then dungeonService:GetFloor() else 1,
+		floorCount = if dungeonService then dungeonService:GetFloorCount() else 1,
+		lost = record.lost,
+		canSpectate = record.death == true and someoneAlive,
 		dungeon = if dungeonRow and dungeonRow.displayName then dungeonRow.displayName else "Dungeon",
 		difficulty = if run and type(run.difficulty) == "string" then run.difficulty else "",
 		seconds = if self._runStartedAt then math.max(math.floor(GameClock.Now() - self._runStartedAt), 0) else 0,
@@ -323,7 +367,8 @@ function RunSummaryService._build(self: typeof(RunSummaryService), player: Playe
 		unlocks = unlocks,
 		party = party,
 		me = player.UserId,
-		autoContinue = AUTO_CONTINUE_SECONDS,
+		-- A death's summary waits for the player (0 = no countdown).
+		autoContinue = if record.death then 0 else AUTO_CONTINUE_SECONDS,
 	}
 end
 
@@ -332,6 +377,14 @@ end
 function RunSummaryService.Open(self: typeof(RunSummaryService), player: Player, cleared: boolean, onClose: (() -> ())?)
 	local record = self:_record(player)
 	if record.open then
+		-- A death's summary the player closed to spectate: a wipe shows it
+		-- again (now without Spectate).
+		if record.death then
+			local ok, json = pcall(HttpService.JSONEncode, HttpService, self:_build(player, false))
+			if ok then
+				DungeonNetwork.RunSummaryShow.Fire(player, json)
+			end
+		end
 		return
 	end
 	record.open = true
@@ -349,6 +402,9 @@ function RunSummaryService.Open(self: typeof(RunSummaryService), player: Player,
 		return
 	end
 	DungeonNetwork.RunSummaryShow.Fire(player, json)
+	if record.death then
+		return
+	end
 	task.delay(AUTO_CONTINUE_SECONDS + 1, function()
 		if self._records[player] == record and record.open then
 			self:_close(player)
@@ -455,6 +511,30 @@ function RunSummaryService.Start(self: typeof(RunSummaryService))
 	-- Continue teleports that player; LifeService's wipe teleport takes the
 	-- rest when it fires.
 	local lifeService = Blitz.OptionalService("LifeService")
+	-- A single FULL death (2026-12-14, the extraction run): that player's
+	-- DEFEATED summary, with what the death took, once the body has faded.
+	-- Return to Lobby (Continue) teleports them; Spectate just closes it on
+	-- their screen. A wipe opens everyone's below instead.
+	if lifeService and lifeService.OnPlayerFullyDied then
+		lifeService.OnPlayerFullyDied:Connect(function(player: Player, isWipe: boolean?)
+			if isWipe then
+				return
+			end
+			task.delay(DEATH_SUMMARY_DELAY, function()
+				local life = Blitz.OptionalService("LifeService")
+				if player.Parent ~= Players or not life or not life:IsFullyDead(player) then
+					return
+				end
+				self:_record(player).death = true
+				self:Open(player, false, function()
+					local current = Blitz.OptionalService("LifeService")
+					if current and player.Parent == Players then
+						current:TeleportPlayerToLobby(player)
+					end
+				end)
+			end)
+		end)
+	end
 	if lifeService and lifeService.OnPartyWiped then
 		lifeService.OnPartyWiped:Connect(function()
 			task.delay(WIPE_SUMMARY_DELAY, function()

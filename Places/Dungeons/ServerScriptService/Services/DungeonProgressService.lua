@@ -5,8 +5,8 @@
 	The profile's per-dungeon progress (DataTemplate DungeonProgress, rules
 	in Shared/Functions/Dungeon/dungeonProgress):
 
-	  * Records a clear for every player still in the server when the
-	    run's final boss falls (DungeonService.Signals.OnFinalDungeonCompleted):
+	  * Records a clear for every player who extracts after the run's
+	    final boss falls (DungeonService.Signals.OnPlayerExtracted, 2026-12-14):
 	    clear count, highest cleared rank, the Keystone on a Hard-or-
 	    above clear, and the tier's Dungeon Mastery XP (MasteryData).
 	  * Pays the tier's miniboss / elite Mastery XP to the player credited
@@ -26,6 +26,7 @@
 	service is a consumer of it.
 ]]
 
+local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
@@ -37,6 +38,12 @@ local MasteryData = require(ReplicatedStorage.Submodules.Core.Shared.Data.Master
 local dungeonProgress = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dungeon.dungeonProgress)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
+local CurrencyService =
+	require(ServerScriptService.Submodules.Core.Source.Services.DataService.SubServices.CurrencyService)
+local UserNotificationService = require(ServerScriptService.Submodules.Core.Source.Services.UserNotificationService)
+local CurrencyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.CurrencyTypes)
+local NotificationColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.NotificationColors)
+local ExtractionRewardsData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ExtractionRewardsData)
 
 local PROGRESS_KEY = "DungeonProgress"
 local HISTORY_KEY = "RunHistory"
@@ -139,7 +146,8 @@ function DungeonProgressService._recordRun(
 	dungeonId: string,
 	difficulty: string,
 	cleared: boolean,
-	cause: string?
+	cause: string?,
+	extractedFloor: number?
 )
 	if self._historyRecorded[player.UserId] then
 		return
@@ -163,11 +171,96 @@ function DungeonProgressService._recordRun(
 		Seconds = seconds,
 		EndedAt = now,
 		Cause = if cleared then nil else cause,
+		-- Left through a floor's exit portal before the last (2026-12-14).
+		Extracted = if cleared then nil else extractedFloor,
 	})
 	while #history > RUN_HISTORY_LIMIT do
 		table.remove(history)
 	end
 	DataService:SetProfileValue(player, HISTORY_KEY, history)
+end
+
+-- THE FIRST EXTRACTION from `floor` of `dungeonId` on `difficulty`
+-- (ExtractionRewardsData, 2026-12-14): every depth past the player's
+-- deepest there pays its purse once, and a first floor 3 extraction on the
+-- difficulty grants its title. Before the summary opens, so its Gold and
+-- Crystals deltas include the purse.
+function DungeonProgressService._payFirstExtraction(
+	_self: typeof(DungeonProgressService),
+	player: Player,
+	dungeonId: string,
+	difficulty: string,
+	floor: number
+)
+	local profile = DataService:GetProfileData(player)
+	local purses = ExtractionRewardsData.FirstPurses[difficulty]
+	if not profile or next(profile) == nil or not purses then
+		return
+	end
+	local key = ExtractionRewardsData.ProfileKey
+	local record = if type(profile[key]) == "table" then profile[key] else {}
+	local perDungeon = if type(record[dungeonId]) == "table" then record[dungeonId] else {}
+	local deepest = tonumber(perDungeon[difficulty]) or 0
+	if floor <= deepest then
+		return
+	end
+	local gold, crystals = 0, 0
+	for depth = deepest + 1, math.min(floor, #purses) do
+		gold += purses[depth].gold
+		crystals += purses[depth].crystals
+	end
+	perDungeon[difficulty] = floor
+	record[dungeonId] = perDungeon
+	DataService:SetProfileValue(player, key, record)
+	if gold > 0 then
+		CurrencyService:SetCurrencyValue(
+			player,
+			CurrencyTypes.Gold,
+			CurrencyService:GetCurrencyValue(player, CurrencyTypes.Gold) + gold
+		)
+	end
+	if crystals > 0 then
+		CurrencyService:SetCurrencyValue(
+			player,
+			CurrencyTypes.ArcaneCrystals,
+			CurrencyService:GetCurrencyValue(player, CurrencyTypes.ArcaneCrystals) + crystals
+		)
+	end
+	local title = if floor >= ExtractionRewardsData.LeaderboardFloor
+		then ExtractionRewardsData.Titles[difficulty]
+		else nil
+	local masteryService = Blitz.OptionalService("MasteryService")
+	local newTitle = title ~= nil and masteryService ~= nil and masteryService:GrantTitle(player, title)
+	local text = string.format("+%d Gold", gold)
+	if crystals > 0 then
+		text ..= string.format(", +%d Crystals", crystals)
+	end
+	if newTitle then
+		text ..= string.format(', title <font color="#FFAA00">%s</font>', title :: string)
+	end
+	UserNotificationService:RequestUserNotification(player, {
+		titleText = string.format("First Extraction: Floor %d (%s)", floor, difficulty),
+		titleTextColor3 = NotificationColors.Reward,
+		text = text,
+		richText = true,
+	})
+end
+
+-- A floor 3 extraction counts on the difficulty's leaderboard
+-- (ExtractionRewardsData). Fail-soft: a data store outage only loses
+-- the count.
+local function countOnLeaderboard(player: Player, difficulty: string)
+	local userId = player.UserId
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local store = DataStoreService:GetOrderedDataStore(ExtractionRewardsData.LeaderboardStore(difficulty))
+			local options = Instance.new("DataStoreIncrementOptions")
+			store:IncrementAsync(ExtractionRewardsData.LeaderboardKey(userId), 1, { userId }, options)
+		end)
+		if not ok then
+			warn("[DungeonProgressService] Leaderboard write failed: " .. tostring(err))
+		end
+	end)
 end
 
 -- The active run's dungeon id and difficulty, or nil outside a run.
@@ -227,17 +320,30 @@ function DungeonProgressService.Start(self: typeof(DungeonProgressService))
 	if not dungeonService then
 		return
 	end
-	dungeonService.Signals.OnFinalDungeonCompleted:Connect(function(dungeon, run)
+	-- THE EXTRACTION RUN (2026-12-14): a run counts once the player WALKS
+	-- OUT. Through the final floor's portal it is a clear (the clear count,
+	-- the rank, the Keystone, the Mastery XP); through an earlier floor's,
+	-- an extraction row in the history. Dying before the portal loses it,
+	-- even after the final boss falls.
+	dungeonService.Signals.OnPlayerExtracted:Connect(function(player: Player, dungeon)
+		local run = dungeonService:GetRun()
 		if not dungeon or not run then
 			return
 		end
-		local rank = DifficultyData.Rank(run.difficulty)
-		if not rank then
-			return
-		end
-		for _, player in Players:GetPlayers() do
-			self:_recordClear(player, dungeon.id, rank, run.difficulty)
+		local floor = dungeonService:GetFloor()
+		self:_payFirstExtraction(player, dungeon.id, run.difficulty, floor)
+		AnalyticsService:Custom(player, "Extracted", floor, { run.difficulty, dungeon.id })
+		if dungeonService:IsRunCleared() then
+			local rank = DifficultyData.Rank(run.difficulty)
+			if rank then
+				self:_recordClear(player, dungeon.id, rank, run.difficulty)
+			end
 			self:_recordRun(player, dungeon.id, run.difficulty, true)
+			if floor >= ExtractionRewardsData.LeaderboardFloor then
+				countOnLeaderboard(player, run.difficulty)
+			end
+		else
+			self:_recordRun(player, dungeon.id, run.difficulty, false, nil, floor)
 		end
 	end)
 
@@ -263,6 +369,10 @@ function DungeonProgressService.Start(self: typeof(DungeonProgressService))
 	if lifeService and lifeService.OnPlayerFullyDied then
 		lifeService.OnPlayerFullyDied:Connect(function(player: Player)
 			local dungeonId, difficulty = activeRun()
+			if dungeonId and difficulty then
+				-- Deaths per floor (2026-12-14).
+				AnalyticsService:Custom(player, "DiedOnFloor", dungeonService:GetFloor(), { difficulty, dungeonId })
+			end
 			if dungeonId and difficulty and not (dungeonService:IsRunCleared() == true) then
 				local damageService = Blitz.OptionalService("DamageService")
 				local cause = if damageService then damageService:GetLastHitCause(player, true) else nil

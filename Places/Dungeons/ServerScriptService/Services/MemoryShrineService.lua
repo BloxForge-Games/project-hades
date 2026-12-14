@@ -316,7 +316,11 @@ function MemoryShrineService._pay(_self: typeof(MemoryShrineService), state: Shr
 			indicate(player, ("Gained %s!"):format(card.relic), color)
 		elseif not RelicService:CanAcceptRelic(player, card.relic) then
 			-- At the relic cap (2026-11-24) the card grants nothing.
-			indicate(player, ("Reached Maximum Relics! (%d)"):format(RelicService:GetRelicSlots(player)), BAD_COLOR)
+			indicate(
+				player,
+				("Relics full (%d): free a slot at a Shrine of Unbinding"):format(RelicService:GetRelicSlots(player)),
+				BAD_COLOR
+			)
 		end
 	end
 end

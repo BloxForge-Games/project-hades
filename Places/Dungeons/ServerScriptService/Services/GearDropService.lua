@@ -18,6 +18,7 @@ local RunService = game:GetService("RunService")
 
 local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
+local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local findFloorBelow = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dungeon.findFloorBelow)
 local resolveArcLanding = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Drop.resolveArcLanding)
 local privateDropVisibility = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Drop.privateDropVisibility)
@@ -205,7 +206,7 @@ end
 -- dungeon is active OR the difficulty config doesn't define one.
 -- Shape: { [ItemRarity.Common] = N, [ItemRarity.Rare] = N, ... }
 -- See DungeonData[id].difficulties[diff].rarityWeights for authoring.
-function GearDropService._getActiveRarityWeights(_self: typeof(GearDropService))
+function GearDropService._getActiveRarityWeights(_self: typeof(GearDropService)): { [string]: number }?
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	if not dungeonService then
 		return nil
@@ -216,7 +217,12 @@ function GearDropService._getActiveRarityWeights(_self: typeof(GearDropService))
 	end
 	local dungeonConfig = DungeonData[active.id]
 	local difficultyConfig = dungeonConfig and dungeonConfig.difficulties[active.difficulty]
-	return difficultyConfig and difficultyConfig.rarityWeights or nil
+	local weights = difficultyConfig and difficultyConfig.rarityWeights or nil
+	if not weights then
+		return nil
+	end
+	-- Deeper floors roll rarer gear; Mythics only on the last (2026-12-14).
+	return DifficultyData.RarityWeightsFor(weights, dungeonService:GetFloor(), dungeonService:GetFloorCount())
 end
 
 -- The active weights with the collector's Luck gear line applied
@@ -1108,10 +1114,14 @@ function GearDropService.DropGear(
 	-- 2026-10-31); the dungeon's dropCount row is the fallback. Reached at
 	-- call time: DungeonService is a consumer of this service.
 	-- The Miniboss chest likewise (minibossGearPieces, 2026-12-13).
+	-- Since 2026-12-14 (the extraction run) the floor BOSS pays by FLOOR,
+	-- 1 / 2 / 3 on every tier (DifficultyData.BossGearPiecesFor).
 	if enemyType == EnemyTypes.Boss or enemyType == EnemyTypes.Miniboss then
 		local dungeonService = Blitz.OptionalService("DungeonService")
 		local tier = dungeonService and dungeonService:GetDifficultyScale()
-		local pieces = tier and (if enemyType == EnemyTypes.Boss then tier.bossGearPieces else tier.minibossGearPieces)
+		local pieces = if enemyType == EnemyTypes.Boss
+			then DifficultyData.BossGearPiecesFor(dungeonService and dungeonService:GetFloor() or 1)
+			else tier and tier.minibossGearPieces
 		if typeof(pieces) == "number" and pieces > 0 then
 			dropCount = pieces
 		end

@@ -64,7 +64,7 @@ local AUTO_GENERATE_DELAY = 5
 -- The way home (2026-11-06; a "Mysterious Portal" rose out of the floor
 -- before): the final Boss room's ExitGate carries the prompt. Its texts.
 local EXIT_PROMPT_OBJECT_TEXT = "Exit Gate"
-local EXIT_PROMPT_ACTION_TEXT = "Teleport to Lobby"
+local EXIT_PROMPT_ACTION_TEXT = "Extract"
 -- Studs from the gate's centre (the portal prefabs authored 10; the gate is
 -- wide, so its ends sat near the edge of that).
 local EXIT_PROMPT_DISTANCE = 15
@@ -107,6 +107,13 @@ local GENERATE_CHARACTER_WAIT_SECONDS = 5 -- bounded wait for characterless play
 RunFlowService._transitioning = false
 -- Players frozen (HRP anchored) for the map swap; released at their teleport.
 RunFlowService._transitionFrozen = {} :: { [Player]: true }
+-- THE CROSSROADS (2026-12-14, Docs/Extraction.md): open between a non-final
+-- floor boss's rewards and ResolveCrossroads. Players who pressed Descend
+-- (the pad counts the ones standing on it).
+RunFlowService._crossroadsOpen = false
+RunFlowService._descending = {} :: { [Player]: boolean }
+-- The boss room's exit portal is open (any floor): extracting is allowed.
+RunFlowService._exitOpen = false
 
 --[ Public Functions ]--
 
@@ -135,20 +142,28 @@ function RunFlowService.GenerateDungeon(
 		seed = seed,
 		originCFrame = originCFrame,
 	})
-	-- Boss rooms: the way home is the FINAL floor's ExitGate prompt (off
-	-- until the boss's rewards drop, _openExitGate). Earlier floors have no
-	-- way home (design call, 2026-10: no extraction), only the Descend pad.
-	-- Every floor's authored ExitPortal model goes. No run (a bare Studio
-	-- generate) counts as final.
+	-- Boss rooms: EVERY floor's ExitGate carries the way home since
+	-- 2026-12-14 (the extraction run; only the final floor's did before),
+	-- off until the boss's rewards drop (_openExitGate). Every floor's
+	-- authored ExitPortal model goes.
 	local run = DungeonService:GetRun()
-	local finalFloor = run == nil or DungeonService:IsFinalDungeon()
 	for _, room in dungeon.rooms do
 		if room.roomType == RoomTypes.Boss then
-			self:_prepareExitGate(room, finalFloor)
+			self:_prepareExitGate(room, true)
 		end
 	end
 
 	DungeonService:SetActiveDungeon(dungeon)
+
+	-- The crossroads resets with the floor; the floor tracker reads these.
+	self._crossroadsOpen = false
+	self._exitOpen = false
+	table.clear(self._descending)
+	for _, player in Players:GetPlayers() do
+		player:SetAttribute(Attributes.CrossroadsChoice, nil)
+	end
+	workspace:SetAttribute(Attributes.RunFloor, if run then DungeonService:GetFloor() else 1)
+	workspace:SetAttribute(Attributes.RunFloorCount, if run then DungeonService:GetFloorCount() else 1)
 
 	DungeonService:ResetPlayerCursors()
 	GateService:ResetForFloor()
@@ -268,7 +283,13 @@ function RunFlowService.AdvanceRun(self: typeof(RunFlowService))
 	DungeonService.Signals.OnRunAdvancing:Fire(fromDungeon, nextId)
 
 	task.spawn(function()
-		DungeonNetwork.RunTransition.FireAll({ Phase = "in", Duration = RUN_TRANSITION_FADE_SECONDS })
+		-- Not to a player who extracted: their summary is up, and they
+		-- never land on the next floor.
+		for _, player in Players:GetPlayers() do
+			if not DungeonService:IsPlayerExtracted(player) then
+				DungeonNetwork.RunTransition.Fire(player, { Phase = "in", Duration = RUN_TRANSITION_FADE_SECONDS })
+			end
+		end
 		task.wait(RUN_TRANSITION_FADE_SECONDS + RUN_TRANSITION_BLACK_HOLD_SECONDS)
 
 		-- The floor is about to vanish under everyone: freeze alive players in
@@ -312,6 +333,11 @@ function RunFlowService.AdvanceRun(self: typeof(RunFlowService))
 			local dead = not humanoid
 				or humanoid.Health <= 0
 				or (character and character:GetAttribute(Attributes.Death) == true)
+			-- An extracted player stays frozen (their floor is gone and
+			-- they are on their way out; in Studio they simply stay put).
+			if DungeonService:IsPlayerExtracted(player) and not DungeonService:IsPlayerExited(player) then
+				continue
+			end
 			if dead or DungeonService:IsPlayerExited(player) then
 				self:ReleaseTransitionFreeze(player)
 				DungeonNetwork.RunTransition.Fire(player, { Phase = "out", Duration = RUN_TRANSITION_FADE_SECONDS })
@@ -383,6 +409,90 @@ function RunFlowService._openExitGate(self: typeof(RunFlowService), room: Room)
 		self:_extractPlayer(player)
 	end)
 	prompt.Enabled = true
+	self._exitOpen = true
+end
+
+--[ The crossroads ]--
+
+local function isAlive(player: Player): boolean
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	return character ~= nil
+		and humanoid ~= nil
+		and humanoid.Health > 0
+		and character:GetAttribute(Attributes.Death) ~= true
+end
+
+-- The crossroads panel's buttons: Descend (true) counts as standing on the
+-- pad; Extract (false) takes the portal now (any floor whose portal is
+-- open, the final one included).
+function RunFlowService.Choose(self: typeof(RunFlowService), player: Player, descend: boolean)
+	if descend then
+		if self._crossroadsOpen and not DungeonService:IsPlayerExtracted(player) then
+			self._descending[player] = true
+		end
+	elseif self._exitOpen then
+		self._descending[player] = nil
+		self:_extractPlayer(player)
+	end
+end
+
+function RunFlowService.IsDescending(self: typeof(RunFlowService), player: Player): boolean
+	return self._descending[player] == true
+end
+
+-- Mirrors the party's choices onto their Players (Attributes
+-- .CrossroadsChoice) for the panel. `onPad` is who is going down (the pad
+-- or the button).
+function RunFlowService.SyncCrossroads(_self: typeof(RunFlowService), onPad: { Player })
+	local going: { [Player]: boolean } = {}
+	for _, player in onPad do
+		going[player] = true
+	end
+	for _, player in Players:GetPlayers() do
+		local choice = if DungeonService:IsPlayerExtracted(player)
+			then "Extract"
+			elseif going[player] then "Descend"
+			else nil
+		if player:GetAttribute(Attributes.CrossroadsChoice) ~= choice then
+			player:SetAttribute(Attributes.CrossroadsChoice, choice)
+		end
+	end
+end
+
+-- The crossroads timer ran out (or everyone still deciding stood on the
+-- pad): whoever alive is not going down EXTRACTS (the safe default for a
+-- player who chose nothing), and if anyone is going down the run advances.
+function RunFlowService.ResolveCrossroads(self: typeof(RunFlowService), onPad: { Player })
+	if not self._crossroadsOpen then
+		return
+	end
+	self._crossroadsOpen = false
+	local run = DungeonService:GetRun()
+	local going: { [Player]: boolean } = {}
+	for _, player in onPad do
+		going[player] = true
+	end
+	local descenders = 0
+	for _, player in Players:GetPlayers() do
+		if DungeonService:IsPlayerExtracted(player) or not isAlive(player) then
+			continue
+		end
+		if going[player] or self._descending[player] then
+			descenders += 1
+			-- The descend share per floor (2026-12-14).
+			local analytics = Blitz.OptionalService("AnalyticsService")
+			if analytics then
+				analytics:Custom(player, "Descended", DungeonService:GetFloor() + 1, { run and run.difficulty or "" })
+			end
+		else
+			self:_extractPlayer(player)
+		end
+	end
+	table.clear(self._descending)
+	if descenders > 0 then
+		self:AdvanceRun()
+	end
 end
 
 function RunFlowService._extractPlayer(_self: typeof(RunFlowService), player: Player)
@@ -458,13 +568,14 @@ function RunFlowService._onBossRewardsDropped(self: typeof(RunFlowService), room
 		if DungeonService:GetActiveDungeon() ~= dungeon then
 			return
 		end
-		if isFinal then
-			self:_openExitGate(room)
-		elseif EncounterService then
-			-- Not the last floor: no way home (there is no leaving a run
-			-- early), only the Descend pad in front of the exit gate.
+		-- Every floor's portal opens (2026-12-14, the extraction run).
+		self:_openExitGate(room)
+		if not isFinal and EncounterService then
+			-- Not the last floor: THE CROSSROADS. The portal home and the
+			-- Descend pad in front of it; each player picks.
 			local gate = room.model:FindFirstChild(EXIT_GATE_NAME)
 			local gateCFrame = (gate and gate:IsA("BasePart") and gate.CFrame) or room.model:GetPivot()
+			self._crossroadsOpen = true
 			EncounterService:StartNextDungeonVote(room, gateCFrame)
 		end
 	end)
@@ -583,6 +694,11 @@ function RunFlowService.Start(self: typeof(RunFlowService))
 
 	Players.PlayerRemoving:Connect(function(player: Player)
 		self._transitionFrozen[player] = nil
+		self._descending[player] = nil
+	end)
+
+	DungeonNetwork.CrossroadsChoose.On(function(player: Player, descend: boolean)
+		self:Choose(player, descend == true)
 	end)
 
 	-- Auto-start the RUN: the dungeon this place hosts, at the difficulty

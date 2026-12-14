@@ -734,6 +734,12 @@ function LifeService.GetActivePlayerCount(self: typeof(LifeService), excluding: 
 		if self:IsFullyDead(player) then
 			continue
 		end
+		-- A player who EXTRACTED is out of the run (2026-12-14), even while
+		-- their summary is still open: the dungeon scales to who is left.
+		local dungeonService = Blitz.OptionalService("DungeonService")
+		if dungeonService and dungeonService:IsPlayerExtracted(player) then
+			continue
+		end
 		count += 1
 	end
 	return count
@@ -1375,6 +1381,9 @@ end
 --[ Lifecycle ]--
 
 function LifeService.Start(self: typeof(LifeService))
+	DungeonNetwork.ReturnToLobby.On(function(player: Player)
+		self:_onReturnToLobby(player)
+	end)
 	PlayerNetwork.PromptRevivePurchase.On(function(player: Player)
 		self:_onPromptRevivePurchase(player)
 	end)
@@ -1490,8 +1499,19 @@ function LifeService.Start(self: typeof(LifeService))
 		end
 
 		self:Revive(player)
+		-- ONCE PER RUN (2026-12-14): the paid revive is spent.
+		player:SetAttribute(Attributes.PaidReviveUsed, true)
 		return Enum.ProductPurchaseDecision.PurchaseGranted
 	end
+end
+
+-- Return to Lobby (2026-12-14): a fully dead player leaves now instead of
+-- spectating to the end. Their run loot was already lost on the death.
+function LifeService._onReturnToLobby(self: typeof(LifeService), player: Player)
+	if not self:IsFullyDead(player) then
+		return
+	end
+	self:TeleportPlayerToLobby(player)
 end
 
 --[ Client-callable API ]--
@@ -1502,6 +1522,10 @@ end
 function LifeService._onPromptRevivePurchase(self: typeof(LifeService), player: Player)
 	if not self:IsDowned(player) then
 		warn(("[LifeService] %s tried to prompt revive but isn't downed"):format(player.Name))
+		return
+	end
+	-- Once per run (2026-12-14).
+	if player:GetAttribute(Attributes.PaidReviveUsed) == true then
 		return
 	end
 	-- The window's own clock, not just the phase (2026-11-01): the

@@ -1068,7 +1068,9 @@ function GateService.OpenSegmentGate(
 						titleTextColor3 = NotificationColors.Success,
 						titleTextTransparency = 0,
 
-						text = if isFinal then "The run is complete." else "Collect your rewards...",
+						text = if isFinal
+							then "Take the portal home before anything else gets you."
+							else "Extract with your loot, or descend for more.",
 						textFont = Enum.Font.SourceSansBold,
 						textColor3 = Color3.fromRGB(255, 255, 255),
 						textTransparency = 0,

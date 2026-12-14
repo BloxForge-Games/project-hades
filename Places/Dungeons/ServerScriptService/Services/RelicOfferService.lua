@@ -112,7 +112,7 @@ function RelicOfferService._refuseAtCap(_self: typeof(RelicOfferService), player
 		TextIndicatorService:ShowIndicator(
 			player,
 			indicatorPart,
-			string.format("Reached Maximum Relics! (%d)", RelicService:GetRelicSlots(player)),
+			string.format("Relics full (%d): free a slot at a Shrine of Unbinding", RelicService:GetRelicSlots(player)),
 			RELIC_CAP_COLOR,
 			true
 		)

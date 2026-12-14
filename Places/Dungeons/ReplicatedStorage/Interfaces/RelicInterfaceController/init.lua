@@ -19,7 +19,6 @@ local UserInputService = game:GetService("UserInputService")
 local RelicController = require(ReplicatedStorage.Controllers.RelicController)
 local InterfaceManagerController =
 	require(ReplicatedStorage.Submodules.Core.Source.Controllers.InterfaceManagerController)
-local RelicNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Relic)
 local PlayerNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Player)
 local RemoteProperty = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Network.RemoteProperty)
 local React = require(ReplicatedStorage.Submodules.Core.Packages.React)
@@ -268,9 +267,6 @@ function RelicInterfaceController._render(_self: typeof(RelicInterfaceController
 				reforgeModeSignal = RelicInterfaceController.Signals.SetReforgeMode,
 
 				-- Server round-trips for the tray's action row.
-				onDropRelic = function(relicName: string): boolean
-					return RelicNetwork.DropRelic.Invoke(relicName)
-				end,
 				-- Routed through EventController rather than straight to the
 				-- service: the controller counts sales for the merchant's
 				-- post-sale dialogue (sold vs browsed-and-left lines).
@@ -349,9 +345,10 @@ function RelicInterfaceController.Start(self: typeof(RelicInterfaceController))
 	end)
 
 	-- The Forge's "Reforge" option: same force-open, Reforge lit instead.
-	getEventController().Signals.OnReforgeModeRequested:Connect(function()
+	-- The Shrine of Unbinding rides it with its own label (2026-12-14).
+	getEventController().Signals.OnReforgeModeRequested:Connect(function(label: string?)
 		self.Signals.SetVisible:Fire(true)
-		self.Signals.SetReforgeMode:Fire(true)
+		self.Signals.SetReforgeMode:Fire(true, label)
 	end)
 end
 

@@ -22,6 +22,7 @@ local TweenService = game:GetService("TweenService")
 
 local React = require(ReplicatedStorage.Submodules.Core.Packages.React)
 local PlayerNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Player)
+local DungeonNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Dungeon)
 
 -- Fade duration for the spectate UI entrance / exit. Matches the death-fade
 -- timing in LifeController (0.4s feels parallel to the screen-fade window
@@ -156,6 +157,32 @@ local function Container(props: any)
 		-- completes, so input stays active through the fade.
 		Visible = visible,
 	}, {
+		-- Leave now (2026-12-14, the extraction run): the run's loot was
+		-- already lost on the death, so nothing waits here but the party.
+		ReturnToLobby = React.createElement("TextButton", {
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -24, 1, -24),
+			Size = UDim2.fromOffset(200, 44),
+			BackgroundColor3 = Color3.fromRGB(40, 40, 48),
+			BackgroundTransparency = 0.15,
+			BorderSizePixel = 0,
+			AutoButtonColor = true,
+			Text = "Return to Lobby",
+			TextColor3 = Color3.fromRGB(255, 255, 255),
+			TextSize = 18,
+			FontFace = FONT,
+			[React.Event.Activated] = function()
+				DungeonNetwork.ReturnToLobby.Fire()
+			end,
+		}, {
+			UICorner = React.createElement("UICorner", { CornerRadius = UDim.new(0, 10) }),
+			UIStroke = React.createElement("UIStroke", {
+				ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+				Color = Color3.fromRGB(255, 255, 255),
+				Transparency = 0.6,
+				Thickness = 1.5,
+			}),
+		}),
 
 		Header = React.createElement("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0),

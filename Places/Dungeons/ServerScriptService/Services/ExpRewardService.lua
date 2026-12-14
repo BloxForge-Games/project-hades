@@ -143,8 +143,13 @@ function ExpRewardService.Start(self: typeof(ExpRewardService))
 	if not dungeonService then
 		return
 	end
+	-- The clear bonus scales with the floors cleared (2026-12-14, the
+	-- extraction run): all of it for the last floor, a third for the first
+	-- of three.
 	dungeonService.Signals.OnPlayerExtracted:Connect(function(player: Player)
-		self:_grant(player, ExpRewardData.ClearBonus * self:_multiplier())
+		local floors = math.max(dungeonService:GetFloorCount(), 1)
+		local depth = math.clamp(dungeonService:GetFloor(), 1, floors) / floors
+		self:_grant(player, ExpRewardData.ClearBonus * self:_multiplier() * depth)
 	end)
 end
 
