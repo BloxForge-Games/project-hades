@@ -206,7 +206,7 @@ end
 -- dungeon is active OR the difficulty config doesn't define one.
 -- Shape: { [ItemRarity.Common] = N, [ItemRarity.Rare] = N, ... }
 -- See DungeonData[id].difficulties[diff].rarityWeights for authoring.
-function GearDropService._getActiveRarityWeights(_self: typeof(GearDropService))
+function GearDropService._getActiveRarityWeights(_self: typeof(GearDropService)): { [string]: number }?
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	if not dungeonService then
 		return nil
@@ -217,7 +217,12 @@ function GearDropService._getActiveRarityWeights(_self: typeof(GearDropService))
 	end
 	local dungeonConfig = DungeonData[active.id]
 	local difficultyConfig = dungeonConfig and dungeonConfig.difficulties[active.difficulty]
-	return difficultyConfig and difficultyConfig.rarityWeights or nil
+	local weights = difficultyConfig and difficultyConfig.rarityWeights or nil
+	if not weights then
+		return nil
+	end
+	-- Deeper floors roll rarer gear; Mythics only on the last (2026-12-14).
+	return DifficultyData.RarityWeightsFor(weights, dungeonService:GetFloor(), dungeonService:GetFloorCount())
 end
 
 -- The active weights with the collector's Luck gear line applied

@@ -54,6 +54,7 @@ local DungeonNetwork = require(ServerScriptService.Submodules.Core.Source.Networ
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
 local ItemRarity = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ItemRarity)
+local UnbindingData = require(ReplicatedStorage.Submodules.Core.Shared.Data.UnbindingData)
 local RelicRollConfig = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicRollConfig)
 local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local RelicSlotShopData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicSlotShopData)
@@ -321,6 +322,8 @@ local EventService = {
 	-- Separate from _greaterShrineDone so the orbs land exactly once.
 	_greaterShrinePending = {},
 	_forgeDone = {},
+	-- [userId][shrine model] = true once that player unbound a relic there.
+	_unbindDone = {},
 
 	-- [userId] = { model = Model, relics = { string }, offer = boolean?,
 	--              source = string? } — a WON sword pull, an accepted
@@ -441,7 +444,7 @@ local function refuseAtRelicCap(player: Player)
 		TextIndicatorService:ShowIndicator(
 			player,
 			hrp,
-			("Reached Maximum Relics! (%d)"):format(RelicService:GetRelicSlots(player)),
+			("Relics full (%d): free a slot at a Shrine of Unbinding"):format(RelicService:GetRelicSlots(player)),
 			REFUSAL_COLOR,
 			true
 		)
@@ -690,6 +693,18 @@ function EventService.WireEventRoom(self: typeof(EventService), room: any): numb
 			wired += 1
 		else
 			warn("[EventService] CursedShrine room has no Interactables model — event not wired")
+		end
+	elseif eventKind == "ShrineOfUnbinding" then
+		-- The Shrine of Unbinding (2026-12-14): a prop under Interactables,
+		-- like the Cursed Shrine.
+		local shrine = interactablesFolder and interactablesFolder:FindFirstChildWhichIsA("Model")
+		if shrine then
+			shrine:SetAttribute("DialogueGraph", "ShrineOfUnbinding")
+			CollectionService:AddTag(shrine, TagList.NPC)
+			self._eventModels[shrine] = { kind = "ShrineOfUnbinding", room = room }
+			wired += 1
+		else
+			warn("[EventService] ShrineOfUnbinding room has no Interactables model — shrine not wired")
 		end
 	elseif eventKind == "HealingFountain" then
 		-- Accepts the singular folder name too — the fountain prefab
@@ -1446,6 +1461,54 @@ function EventService._onReforgeRelic(
 	return "reforged"
 end
 
+-- The Shrine of Unbinding (2026-12-14, UnbindingData): breaks the bond of
+-- `relicName` (every stack) for its price in Max `stat`, once per shrine
+-- per player. Returns "unbound", or why not: "invalid", "done", "cursed",
+-- "weak" (the run cannot pay that much more of the stat).
+function EventService._onUnbindRelic(
+	_self: typeof(EventService),
+	player: Player,
+	shrineModel: Instance?,
+	relicName: string,
+	stat: string
+): string
+	if not EventService:_validate(player, shrineModel, "ShrineOfUnbinding") then
+		return "invalid"
+	end
+	local price = UnbindingData.Prices[stat]
+	if not price or typeof(relicName) ~= "string" or not RelicData[relicName] then
+		return "invalid"
+	end
+	local count = RelicService:GetSpecificRelicRegistry(player, relicName)
+	if count <= 0 then
+		return "invalid"
+	end
+	local done = EventService._unbindDone[player.UserId]
+	if done and done[shrineModel] then
+		return "done"
+	end
+	local character = player.Character
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	local anchor = if hrp and hrp:IsA("BasePart") then hrp else nil
+	if RelicData[relicName].rarity == ItemRarity.Cursed then
+		if TextIndicatorService and anchor then
+			TextIndicatorService:ShowIndicator(player, anchor, "A curse cannot be unbound", REFUSAL_COLOR, true)
+		end
+		return "cursed"
+	end
+	if not PlayerStatsService:PayMaxStat(player, stat, price) then
+		if TextIndicatorService and anchor then
+			TextIndicatorService:ShowIndicator(player, anchor, "You have too little left to give", REFUSAL_COLOR, true)
+		end
+		return "weak"
+	end
+	RelicService:RemoveRelicsRegistry(player, relicName, count)
+	RelicService:PlayRelicRemovedFX(player)
+	EventService._unbindDone[player.UserId] = EventService._unbindDone[player.UserId] or {}
+	EventService._unbindDone[player.UserId][shrineModel :: Instance] = true
+	return "unbound"
+end
+
 -- This player's stock for one merchant ROOM: { { relicName, price, sold } }.
 -- Rolled once on first request and cached. The first request only
 -- happens after the room UNLOCKS for THIS player (they entered it), so the
@@ -1742,6 +1805,7 @@ function EventService._resetFloorState(self: typeof(EventService))
 	-- _greaterShrineTaken is NOT reset here: exclusion is run-scoped.
 	self._greaterShrineOffers = {}
 	self._forgeDone = {}
+	self._unbindDone = {}
 	self._merchantStock = {}
 	self._merchantRooms = {}
 	self._merchantUnlocked = {}
@@ -1788,6 +1852,9 @@ function EventService.Start(self: typeof(EventService))
 	end)
 	DungeonNetwork.ReforgeRelic.On(function(player: Player, payload)
 		return self:_onReforgeRelic(player, payload.Forge, payload.RelicName)
+	end)
+	DungeonNetwork.UnbindRelic.On(function(player: Player, payload)
+		return self:_onUnbindRelic(player, payload.Shrine, payload.RelicName, payload.Stat)
 	end)
 	DungeonNetwork.GetMerchantStalls.On(function(player: Player)
 		return self:_onGetMerchantStalls(player)
@@ -1837,6 +1904,7 @@ function EventService.Start(self: typeof(EventService))
 		self._pendingRelicFans[player.UserId] = nil
 		self._shrineDone[player.UserId] = nil
 		self._forgeDone[player.UserId] = nil
+		self._unbindDone[player.UserId] = nil
 		self._fountainDone[player.UserId] = nil
 		self._greaterShrineDone[player.UserId] = nil
 		self._greaterShrinePending[player.UserId] = nil

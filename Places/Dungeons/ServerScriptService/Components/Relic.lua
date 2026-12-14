@@ -138,7 +138,10 @@ function Relic:Start()
 				TextIndicatorService:ShowIndicator(
 					player,
 					indicatorPart,
-					string.format("Reached Maximum Relics! (%d)", RelicService:GetRelicSlots(player)),
+					string.format(
+						"Relics full (%d): free a slot at a Shrine of Unbinding",
+						RelicService:GetRelicSlots(player)
+					),
 					Color3.fromRGB(250, 70, 70),
 					true
 				)

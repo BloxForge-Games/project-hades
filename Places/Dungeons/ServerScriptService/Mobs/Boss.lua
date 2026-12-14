@@ -30,7 +30,17 @@
 	+ invuln players, boss invulnerable), and at the cutscene beat injects the
 	phase's new attacks into the live pool (_addAttacks) + runs onPhaseStart.
 	One phase runs at a time.
+
+	--- SUMMONS (2026-12-14, the extraction run) ---
+
+	MobData[name].summonOnFloors[floor] = { thresholds, count, perPlayer }:
+	on that floor of the run the boss calls `count` adds (+`perPlayer` for
+	every player past the first) of the floor's mob pool around itself at
+	each HP threshold, without a cutscene. The Runic Executioner is the
+	floor 2 boss's stand-in this way until that boss's own art lands.
 ]]
+
+local Players = game:GetService("Players")
 
 local ServerScriptService = game:GetService("ServerScriptService")
 
@@ -79,11 +89,55 @@ function Boss.new(model: Model)
 	-- Set by _runPhase so Miniboss:_afterAttack doesn't re-chase mid-cutscene.
 	self._phasing = false
 
+	-- This floor's summons, if the boss has any here.
+	local summons = self._data.summonOnFloors
+	local floor = if DungeonService then DungeonService:GetFloor() else 1
+	self._summon = if type(summons) == "table" then summons[floor] else nil
+	self._summonsDone = 0
+
 	return self
+end
+
+-- The floor's summons: every threshold the boss has dropped to calls a
+-- pack, once. MobSpawnService requires the mob classes, so it is reached at
+-- call time.
+function Boss:_checkSummons()
+	local summon = self._summon
+	if not summon or self._humanoid.Health <= 0 or self._humanoid.MaxHealth <= 0 then
+		return
+	end
+	local ratio = self._humanoid.Health / self._humanoid.MaxHealth
+	local thresholds = summon.thresholds or {}
+	while self._summonsDone < #thresholds and ratio <= thresholds[self._summonsDone + 1] do
+		self._summonsDone += 1
+		local dungeon = DungeonService and DungeonService:GetActiveDungeon()
+		local room = nil
+		if dungeon then
+			for _, candidate in dungeon.rooms do
+				if candidate.roomType == "Boss" then
+					room = candidate
+				end
+			end
+		end
+		local root = self._model.PrimaryPart
+		if room and root then
+			local count = (summon.count or 3) + (summon.perPlayer or 0) * math.max(#Players:GetPlayers() - 1, 0)
+			local spawner = (require :: any)(ServerScriptService.Services.MobSpawnService)
+			task.spawn(function()
+				spawner:SpawnMobsAt(room, root.Position, count)
+			end)
+		end
+	end
 end
 
 function Boss:Start()
 	Miniboss.Start(self) -- inherits MobBase.Start
+
+	if self._summon then
+		self._janitor:Add(self._humanoid.HealthChanged:Connect(function()
+			self:_checkSummons()
+		end))
+	end
 
 	if #self._activePhases == 0 then
 		return -- no phases this run → pure Miniboss behavior

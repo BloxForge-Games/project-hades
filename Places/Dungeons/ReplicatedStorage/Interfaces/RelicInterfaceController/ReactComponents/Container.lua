@@ -199,6 +199,9 @@ local function Container(props: any)
 	-- (the two events cannot run at once), but tracked separately so each
 	-- button only ever answers to its own event.
 	local reforgeMode, setReforgeMode = React.useState(false)
+	-- The anvil button's label: "Reforge" at the Forge, "Unbind" at the
+	-- Shrine of Unbinding (2026-12-14).
+	local reforgeLabel, setReforgeLabel = React.useState("Reforge")
 	-- "Relics" or "Bag" (the Run Bag's gear, 2026-12-08).
 	local tab, setTab = React.useState("Relics")
 	local unseen = props.unseen or {}
@@ -232,7 +235,10 @@ local function Container(props: any)
 	local selectedIsCursed = selectedRelicName ~= nil
 		and RelicData[selectedRelicName] ~= nil
 		and RelicData[selectedRelicName].rarity == ItemRarity.Cursed
-	local dropLive = not sellMode and not reforgeMode and not selectedIsCursed
+	-- RELICS ARE BOUND since 2026-12-14 (the extraction run): only a Bag
+	-- piece drops; a relic slot is freed at a Shrine of Unbinding.
+	local selectedIsBound = selectedRelicName ~= nil
+	local dropLive = not sellMode and not reforgeMode and not selectedIsCursed and not selectedIsBound
 
 	-- A Cursed relic reads LOCKED rather than masked. The other unavailable
 	-- buttons say "???" in a dim tint, because they are waiting on an event
@@ -377,8 +383,11 @@ local function Container(props: any)
 		end
 		local reforgeConn
 		if props.reforgeModeSignal then
-			reforgeConn = props.reforgeModeSignal:Connect(function(active: boolean)
+			reforgeConn = props.reforgeModeSignal:Connect(function(active: boolean, label: string?)
 				setReforgeMode(active)
+				if active then
+					setReforgeLabel(label or "Reforge")
+				end
 			end)
 		end
 		return function()
@@ -869,7 +878,7 @@ local function Container(props: any)
 						),
 						LayoutOrder = 1,
 						Size = UDim2.fromScale(0.46, 0.739654),
-						Text = if selectedIsCursed then "Cursed" else "Drop",
+						Text = if selectedIsCursed then "Cursed" elseif selectedIsBound then "Bound" else "Drop",
 						TextColor3 = if dropLive
 							then Color3.fromRGB(79, 34, 30)
 							elseif selectedIsCursed then DROP_LOCKED_COLOR
@@ -892,15 +901,6 @@ local function Container(props: any)
 									setSelectedRelic(nil)
 								end
 								return
-							end
-							local relicName = descriptionSelectedRelic and descriptionSelectedRelic.name
-							if relicName and props.onDropRelic then
-								task.spawn(function()
-									props.onDropRelic(relicName)
-								end)
-								-- Deselect only: the description effect retracts
-								-- the card and clears its content AFTER the fade.
-								setSelectedRelic(nil)
 							end
 						end,
 					}, {
@@ -933,7 +933,7 @@ local function Container(props: any)
 						Size = UDim2.fromScale(0.46, 0.739654),
 						-- Relics only: gear is not reforged.
 						Visible = gearItem == nil,
-						Text = if reforgeMode then "Reforge" else "???",
+						Text = if reforgeMode then reforgeLabel else "???",
 						TextColor3 = if reforgeMode
 							then Color3.fromRGB(24, 60, 79)
 							else greyed(Color3.fromRGB(24, 60, 79)),
