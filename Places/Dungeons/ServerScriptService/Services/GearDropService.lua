@@ -1107,11 +1107,13 @@ function GearDropService.DropGear(
 	-- (DifficultyData bossGearPieces: 1 / 2 / 3 / 4 Easy -> Nightmare,
 	-- 2026-10-31); the dungeon's dropCount row is the fallback. Reached at
 	-- call time: DungeonService is a consumer of this service.
-	if enemyType == EnemyTypes.Boss then
+	-- The Miniboss chest likewise (minibossGearPieces, 2026-12-13).
+	if enemyType == EnemyTypes.Boss or enemyType == EnemyTypes.Miniboss then
 		local dungeonService = Blitz.OptionalService("DungeonService")
 		local tier = dungeonService and dungeonService:GetDifficultyScale()
-		if tier and typeof(tier.bossGearPieces) == "number" and tier.bossGearPieces > 0 then
-			dropCount = tier.bossGearPieces
+		local pieces = tier and (if enemyType == EnemyTypes.Boss then tier.bossGearPieces else tier.minibossGearPieces)
+		if typeof(pieces) == "number" and pieces > 0 then
+			dropCount = pieces
 		end
 	end
 

@@ -555,7 +555,9 @@ end
 function DungeonService.Start(self: typeof(DungeonService))
 	-- No random camera corner (2026-11-04; one of four per server before):
 	-- every dungeon starts at the same corner as the Lobby, so rooms are
-	-- built for one known first view (players may still rotate with Q / E).
+	-- built for one known view. Players cannot rotate it since 2026-12-12
+	-- (Q / E and the mobile swipe removed); DungeonGenerator cuts each
+	-- room's camera-facing walls down for this corner.
 	-- Attributes.CameraCorner is left unset; IsometricCameraController
 	-- keeps its default corner without it.
 
