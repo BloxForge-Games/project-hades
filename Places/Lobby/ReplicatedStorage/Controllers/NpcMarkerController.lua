@@ -2,8 +2,9 @@
 --[[
 	Module: NpcMarkerController.lua
 	Description:
-	Location markers on the hub's NPCs (2026-11-07): an icon over each NPC
-	under workspace.IgnoreInstances.NPCs, and an arrow at the screen's edge
+	Location markers on the hub's KEY NPCs (2026-11-07; key ones only since
+	2026-12-20, MinimapData.KEY_NPC_COLORS, each in its ring colour): an
+	icon over each, and an arrow at the screen's edge
 	pointing to it while it is off screen -- the dungeon's marker system
 	(Libraries/LocationMarkerSystem), started here for the hub.
 
@@ -21,12 +22,13 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local LocationMarkerSystem = require(ReplicatedStorage.Submodules.Core.Libraries.LocationMarkerSystem)
+local MinimapData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MinimapData)
 
 local NPC_FOLDER_NAME = "NPCs"
 local MARKER_FOLDER_NAME = "MapMarkers"
--- The icon (the dungeons' objective marker), in the hub's NPC gold.
+-- The icon: the dungeons' objective marker (the exclamation mark), tinted
+-- the NPC's ring colour.
 local MARKER_IMAGE = "rbxassetid://8239524757"
-local MARKER_COLOR = Color3.fromRGB(255, 170, 0)
 local MARKER_SIZE = 0.04
 -- On screen means inside the view by this many pixels (so a marker at
 -- the very edge does not flicker).
@@ -75,7 +77,7 @@ local function onScreen(position: Vector3): boolean
 		and point.Y <= size.Y - SCREEN_INSET
 end
 
-function NpcMarkerController._add(self: typeof(NpcMarkerController), npc: Model)
+function NpcMarkerController._add(self: typeof(NpcMarkerController), npc: Model, color: Color3)
 	local ignore = workspace:FindFirstChild("IgnoreInstances")
 	local folder = ignore and ignore:FindFirstChild(MARKER_FOLDER_NAME)
 	if not folder then
@@ -100,7 +102,7 @@ function NpcMarkerController._add(self: typeof(NpcMarkerController), npc: Model)
 	local indicator = Instance.new("Attachment")
 	indicator.Name = "Indicator"
 	indicator:SetAttribute("Image", MARKER_IMAGE)
-	indicator:SetAttribute("Color", MARKER_COLOR)
+	indicator:SetAttribute("Color", color)
 	indicator:SetAttribute("IndicatorSize", MARKER_SIZE)
 	indicator:SetAttribute("Enabled", true)
 	-- Shown and hidden by fading (Fade 0 / 1), not by Enabled, so it eases
@@ -118,7 +120,10 @@ function NpcMarkerController._refresh(self: typeof(NpcMarkerController))
 	if folder then
 		for _, npc in folder:GetChildren() do
 			if npc:IsA("Model") and not self._markers[npc] then
-				self:_add(npc)
+				local color = MinimapData.keyNpcColor(npc.Name)
+				if color then
+					self:_add(npc, color)
+				end
 			end
 		end
 	end

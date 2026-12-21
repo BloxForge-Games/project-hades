@@ -30,6 +30,14 @@
 	damage and the target's statuses. It MIRRORS DamageService rather than
 	calling it (that service is Dungeons-only); keep the two in step when
 	the weapon formula changes.
+
+	TOWN DUMMIES (2026-12-19). Every "TestDummy" model anywhere in the
+	workspace (TrainingDummyData.TEST_DUMMY_NAME, single meshes placed in
+	the town) is set up the same way, its readout and aim box sized from
+	its bounding box. Every hit also records which way it pushed the dummy
+	(HIT_PUSH_ATTRIBUTE, away from the hitter, CRIT_PUSH for a crit) and
+	ticks HIT_COUNT_ATTRIBUTE; the client's LobbyDummyWobbleController
+	rocks the dummy from that.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -72,6 +80,12 @@ local READOUT_TEXT_LIMITS = NumberRange.new(8, 14)
 local READOUT_MAX_DISTANCE = 150
 -- The classic Rig Builder dummy grey (Medium stone grey).
 local DUMMY_COLOR = Color3.fromRGB(163, 162, 165)
+-- A dummy without an R6 Torso: its readout sits this far over its top,
+-- and its aim box is its bounding box grown by this much each way.
+local READOUT_CLEARANCE = 1.2
+local HOVER_MARGIN = Vector3.new(0.6, 0.4, 1.2)
+-- How hard a crit pushes, against 1 for a normal hit.
+local CRIT_PUSH = 1.6
 
 type HitRecord = { at: number, value: number }
 -- One dummy's score (2026-11-07: any number of dummies, each its own).
@@ -158,6 +172,29 @@ function TrainingDummyService.Hit(
 		if isMelee then nil else false
 	)
 	self:_record(model, value)
+	self:_push(player, model, critical)
+end
+
+-- Records which way `player`'s hit pushed `model`, for the clients' wobble.
+function TrainingDummyService._push(
+	_self: typeof(TrainingDummyService),
+	player: Player,
+	model: Model,
+	critical: boolean
+)
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not (root and root:IsA("BasePart")) then
+		return
+	end
+	local away = model:GetPivot().Position - root.Position
+	away = Vector3.new(away.X, 0, away.Z)
+	if away.Magnitude < 0.05 then
+		return
+	end
+	model:SetAttribute(TrainingDummyData.HIT_PUSH_ATTRIBUTE, away.Unit * (if critical then CRIT_PUSH else 1))
+	local count = model:GetAttribute(TrainingDummyData.HIT_COUNT_ATTRIBUTE)
+	model:SetAttribute(TrainingDummyData.HIT_COUNT_ATTRIBUTE, (if typeof(count) == "number" then count else 0) + 1)
 end
 
 --[ Readout ]--
@@ -203,19 +240,24 @@ local function dps(state: DummyState, now: number): number
 	return sum / math.max(now - first, 1)
 end
 
+-- Writes the text only when it changed (2026-12-20): the 0.5 s tick
+-- refreshes every dummy, and an idle one would otherwise replicate the
+-- same dashes every time.
 function refreshReadout(state: DummyState)
 	local readout = state.readout
 	local now = GameClock.Now()
-	if now - state.lastHitAt > TrainingDummyData.RESET_AFTER_SECONDS then
-		readout.Text = IDLE_TEXT
-		return
+	local text = IDLE_TEXT
+	if now - state.lastHitAt <= TrainingDummyData.RESET_AFTER_SECONDS then
+		text = string.format(
+			READOUT_FORMAT,
+			formatNumber(state.lastValue),
+			formatNumber(dps(state, now)),
+			formatNumber(state.total)
+		)
 	end
-	readout.Text = string.format(
-		READOUT_FORMAT,
-		formatNumber(state.lastValue),
-		formatNumber(dps(state, now)),
-		formatNumber(state.total)
-	)
+	if readout.Text ~= text then
+		readout.Text = text
+	end
 end
 
 --[ The rig ]--
@@ -322,7 +364,9 @@ function TrainingDummyService._setUp(self: typeof(TrainingDummyService), model: 
 	-- near the dummy aims at it. Hit by the aim ray (Default queries), kept
 	-- out of the weapons' overlap queries by its MobRaycastHitbox group
 	-- (IgnoreListService), so it never counts as a hit itself.
-	local torso = model:FindFirstChild("Torso") or model.PrimaryPart
+	local r6Torso = model:FindFirstChild("Torso")
+	local torso = r6Torso or model.PrimaryPart
+	local boxCFrame, boxSize = model:GetBoundingBox()
 	if torso and torso:IsA("BasePart") and not model:FindFirstChild("RaycastHitbox") then
 		local hoverBox = Instance.new("Part")
 		hoverBox.Name = "RaycastHitbox"
@@ -331,8 +375,13 @@ function TrainingDummyService._setUp(self: typeof(TrainingDummyService), model: 
 		hoverBox.CanTouch = false
 		hoverBox.CanQuery = true
 		hoverBox.Transparency = 1
-		hoverBox.Size = Vector3.new(4.5, 6.5, 3)
-		hoverBox.CFrame = torso.CFrame * CFrame.new(0, -0.5, 0)
+		if r6Torso then
+			hoverBox.Size = Vector3.new(4.5, 6.5, 3)
+			hoverBox.CFrame = torso.CFrame * CFrame.new(0, -0.5, 0)
+		else
+			hoverBox.Size = boxSize + HOVER_MARGIN * 2
+			hoverBox.CFrame = boxCFrame
+		end
 		hoverBox.CollisionGroup = CollisionGroups.MobRaycastHitbox
 		hoverBox.Parent = model
 	end
@@ -359,7 +408,9 @@ function TrainingDummyService._setUp(self: typeof(TrainingDummyService), model: 
 	-- In studs (scale), not pixels: pixel text stays the same size on a
 	-- phone while the world shrinks, so it read huge there.
 	gui.Size = UDim2.fromScale(READOUT_SIZE.X, READOUT_SIZE.Y)
-	gui.StudsOffset = Vector3.new(0, 2.6, 0)
+	gui.StudsOffset = if head and head:IsA("BasePart")
+		then Vector3.new(0, 2.6, 0)
+		else Vector3.new(0, boxSize.Y / 2 + READOUT_CLEARANCE, 0)
 	-- Hidden past this (2026-11-08; was 120), so dummies across the room
 	-- don't add text to the screen.
 	gui.MaxDistance = READOUT_MAX_DISTANCE
@@ -387,14 +438,20 @@ function TrainingDummyService._setUp(self: typeof(TrainingDummyService), model: 
 end
 
 -- Every "Training Dummy" model directly in Workspace becomes a dummy (move
--- and duplicate them in Studio, 2026-11-07); one is built when there are
--- none.
+-- and duplicate them in Studio, 2026-11-07), and every TestDummy model
+-- anywhere in it (2026-12-19); one is built when there are none.
 function TrainingDummyService._spawn(self: typeof(TrainingDummyService))
 	local found = false
 	for _, child in workspace:GetChildren() do
 		if child.Name == DUMMY_NAME and child:IsA("Model") then
 			found = true
 			self:_setUp(child)
+		end
+	end
+	for _, descendant in workspace:GetDescendants() do
+		if descendant.Name == TrainingDummyData.TEST_DUMMY_NAME and descendant:IsA("Model") then
+			found = true
+			self:_setUp(descendant)
 		end
 	end
 	if not found then

@@ -65,6 +65,7 @@ local MobData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MobData)
 local StatusConditionData = require(ReplicatedStorage.Submodules.Core.Shared.Data.StatusConditionData)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
+local SkillTreeData = require(ReplicatedStorage.Submodules.Core.Shared.Data.SkillTreeData)
 local DropTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.DropTypes)
 
 -- Second-value reader. Relics whose card reads "base X, increased to Y"
@@ -191,6 +192,9 @@ local DamageService = {
 	-- (ForceNextCrit). "Melee" is spent by the next melee weapon hit,
 	-- "Arcane" by the next spell / arcane hit; TakeDamage consumes them.
 	_forcedCrits = {} :: { [number]: { [string]: ForcedCrit } },
+	-- The Last Stand crown (SkillTreeData, 2026-12-16): [userId] = true once
+	-- it has saved them this floor. Cleared on every OnFloorReady.
+	_lastStandSpent = {} :: { [number]: boolean },
 }
 
 -- StatusConditionService requires this module at load (its DoT ticks land
@@ -662,12 +666,45 @@ function DamageService.PlayerTakeDamage(
 	-- Log for Astral Cloak's dodge heal BEFORE the lethal branch.
 	self:_recordDamageTaken(player, appliedDamage)
 	if LifeService and humanoid.Health - appliedDamage < 1 then
+		if self:_tryLastStand(player, character, humanoid) then
+			return
+		end
 		humanoid.Health = 1
 		LifeService:LoseLife(player, if attackerRoot then attackerRoot.Position else nil)
 		return
 	end
 
 	humanoid:TakeDamage(appliedDamage)
+end
+
+-- The Last Stand crown (SkillTreeData, 2026-12-16): once per floor, the
+-- killing blow leaves `player` standing instead. They heal a share of their
+-- Max Health and are invulnerable for the crown's seconds. True when it
+-- saved them (the caller drops the hit).
+function DamageService._tryLastStand(
+	self: typeof(DamageService),
+	player: Player,
+	character: Model,
+	humanoid: Humanoid
+): boolean
+	if self._lastStandSpent[player.UserId] then
+		return false
+	end
+	local seconds = PlayerStatsService:GetCrownValue(player, "LastStand")
+	if seconds <= 0 then
+		return false
+	end
+	self._lastStandSpent[player.UserId] = true
+	humanoid.Health = math.min(1 + humanoid.MaxHealth * SkillTreeData.LastStandHeal, humanoid.MaxHealth)
+	local invulnerability = Blitz.OptionalService("InvulnerabilityService")
+	if invulnerability then
+		invulnerability:ApplyTo(character, seconds, "Combat")
+	end
+	local head = character:FindFirstChild("Head")
+	if head and head:IsA("BasePart") then
+		TextIndicatorService:ShowIndicator(player, head, "Last Stand!")
+	end
+	return true
 end
 
 -- A hit `player` landed on a mob, for the run's damage-dealt total.
@@ -2082,7 +2119,16 @@ function DamageService.Start(self: typeof(DamageService))
 		self._forcedCrits[player.UserId] = nil
 		self._runDamageDealt[player.UserId] = nil
 		self._runDamageTaken[player.UserId] = nil
+		self._lastStandSpent[player.UserId] = nil
 	end)
+
+	-- Last Stand comes back with every floor.
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	if dungeonService then
+		dungeonService.Signals.OnFloorReady:Connect(function()
+			table.clear(self._lastStandSpent)
+		end)
+	end
 end
 
 return DamageService

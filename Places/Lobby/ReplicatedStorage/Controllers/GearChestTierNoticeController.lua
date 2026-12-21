@@ -35,7 +35,9 @@ local GearChestTierNoticeController = {
 --[ Constants ]--
 
 local ACTION = "GearChestTier"
-local NPC_KEYWORDS = { "valencia", "bandit" }
+-- Twig keeps the gear chests (2026-12-20; Valencia is now the
+-- scavenger, so her name must not match here).
+local NPC_KEYWORDS = { "twig", "salesman" }
 -- Where the player stands: this far in front of her, facing her.
 local STAND_DISTANCE = 7
 

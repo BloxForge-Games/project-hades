@@ -55,6 +55,10 @@
 	Closed testing (2026-10-30): every player in the party must hold
 	Constants.QUEUE_MIN_GROUP_RANK in the game's group to queue.
 
+	QUEUE PADS (2026-12-20): a pad lobby (PadQueueService) launches its
+	players at once through LaunchGroup: the same checks as StartQueue,
+	then the full-squad path, whatever the count.
+
 	Studio cannot teleport: a match there is announced and the queue
 	cleared instead.
 ]]
@@ -393,19 +397,7 @@ function MatchmakingService.StartQueue(
 
 	-- Already a full squad: no one else to wait for.
 	if #players == squad then
-		ticket.launched = true
-		self:_sendState(ticket, "Found", squad)
-		task.spawn(function()
-			local match = self:_reserve(dungeonId, difficulty, player.UserId, { ticket.id }, self:_userIds(players))
-			if match then
-				self:_launch(ticket, match)
-			else
-				for _, member in players do
-					notify(member, "Queue Failed", "Couldn't open a dungeon server. Try again.")
-				end
-				self:_drop(ticket)
-			end
-		end)
+		self:_launchNow(ticket)
 		return
 	end
 
@@ -420,6 +412,103 @@ function MatchmakingService.StartQueue(
 			self:_sendState(ticket, "Searching", #players)
 		end
 	end)
+end
+
+-- Reserves a server for `ticket` and sends its players now (a full
+-- squad, or a queue pad's lobby).
+function MatchmakingService._launchNow(self: typeof(MatchmakingService), ticket: Ticket)
+	ticket.launched = true
+	self:_sendState(ticket, "Found", ticket.squad)
+	task.spawn(function()
+		local match = self:_reserve(
+			ticket.dungeonId,
+			ticket.difficulty,
+			ticket.leader.UserId,
+			{ ticket.id },
+			self:_userIds(ticket.players)
+		)
+		if match then
+			self:_launch(ticket, match)
+		else
+			for _, member in ticket.players do
+				notify(member, "Queue Failed", "Couldn't open a dungeon server. Try again.")
+			end
+			self:_drop(ticket)
+		end
+	end)
+end
+
+-- Whether `player` is in a queue (searching or launching).
+function MatchmakingService.IsQueued(self: typeof(MatchmakingService), player: Player): boolean
+	return self._ticketOf[player] ~= nil
+end
+
+-- Why `players` could not run `dungeonId` on `difficulty`, or nil (the
+-- release, rank and level checks; yields).
+function MatchmakingService.Refusal(
+	_self: typeof(MatchmakingService),
+	players: { Player },
+	dungeonId: string,
+	difficulty: string
+): string?
+	if not DungeonData[dungeonId] or not DifficultyData.IsValid(difficulty) then
+		return "That dungeon can't be played."
+	end
+	return refusal(players, dungeonId, difficulty)
+end
+
+-- A queue pad's lobby (PadQueueService): `players` (this server, `leader`
+-- among them) launch into `dungeonId` on `difficulty` now, however many.
+-- Returns whether the launch began; on a refusal everyone is told why.
+function MatchmakingService.LaunchGroup(
+	self: typeof(MatchmakingService),
+	leader: Player,
+	players: { Player },
+	dungeonId: string,
+	difficulty: string
+): boolean
+	local dungeon = DungeonData[dungeonId]
+	if not dungeon or type(dungeon.placeId) ~= "number" or not DifficultyData.IsValid(difficulty) then
+		return false
+	end
+	for _, member in players do
+		if TradeData.IsTrading(member) or self._ticketOf[member] then
+			notify(leader, "Can't Start", ("%s is busy (trading or queued)."):format(member.DisplayName))
+			return false
+		end
+	end
+	local refused = refusal(players, dungeonId, difficulty)
+	if refused then
+		for _, member in players do
+			notify(member, "Can't Start", refused)
+		end
+		return false
+	end
+	local ticket: Ticket = {
+		id = HttpService:GenerateGUID(false),
+		queueKey = queueKey(dungeonId, difficulty, #players),
+		dungeonId = dungeonId,
+		difficulty = difficulty,
+		squad = #players,
+		players = players,
+		leader = leader,
+		startedAt = now(),
+		launched = false,
+		launchedMatch = nil,
+		estimatedWait = nil,
+		slowNotified = false,
+		startNow = false,
+		allowShort = false,
+		offer = nil,
+		declined = {},
+	}
+	self._tickets[ticket.id] = ticket
+	for _, member in players do
+		self._ticketOf[member] = ticket
+		AnalyticsService:Queued(member)
+	end
+	self:_launchNow(ticket)
+	return true
 end
 
 -- Tells a ticket's players once that their queue is slow.

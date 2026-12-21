@@ -62,10 +62,9 @@ local APPROACH_GLOBAL_COOLDOWN_SECONDS = 180
 local APPROACH_CHANCE = 0.5
 -- Lower-cased keyword in the NPC's name -> its pool. First match wins.
 local POOL_BY_KEYWORD: { { keyword: string, pool: string } } = {
-	{ keyword = "yulgar", pool = "nearBlacksmith" },
 	{ keyword = "blacksmith", pool = "nearBlacksmith" },
-	{ keyword = "twig", pool = "nearScavenger" },
-	{ keyword = "valencia", pool = "nearBandit" },
+	{ keyword = "scavenger", pool = "nearScavenger" },
+	{ keyword = "salesman", pool = "nearBandit" },
 	{ keyword = "warlic", pool = "nearWizard" },
 }
 -- The bubble, as the dungeon draws it (SpiritCompanionBarkController).

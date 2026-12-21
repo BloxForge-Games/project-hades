@@ -21,7 +21,13 @@
 	         from any angle; when the conversation ends (closed, cancelled
 	         or walked away from) it eases back to the facing it was placed
 	         with. The head look above runs on top, so the face keeps
-	         tracking while the body swings round.
+	         tracking while the body swings round. A SEATED NPC (Pose
+	         "Sit", 2026-12-20) never turns its body or torso: only
+	         its head looks.
+
+	WANDER (2026-12-20) the town folk walk (LobbyNpcWanderController):
+	       it moves their rest spot with SetRestRoot each frame, and FACE
+	       and LOOK work from wherever that leaves them.
 
 	The hub rigs are authored with EVERY part anchored, and an anchored
 	part ignores its joints (no idle, no head turn); on this client the
@@ -30,6 +36,12 @@
 	so nothing replicates. The head turn writes the Neck's C0 from the rig's own
 	resting C0, so the idle (which drives the Neck's Transform) still plays
 	under it.
+
+	SKIPPED (2026-12-20): an NPC farther than ACTIVE_STUDS from the camera
+	whose turns have all settled back to rest (and that is not talking,
+	startled, glowing or near the player) is not stepped at all; it would
+	only rewrite the same joints. A joint's C0 is written only when its
+	angles moved by more than C0_EPSILON.
 ]]
 
 --[ Roblox Services ]--
@@ -74,6 +86,23 @@ local TORSO_EASE = 2
 -- back to its placed facing after (per second; 4 is a smooth half-second
 -- swing).
 local FACE_EASE = 4
+-- Struck by a player (2026-12-20, LobbyNpcFlinchController): a standing
+-- NPC turns once toward where they stood when they struck, and holds that
+-- facing for this long (renewed by every hit). It does not keep tracking
+-- them (2026-12-20: it spun after a player walking round it). A seated
+-- one only looks (the head turn), so it stays on its seat.
+local STARTLE_SECONDS = 2.5
+
+-- An NPC farther than this from the camera, with every turn settled
+-- within SETTLED_ANGLE of rest, is skipped (2026-12-20); the player must
+-- also be farther than LOOK_STUDS + SKIP_LOOK_MARGIN from its root (the
+-- look is measured from the neck, a little above it).
+local ACTIVE_STUDS = 150
+local SETTLED_ANGLE = 1e-3
+local SKIP_LOOK_MARGIN = 4
+-- A joint's C0 is rewritten only when an angle moved more than this
+-- (radians, 2026-12-20).
+local C0_EPSILON = 1e-4
 
 -- A soft highlight while the player is near (2026-11-03): within
 -- HIGHLIGHT_STUDS (a little past the talk prompt's 8) a warm outline and
@@ -103,6 +132,15 @@ type NpcState = {
 	bodyYaw: number,
 	highlight: Highlight,
 	highlighted: boolean,
+	-- Where the last hit came from, and until when it faces there
+	-- (os.clock).
+	startledFrom: Vector3?,
+	startledUntil: number,
+	-- The angles last written to the root joint's and the neck's C0
+	-- (2026-12-20: written only when they move).
+	writtenTorsoYaw: number,
+	writtenHeadYaw: number,
+	writtenPitch: number,
 }
 
 --[ Module ]--
@@ -228,6 +266,11 @@ function LobbyNpcLifeController._addNpc(self: typeof(LobbyNpcLifeController), mo
 		bodyYaw = 0,
 		highlight = makeHighlight(model),
 		highlighted = false,
+		startledFrom = nil,
+		startledUntil = -math.huge,
+		writtenTorsoYaw = 0,
+		writtenHeadYaw = 0,
+		writtenPitch = 0,
 	}
 	model.AncestryChanged:Connect(function()
 		if not model:IsDescendantOf(workspace) then
@@ -284,6 +327,24 @@ local function lookAngles(state: NpcState, target: Vector3?): (number, number)
 	return yaw, pitch
 end
 
+-- Whether `state` can be skipped this frame (2026-12-20): far from the
+-- camera at `eye`, every turn back at rest, and nothing about to move it.
+local function canSkip(state: NpcState, eye: Vector3?, target: Vector3?, talkingTo: Model?, now: number): boolean
+	if not eye then
+		return false
+	end
+	local rootPosition = state.root.Position
+	return (rootPosition - eye).Magnitude > ACTIVE_STUDS
+		and state.bodyYaw == 0
+		and not state.highlighted
+		and state.model ~= talkingTo
+		and now >= state.startledUntil
+		and math.abs(state.yaw) < SETTLED_ANGLE
+		and math.abs(state.pitch) < SETTLED_ANGLE
+		and math.abs(state.torsoYaw) < SETTLED_ANGLE
+		and (target == nil or (target - rootPosition).Magnitude > LOOK_STUDS + SKIP_LOOK_MARGIN)
+end
+
 -- `angle` wrapped into (-pi, pi], so a turn always takes the short way.
 local function wrapAngle(angle: number): number
 	return (angle + math.pi) % (2 * math.pi) - math.pi
@@ -307,15 +368,32 @@ function LobbyNpcLifeController._step(self: typeof(LobbyNpcLifeController), dt: 
 	local torsoBlend = 1 - math.exp(-TORSO_EASE * dt)
 	local faceBlend = 1 - math.exp(-FACE_EASE * dt)
 	local talkingTo = DialogueBillboardInterface:GetActiveDialogueModel()
+	local camera = workspace.CurrentCamera
+	local eye = if camera then camera.CFrame.Position else nil
+	local now = os.clock()
 	for model, state in self._npcs do
 		if not model.Parent or not state.neck.Parent then
 			self._npcs[model] = nil
 			continue
 		end
+		-- Far and at rest: nothing would change (2026-12-20).
+		if canSkip(state, eye, target, talkingTo, now) then
+			continue
+		end
 		-- The whole body: toward the player in their conversation, back to
 		-- the placed facing otherwise. Only the anchored root is turned (on
 		-- this client); the loosened rig rides it.
-		local wanted = if model == talkingTo and target then faceYaw(state, target) or state.bodyYaw else 0
+		-- A seated NPC never turns its body (2026-12-20: swinging round on
+		-- a bench looked wrong); only its head looks, below.
+		local seated = model:GetAttribute("Pose") == "Sit"
+		local wanted = 0
+		if seated then
+			wanted = 0
+		elseif model == talkingTo and target then
+			wanted = faceYaw(state, target) or state.bodyYaw
+		elseif state.startledFrom and now < state.startledUntil then
+			wanted = faceYaw(state, state.startledFrom) or state.bodyYaw
+		end
 		local bodyStep = wrapAngle(wanted - state.bodyYaw) * faceBlend
 		if math.abs(bodyStep) > 1e-4 or state.bodyYaw ~= 0 then
 			state.bodyYaw = wrapAngle(state.bodyYaw + bodyStep)
@@ -324,7 +402,14 @@ function LobbyNpcLifeController._step(self: typeof(LobbyNpcLifeController), dt: 
 			end
 			state.root.CFrame = state.restRoot * CFrame.Angles(0, state.bodyYaw, 0)
 		end
-		setHighlighted(state, target ~= nil and (target - state.root.Position).Magnitude <= HIGHLIGHT_STUDS)
+		-- Only NPCs you can talk to glow (2026-12-20): the bark-only town
+		-- folk (no DialogueGraph, no prompt) never do.
+		setHighlighted(
+			state,
+			target ~= nil
+				and model:GetAttribute("DialogueGraph") ~= nil
+				and (target - state.root.Position).Magnitude <= HIGHLIGHT_STUDS
+		)
 		local yaw, pitch = lookAngles(state, target)
 		state.yaw += (yaw - state.yaw) * blend
 		state.pitch += (pitch - state.pitch) * blend
@@ -334,17 +419,65 @@ function LobbyNpcLifeController._step(self: typeof(LobbyNpcLifeController), dt: 
 		-- onto its joint's rest rotation, its position kept.
 		-- The torso eases toward its share of the turn more slowly; the head
 		-- takes up whatever it has not reached yet.
-		state.torsoYaw += (state.yaw * TORSO_SHARE - state.torsoYaw) * torsoBlend
+		local torsoShare = if seated then 0 else TORSO_SHARE
+		state.torsoYaw += (state.yaw * torsoShare - state.torsoYaw) * torsoBlend
+		-- Each C0 is written only when its angles moved (2026-12-20).
 		local torsoYaw = state.torsoYaw
-		if state.rootJoint then
-			state.rootJoint.C0 = CFrame.new(state.rootRestC0.Position)
+		local rootJoint = state.rootJoint
+		if rootJoint and math.abs(torsoYaw - state.writtenTorsoYaw) > C0_EPSILON then
+			state.writtenTorsoYaw = torsoYaw
+			rootJoint.C0 = CFrame.new(state.rootRestC0.Position)
 				* CFrame.Angles(0, torsoYaw, 0)
 				* state.rootRestC0.Rotation
 		end
-		local headYaw = if state.rootJoint then state.yaw - torsoYaw else state.yaw
-		local turn = CFrame.Angles(0, headYaw, 0) * CFrame.Angles(state.pitch, 0, 0)
-		state.neck.C0 = CFrame.new(state.restC0.Position) * turn * state.restC0.Rotation
+		local headYaw = if rootJoint then state.yaw - torsoYaw else state.yaw
+		if
+			math.abs(headYaw - state.writtenHeadYaw) > C0_EPSILON
+			or math.abs(state.pitch - state.writtenPitch) > C0_EPSILON
+		then
+			state.writtenHeadYaw = headYaw
+			state.writtenPitch = state.pitch
+			local turn = CFrame.Angles(0, headYaw, 0) * CFrame.Angles(state.pitch, 0, 0)
+			state.neck.C0 = CFrame.new(state.restC0.Position) * turn * state.restC0.Rotation
+		end
 	end
+end
+
+--[ Public ]--
+
+-- Moves `model`'s resting root (the spot FACE turns about and returns
+-- to), and the root with it. False until the NPC is set up here (its rig
+-- loosened): moving the root before that would leave the limbs behind.
+function LobbyNpcLifeController.SetRestRoot(self: typeof(LobbyNpcLifeController), model: Model, rest: CFrame): boolean
+	local state = self._npcs[model]
+	if not state then
+		return false
+	end
+	state.restRoot = rest
+	state.root.CFrame = rest * CFrame.Angles(0, state.bodyYaw, 0)
+	return true
+end
+
+-- `model` was just struck by `attacker` (a player's character): it turns
+-- toward where they stand now and holds that for STARTLE_SECONDS, renewed
+-- (and re-aimed) by each hit. A walking NPC
+-- also stands still meanwhile (LobbyNpcWanderController asks IsStartled).
+function LobbyNpcLifeController.Startle(self: typeof(LobbyNpcLifeController), model: Model, attacker: Model?)
+	local state = self._npcs[model]
+	if not state then
+		return
+	end
+	local by = attacker and attacker:FindFirstChild("HumanoidRootPart")
+	if by and by:IsA("BasePart") then
+		state.startledFrom = by.Position
+	end
+	state.startledUntil = os.clock() + STARTLE_SECONDS
+end
+
+-- Whether `model` is still reacting to a hit (see :Startle).
+function LobbyNpcLifeController.IsStartled(self: typeof(LobbyNpcLifeController), model: Model): boolean
+	local state = self._npcs[model]
+	return state ~= nil and os.clock() < state.startledUntil
 end
 
 --[ Lifecycle ]--
