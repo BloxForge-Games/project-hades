@@ -45,6 +45,14 @@
 	after failures. A leg is re-sent whenever its speed changes (Chill,
 	Jail).
 
+	Attack turns and flanking (2026-12-19): at most TURNS_MELEE_PER_TARGET
+	melee and TURNS_RANGED_PER_TARGET ranged mobs attack one target at a
+	time; the rest circle on a ring just outside the fight, facing it,
+	until a turn frees (_holdsTurn, waitBand). A melee mob that takes a
+	turn first walks round to the target's open side, its sides and back
+	before its front (_startFlank), and every chase aims where a running
+	target is going, not where it stands (leadPoint).
+
 	Support mobs (MobData `support`, the Healer) HEAL FIRST (2026-12-08):
 	while any ally near it is hurt, it walks until one is in range and
 	casts the heal on it (_supportStep). With nobody to heal it works the
@@ -270,6 +278,55 @@ local STEP_APART_CHECK_SECONDS = 0.5
 local FACE_USER_ATTRIBUTE = "FaceUserId"
 local STATE_DEAD = "dead"
 
+-- ATTACK TURNS (2026-12-19): at most this many sim mobs attack one target
+-- at a time, melee and ranged counted apart. The rest WAIT their turn on a
+-- ring just outside the fight (TURN_WAIT_BAND_*, shares of the same base
+-- as the strafe band), facing the target, and step in when a turn frees.
+-- Support mobs (the Healer) never wait. The same on every difficulty (the
+-- user's call).
+local TURNS_MELEE_PER_TARGET = 2
+local TURNS_RANGED_PER_TARGET = 2
+-- A turn held this long without an attack starting (stuck behind a wall,
+-- chasing a runner) lapses, and the mob may not take another for
+-- TURN_LAPSE_COOLDOWN_SECONDS, so a waiting mob gets in.
+local TURN_MAX_HOLD_SECONDS = 5
+local TURN_LAPSE_COOLDOWN_SECONDS = 1.5
+local TURN_WAIT_BAND_NEAR = 0.95
+local TURN_WAIT_BAND_FAR = 1.25
+-- A waiting mob this much past its ring's far edge closes in first (at its
+-- full walk, pathing if it must) before it starts to circle.
+local TURN_WAIT_JOIN_SLACK_STUDS = 4
+-- How often a waiting mob looks for a free turn.
+local TURN_RECHECK_MIN_SECONDS = 0.6
+local TURN_RECHECK_MAX_SECONDS = 1.2
+
+-- FLANK AND CUT OFF (2026-12-19). A melee mob that takes its turn within
+-- FLANK_START_STUDS first walks round to the best side of the target: away
+-- from the target's other attackers, towards its sides and back, without
+-- straying far from the side it is on (FLANK_*_WEIGHT score; directions
+-- every FLANK_STEP_RADIANS, up to FLANK_STEPS_EACH_SIDE either way). A swing
+-- of more than FLANK_WAYPOINT_ANGLE goes round through a midpoint, a little
+-- wider, so it never walks through the target. It holds its attack for at
+-- most FLANK_MAX_SECONDS while it gets there.
+local FLANK_START_STUDS = 25
+local FLANK_STEP_RADIANS = math.rad(30)
+local FLANK_STEPS_EACH_SIDE = 4
+local FLANK_SPREAD_WEIGHT = 1
+local FLANK_BEHIND_WEIGHT = 0.6
+local FLANK_DETOUR_WEIGHT = 0.5
+local FLANK_WAYPOINT_ANGLE = math.rad(65)
+local FLANK_WAYPOINT_EXTRA_STUDS = 2
+local FLANK_RADIUS_MIN_STUDS = 4
+local FLANK_RADIUS_RANGE_FRACTION = 0.7
+local FLANK_MAX_SECONDS = 1.2
+-- Chasing a moving target from further than LEAD_MIN_STUDS, a mob aims
+-- where the target will be by the time it gets there (its run, up to
+-- LEAD_MAX_SECONDS ahead and LEAD_MAX_STUDS), so it cuts a runner off
+-- instead of trailing behind it.
+local LEAD_MIN_STUDS = 8
+local LEAD_MAX_SECONDS = 0.8
+local LEAD_MAX_STUDS = 12
+
 --[ Types ]--
 
 -- What a template resolves to once: where its root sits over the floor, the
@@ -329,6 +386,16 @@ type Record = {
 	strafeSign: number,
 	strafePauseUntil: number,
 	faceUserId: number?,
+	-- Attack turns: the target and pool (melee / ranged) of the turn it
+	-- holds, when it took it, when it may take one again, whether it is
+	-- circling as a WAITER, and its flank (see FLANK_START_STUDS).
+	turnTarget: Model?,
+	turnPool: string?,
+	turnTakenAt: number,
+	turnBlockedUntil: number,
+	waitingTurn: boolean,
+	flankPending: boolean,
+	flankUntil: number,
 	-- No step-apart check before this.
 	stepApartCheckAt: number,
 	-- No straight-leg walkability check before this (a failed one backs off).
@@ -975,6 +1042,9 @@ end
 -- else roams ROAM_DURATION_MIN-MAX.
 function MobSimService._enterRoaming(self: typeof(MobSimService), record: Record, now: number, afterAttack: boolean?)
 	record.state = STATE_ROAMING
+	-- Its attack is over (or its target gone): the turn frees for the next.
+	self:_releaseTurn(record)
+	record.waitingTurn = false
 	record.chosenAttack = nil
 	record.chaseGoal = nil
 	record.baseSpeed = record.walkSpeed / 2
@@ -1072,6 +1142,36 @@ local function strafeBand(record: Record): (number?, number?)
 	return base * STRAFE_BAND_NEAR, base * STRAFE_BAND_FAR
 end
 
+-- The ring a mob WAITING for an attack turn circles on: just outside its
+-- strafe band (see TURN_WAIT_BAND_NEAR).
+local function waitBand(record: Record): (number?, number?)
+	local _, far = strafeBand(record)
+	if not far then
+		return nil, nil
+	end
+	local base = far / STRAFE_BAND_FAR
+	return base * TURN_WAIT_BAND_NEAR, base * TURN_WAIT_BAND_FAR
+end
+
+-- Which turn pool an attack draws from.
+local function turnPoolOf(attack: any): string
+	return if attack and attack.kind == "ranged" then "ranged" else "melee"
+end
+
+-- Where to aim a chase at a moving target (see LEAD_MIN_STUDS).
+local function leadPoint(record: Record, targetRoot: BasePart, targetDistance: number): Vector3
+	local position = targetRoot.Position
+	if targetDistance <= LEAD_MIN_STUDS then
+		return position
+	end
+	local lead = math.min(targetDistance / math.max(record.walkSpeed, 1), LEAD_MAX_SECONDS)
+	local offset = flat(targetRoot.AssemblyLinearVelocity) * lead
+	if offset.Magnitude > LEAD_MAX_STUDS then
+		offset = offset.Unit * LEAD_MAX_STUDS
+	end
+	return position + offset
+end
+
 -- Who every client turns this mob to face while it circles (the proxy's
 -- FaceUserId attribute; MobRenderController). Nil: it faces where it walks.
 local function setFacing(record: Record, userId: number?)
@@ -1134,21 +1234,103 @@ function MobSimService._stepApart(self: typeof(MobSimService), record: Record, n
 	end
 end
 
-function MobSimService._enterStrafe(self: typeof(MobSimService), record: Record, now: number, restUntil: number)
-	local near, far = strafeBand(record)
+function MobSimService._enterStrafe(
+	self: typeof(MobSimService),
+	record: Record,
+	now: number,
+	restUntil: number,
+	-- True: it circles as a mob WAITING for an attack turn (waitBand).
+	waiting: boolean?
+)
+	local near, far
+	if waiting then
+		near, far = waitBand(record)
+	else
+		near, far = strafeBand(record)
+	end
 	if not near or not far then
 		self:_enterRoaming(record, now)
 		return
 	end
+	-- A waiter re-entering after a turn check keeps going the same way round.
+	local keepSign = waiting == true and record.waitingTurn
 	record.state = STATE_STRAFE
+	record.waitingTurn = waiting == true
 	record.chosenAttack = nil
 	record.chaseGoal = nil
 	record.chaseTargetAt = nil
 	record.stateEndTime = restUntil
 	record.strafeNear, record.strafeFar = near, far
-	record.strafeSign = if math.random() < 0.5 then 1 else -1
+	if not keepSign then
+		record.strafeSign = if math.random() < 0.5 then 1 else -1
+	end
 	record.strafePauseUntil = now
 	record.baseSpeed = record.walkSpeed * STRAFE_SPEED_FRACTION
+end
+
+--[ Attack turns ]--
+
+-- How many OTHER mobs hold a live turn on `target` from `pool`.
+function MobSimService._turnsInUse(
+	self: typeof(MobSimService),
+	target: Model,
+	pool: string,
+	now: number,
+	except: Record
+): number
+	local count = 0
+	for _, other in self._records do
+		if
+			other ~= except
+			and other.alive
+			and other.turnTarget == target
+			and other.turnPool == pool
+			and (other.state == STATE_ATTACKING or now - other.turnTakenAt < TURN_MAX_HOLD_SECONDS)
+		then
+			count += 1
+		end
+	end
+	return count
+end
+
+function MobSimService._releaseTurn(_self: typeof(MobSimService), record: Record)
+	record.turnTarget = nil
+	record.turnPool = nil
+	record.flankPending = false
+end
+
+-- True when this mob may attack its target now: it holds a turn on it, or
+-- takes a free one. Support mobs, and mobs with no ring to wait on, never
+-- wait.
+function MobSimService._holdsTurn(self: typeof(MobSimService), record: Record, now: number): boolean
+	local target = record.target
+	if not target or record.data.support or not (waitBand(record)) then
+		return true
+	end
+	local pool = turnPoolOf(record.chosenAttack)
+	if record.turnTarget == target and record.turnPool == pool then
+		if now - record.turnTakenAt < TURN_MAX_HOLD_SECONDS then
+			return true
+		end
+		self:_releaseTurn(record)
+		record.turnBlockedUntil = now + TURN_LAPSE_COOLDOWN_SECONDS
+		return false
+	end
+	if record.turnTarget then
+		self:_releaseTurn(record)
+	end
+	if now < record.turnBlockedUntil then
+		return false
+	end
+	local cap = if pool == "ranged" then TURNS_RANGED_PER_TARGET else TURNS_MELEE_PER_TARGET
+	if self:_turnsInUse(target, pool, now, record) >= cap then
+		return false
+	end
+	record.turnTarget = target
+	record.turnPool = pool
+	record.turnTakenAt = now
+	record.flankPending = pool == "melee"
+	return true
 end
 
 function MobSimService._strafeStep(self: typeof(MobSimService), record: Record, now: number)
@@ -1286,7 +1468,40 @@ function MobSimService._chaseStep(self: typeof(MobSimService), record: Record, n
 	end
 
 	local attack = record.chosenAttack
-	if attack and targetDistance <= attack.attackRange then
+	-- ATTACK TURNS: with no free turn on this target it waits on the ring
+	-- outside the fight (closing to it first when further out).
+	local waiting = attack ~= nil and not self:_holdsTurn(record, now)
+	if waiting then
+		local _, waitFar = waitBand(record)
+		if waitFar and targetDistance <= waitFar + TURN_WAIT_JOIN_SLACK_STUDS and sight() then
+			local recheck = TURN_RECHECK_MIN_SECONDS
+				+ math.random() * (TURN_RECHECK_MAX_SECONDS - TURN_RECHECK_MIN_SECONDS)
+			self:_enterStrafe(record, now, now + recheck, true)
+			if record.state == STATE_STRAFE then
+				self:_strafeStep(record, now)
+			end
+			return
+		end
+	elseif attack and record.flankPending and targetDistance <= FLANK_START_STUDS then
+		-- Its turn just began: round to the target's open side first.
+		record.flankPending = false
+		if sight() and self:_startFlank(record, now, targetRoot, from, attack) then
+			return
+		end
+	end
+
+	-- Mid-flank it holds its attack until it gets there (FLANK_MAX_SECONDS).
+	local _, _, flankMoving = mobPath.sample(record.move, now)
+	local flanking = record.moveKind == "flank" and flankMoving and now < record.flankUntil
+	if flanking then
+		return
+	end
+	if record.moveKind == "flank" then
+		-- Round its side: it faces where it walks again.
+		setFacing(record, nil)
+	end
+
+	if attack and not waiting and targetDistance <= attack.attackRange then
 		if not attack.requiresLineOfSight or sight() then
 			self:_startAttack(record, now)
 			return
@@ -1297,9 +1512,14 @@ function MobSimService._chaseStep(self: typeof(MobSimService), record: Record, n
 		-- Where this mob would stand: beside the target at its own approach
 		-- angle, at the target's FLOOR height (a jumping player must not
 		-- lift the leg). Compared flat, so a jump does not re-aim either.
+		-- A waiter stops on its ring instead.
 		local reach = if attack then attack.attackRange else CHASE_STOP_MAX_STUDS
-		local stopDistance = math.clamp(reach * CHASE_STOP_RANGE_FRACTION, CHASE_STOP_MIN_STUDS, CHASE_STOP_MAX_STUDS)
-		local away = flat(from - targetPosition)
+		local waitNear = if waiting then waitBand(record) else nil
+		local stopDistance = waitNear
+			or math.clamp(reach * CHASE_STOP_RANGE_FRACTION, CHASE_STOP_MIN_STUDS, CHASE_STOP_MAX_STUDS)
+		-- Aimed where a running target is going (see LEAD_MIN_STUDS).
+		local aimAt = leadPoint(record, targetRoot, targetDistance)
+		local away = flat(from - aimAt)
 		away = if away.Magnitude > 0.05 then away.Unit else Vector3.xAxis
 
 		local _, _, moving = mobPath.sample(record.move, now)
@@ -1325,17 +1545,27 @@ function MobSimService._chaseStep(self: typeof(MobSimService), record: Record, n
 		end
 
 		if now >= record.walkCheckAt then
-			local goal = self:_pickChaseGoal(record, targetPosition, away, stopDistance)
-			-- A goal the mob already stands on is no leg at all (the target
-			-- is straight above or below): nothing to send.
-			if goal and flat(goal - record.ground).Magnitude < CHASE_SAME_SPOT_STUDS then
-				return
+			-- The lead point first, then the target itself (a lead into a
+			-- wall or off a ledge).
+			local aims: { Vector3 } = { targetPosition }
+			if aimAt ~= targetPosition then
+				aims = { aimAt, targetPosition }
 			end
-			if goal and canWalkStraight(record, record.ground, goal) then
-				record.chaseGoal = goal
-				record.chaseTargetAt = targetPosition
-				self:_issueMove(record, now, { goal }, "direct")
-				return
+			for _, aim in aims do
+				local aimAway = flat(from - aim)
+				aimAway = if aimAway.Magnitude > 0.05 then aimAway.Unit else away
+				local goal = self:_pickChaseGoal(record, aim, aimAway, stopDistance)
+				-- A goal the mob already stands on is no leg at all (the target
+				-- is straight above or below): nothing to send.
+				if goal and flat(goal - record.ground).Magnitude < CHASE_SAME_SPOT_STUDS then
+					return
+				end
+				if goal and canWalkStraight(record, record.ground, goal) then
+					record.chaseGoal = goal
+					record.chaseTargetAt = targetPosition
+					self:_issueMove(record, now, { goal }, "direct")
+					return
+				end
 			end
 			record.walkCheckAt = now + WALK_RECHECK_SECONDS
 		end
@@ -1383,6 +1613,95 @@ function MobSimService._pickChaseGoal(
 		end
 	end
 	return fallback
+end
+
+-- FLANK (see FLANK_START_STUDS): sends the leg round to the target's best
+-- open side and returns true, or false when its own side is already the
+-- best (or nothing round there is walkable) and it closes in as usual.
+function MobSimService._startFlank(
+	self: typeof(MobSimService),
+	record: Record,
+	now: number,
+	targetRoot: BasePart,
+	from: Vector3,
+	attack: any
+): boolean
+	local targetPosition = targetRoot.Position
+	local offset = flat(from - targetPosition)
+	local distance = offset.Magnitude
+	if distance < 0.05 then
+		return false
+	end
+	local away = offset.Unit
+	local look = flat(targetRoot.CFrame.LookVector)
+	look = if look.Magnitude > 0.05 then look.Unit else -away
+
+	-- The sides the target's other attackers come from.
+	local others: { Vector3 } = {}
+	for _, other in self._records do
+		if other ~= record and other.alive and other.turnTarget == record.target then
+			local side = flat((other.chaseGoal or other.ground) - targetPosition)
+			if side.Magnitude > 0.05 then
+				table.insert(others, side.Unit)
+			end
+		end
+	end
+
+	local candidates: { { step: number, direction: Vector3, score: number } } = {}
+	for step = -FLANK_STEPS_EACH_SIDE, FLANK_STEPS_EACH_SIDE do
+		local direction = CFrame.Angles(0, step * FLANK_STEP_RADIANS, 0):VectorToWorldSpace(away)
+		local spread = 1
+		for _, side in others do
+			spread = math.min(spread, (1 - direction:Dot(side)) / 2)
+		end
+		local behind = (1 - direction:Dot(look)) / 2
+		local detour = math.abs(step) / FLANK_STEPS_EACH_SIDE
+		table.insert(candidates, {
+			step = step,
+			direction = direction,
+			score = FLANK_SPREAD_WEIGHT * spread + FLANK_BEHIND_WEIGHT * behind - FLANK_DETOUR_WEIGHT * detour,
+		})
+	end
+	table.sort(candidates, function(a, b)
+		return a.score > b.score
+	end)
+
+	local radius = math.clamp(
+		distance,
+		FLANK_RADIUS_MIN_STUDS,
+		math.max(attack.attackRange * FLANK_RADIUS_RANGE_FRACTION, FLANK_RADIUS_MIN_STUDS)
+	)
+	local depth = PLAYER_ROOT_HEIGHT + GOAL_FLOOR_SEARCH_STUDS
+	for _, candidate in candidates do
+		if candidate.step == 0 then
+			return false
+		end
+		local goal = floorBelow(targetPosition + candidate.direction * radius, depth)
+		if not goal or self:_spotTaken(record, goal) then
+			continue
+		end
+		local points = { goal }
+		local legStart = record.ground
+		if math.abs(candidate.step) * FLANK_STEP_RADIANS > FLANK_WAYPOINT_ANGLE then
+			local halfway = CFrame.Angles(0, candidate.step * FLANK_STEP_RADIANS / 2, 0):VectorToWorldSpace(away)
+			local mid = floorBelow(targetPosition + halfway * (radius + FLANK_WAYPOINT_EXTRA_STUDS), depth)
+			if not mid or not canWalkStraight(record, legStart, mid) then
+				continue
+			end
+			points = { mid, goal }
+			legStart = mid
+		end
+		if canWalkStraight(record, legStart, goal) then
+			record.chaseGoal = goal
+			record.chaseTargetAt = targetPosition
+			record.flankUntil = now + FLANK_MAX_SECONDS
+			local player = if record.target then Players:GetPlayerFromCharacter(record.target) else nil
+			setFacing(record, if player then player.UserId else nil)
+			self:_issueMove(record, now, points, "flank")
+			return true
+		end
+	end
+	return false
 end
 
 --[ Attacks ]--
@@ -2201,6 +2520,10 @@ function MobSimService._think(self: typeof(MobSimService), record: Record, now: 
 	end
 
 	self:_findTarget(record)
+	-- A new target (a taunt, a clone, a nearer player): its old turn frees.
+	if record.turnTarget and record.turnTarget ~= record.target then
+		self:_releaseTurn(record)
+	end
 
 	if record.state == STATE_STRAFE then
 		local targetRoot = record.targetRoot
@@ -2567,6 +2890,13 @@ function MobSimService.Spawn(
 		strafeSign = 1,
 		strafePauseUntil = 0,
 		faceUserId = nil,
+		turnTarget = nil,
+		turnPool = nil,
+		turnTakenAt = 0,
+		turnBlockedUntil = 0,
+		waitingTurn = false,
+		flankPending = false,
+		flankUntil = 0,
 		stepApartCheckAt = now + START_GRACE_SECONDS,
 		walkCheckAt = 0,
 		unstickCheckAt = 0,

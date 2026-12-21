@@ -17,6 +17,9 @@
 	  minibossEnter / bossEnter
 	                  EncounterIntroEnd, with the kind from EncounterDataChanged
 	  encounterBeaten EncounterOutroEnd
+	  extractHint     the Exit Portal's prompt shows (ProximityPromptService)
+	                  and the profile has no FirstExtractions yet: until a
+	                  player's first extraction (2026-12-15)
 	  event<Kind> / eventDone
 	                  the Player's EventRoomState attribute (2026-11-19,
 	                  EventGuideService): what to do in the Event room the
@@ -38,6 +41,7 @@
 
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
+local ProximityPromptService = game:GetService("ProximityPromptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 --[ Imports ]--
@@ -47,17 +51,20 @@ local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local SpiritCompanionLines = require(ReplicatedStorage.Submodules.Core.Shared.Data.SpiritCompanionLines)
 local ChatBubbleController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.ChatBubbleController)
 local DungeonNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Dungeon)
+local DataController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.DataController)
 
 --[ Controller ]--
 
 local SpiritCompanionBarkController = {
 	Name = "SpiritCompanionBarkController",
-	Dependencies = { ChatBubbleController } :: { any },
+	Dependencies = { ChatBubbleController, DataController } :: { any },
 }
 
 --[ Constants ]--
 
 local LOW_HEALTH_FRACTION = 0.3
+-- The Exit Portal prompt's ObjectText (RunFlowService EXIT_PROMPT_OBJECT_TEXT).
+local EXIT_PORTAL_OBJECT_TEXT = "Exit Portal"
 -- Above this the low-health line may fire again on the next dip.
 local LOW_HEALTH_RESET_FRACTION = 0.5
 -- The machine lands and the room-clear slow motion releases before she
@@ -309,6 +316,26 @@ function SpiritCompanionBarkController.Start(_self: typeof(SpiritCompanionBarkCo
 
 	-- Event rooms: what to do on the way in, the door on the way out.
 	player:GetAttributeChangedSignal(Attributes.EventRoomState):Connect(sayEventLine)
+
+	-- The Exit Portal (2026-12-15): until the player's first extraction
+	-- (no FirstExtractions on the profile, RunFlowService's ObjectText),
+	-- she explains extract against descend, once a run. A line blocked by
+	-- the gap is tried again the next time the prompt shows.
+	local extractHinted = false
+	ProximityPromptService.PromptShown:Connect(function(prompt: ProximityPrompt)
+		if extractHinted or prompt.ObjectText ~= EXIT_PORTAL_OBJECT_TEXT then
+			return
+		end
+		local profile = DataController:GetProfileData()
+		if next(profile) == nil then
+			return
+		end
+		local extractions = profile.FirstExtractions
+		if typeof(extractions) == "table" and next(extractions) ~= nil then
+			return
+		end
+		extractHinted = say("extractHint", true)
+	end)
 
 	-- Encounters: the HUD payload names the kind; the intro's end is the
 	-- fight starting, the outro's end is it won.

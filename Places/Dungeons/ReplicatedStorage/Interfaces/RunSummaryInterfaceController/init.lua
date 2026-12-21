@@ -33,6 +33,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local React = require(ReplicatedStorage.Submodules.Core.Packages.React)
+local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local ReactRoblox = require(ReplicatedStorage.Submodules.Core.Packages["React-Roblox"])
 local DungeonNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Dungeon)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
@@ -314,10 +315,10 @@ local function Panel(props: { summary: Summary, onContinue: () -> (), onSpectate
 	local subtitle = tostring(summary.dungeon or "")
 	local floorCount = tonumber(summary.floorCount) or 1
 	if floorCount > 1 then
-		subtitle ..= string.format("  •  Floor %d of %d", tonumber(summary.floor) or 1, floorCount)
+		subtitle ..= string.format("  •  Layer %d of %d", tonumber(summary.floor) or 1, floorCount)
 	end
 	if summary.difficulty and summary.difficulty ~= "" then
-		subtitle ..= "  •  " .. tostring(summary.difficulty)
+		subtitle ..= "  •  " .. DifficultyData.DisplayName(summary.difficulty)
 	end
 	subtitle ..= "  •  " .. formatTime(tonumber(summary.seconds) or 0)
 

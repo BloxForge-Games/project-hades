@@ -8,10 +8,10 @@
                   freezes the party, tears the floor down and generates the
                   next one; GenerateDungeon is the generate-and-wire step
                   both share (DungeonGenerator places, this module flips the
-                  active dungeon, puts the way home on the final Boss room's
-                  ExitGate and fires the lifecycle signals). Also the
-                  extraction: that gate's prompt, enabled once the boss's
-                  rewards drop, sends the player to the lobby.
+                  active dungeon, readies every Boss room's buried
+                  ExitPortal and fires the lifecycle signals). Also the
+                  extraction: the portal rises once the boss's rewards drop,
+                  and its prompt sends the player to the lobby.
 ]]
 
 --[ Roblox Services ]--
@@ -20,6 +20,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local ServerScriptService = game:GetService("ServerScriptService")
+local TweenService = game:GetService("TweenService")
 
 --[ Exports & Types & Defaults ]--
 
@@ -31,11 +32,13 @@ local EncounterService = require(ServerScriptService.Services.EncounterService)
 local DungeonNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Dungeon)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
+local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
 local Difficulty = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Difficulty)
 local getPlaceDungeonId = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dungeon.getPlaceDungeonId)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+local CameraShakePresets = require(ReplicatedStorage.Submodules.Core.Shared.Enums.CameraShakePresets)
 
 type Room = DungeonService.Room
 type Dungeon = DungeonService.Dungeon
@@ -61,16 +64,20 @@ local RunFlowService = {
 local EXIT_GATE_NAME = "ExitGate"
 
 local AUTO_GENERATE_DELAY = 5
--- The way home (2026-11-06; a "Mysterious Portal" rose out of the floor
--- before): the final Boss room's ExitGate carries the prompt. Its texts.
-local EXIT_PROMPT_OBJECT_TEXT = "Exit Gate"
+-- THE WAY HOME: the Boss prefab's ExitPortal (back 2026-12-14, the
+-- extraction run; the ExitGate carried the prompt from 2026-11-06 and the
+-- portal model was deleted). The portal is authored BURIED under the
+-- arena floor; after the boss's rewards it rises straight up by its own
+-- height over EXIT_PORTAL_RISE_SECONDS (a MediumLong shake for everyone
+-- within EXIT_PORTAL_SHAKE_RADIUS), then its prompt turns on.
+local EXIT_PROMPT_OBJECT_TEXT = "Exit Portal"
 local EXIT_PROMPT_ACTION_TEXT = "Extract"
--- Studs from the gate's centre (the portal prefabs authored 10; the gate is
--- wide, so its ends sat near the edge of that).
-local EXIT_PROMPT_DISTANCE = 15
+local EXIT_PORTAL_RISE_SECONDS = 2
+local EXIT_PORTAL_SHAKE_RADIUS = 80
 
--- The run's difficulty when nothing asks otherwise (Studio, a direct join
--- without teleport data). A request is still clamped to the leader's unlocks.
+-- The run's difficulty when nothing asks otherwise (a direct join without
+-- teleport data). A request is still clamped to the leader's unlocks.
+-- Studio no longer plays it (2026-12-20): see _resolveRunDifficulty.
 local DEFAULT_DIFFICULTY = Difficulty.Normal
 -- How long the run waits for the leader's profile before starting without
 -- the unlock check.
@@ -80,21 +87,18 @@ local LEADER_PROFILE_WAIT_SECONDS = 15
 local DEBUG_DIFFICULTY_ATTRIBUTE = "DebugDifficulty"
 
 -- RUN LOOP (see StartRun / AdvanceRun). After a boss: outro + rewards
--- (EncounterService) -> EXIT_PROMPT_DELAY -> on the LAST floor, the Boss
--- room's ExitGate prompt turns on (and the extraction theme starts); on an
--- earlier floor, the "next dungeon" vote pad appears (EncounterService
--- lobby, kind NextDungeon: 30s auto / 3s when everyone remaining is on it).
+-- (EncounterService) -> EXIT_PROMPT_DELAY -> on EVERY floor the Boss
+-- room's ExitPortal rises and its prompt turns on (and the extraction theme
+-- starts); on an earlier floor the Descend pad appears too (EncounterService
+-- lobby, kind NextDungeon: 60s auto / 3s when everyone remaining is on it).
 -- Vote expiry -> AdvanceRun: fade every screen to black, tear the whole
 -- map down, generate the next DungeonSequence entry, land everyone (same
--- landing as a fresh join). Triggering the gate's prompt fires
+-- landing as a fresh join). Triggering the portal's prompt fires
 -- OnPlayerExtracted and sends THAT player to the lobby place (the escrow
 -- banks off LifeService's OnPlayerLeavingToLobby once the teleport is
 -- issued). OnFinalDungeonCompleted fires as the rewards drop (progress
 -- records off it).
 local EXIT_PROMPT_DELAY = 3
--- Boss prefabs still carry an authored "ExitPortal" model: its
--- ProximityPrompt (custom-renderer styling and all) moves onto the
--- ExitGate at generation, and the model is removed.
 local EXIT_PORTAL_MODEL_NAME = "ExitPortal"
 
 local RUN_TRANSITION_FADE_SECONDS = 0.6
@@ -142,14 +146,13 @@ function RunFlowService.GenerateDungeon(
 		seed = seed,
 		originCFrame = originCFrame,
 	})
-	-- Boss rooms: EVERY floor's ExitGate carries the way home since
-	-- 2026-12-14 (the extraction run; only the final floor's did before),
-	-- off until the boss's rewards drop (_openExitGate). Every floor's
-	-- authored ExitPortal model goes.
+	-- Boss rooms: EVERY floor's buried ExitPortal is the way home since
+	-- 2026-12-14 (the extraction run), its prompt off until it has risen
+	-- after the boss's rewards (_raiseExitPortal).
 	local run = DungeonService:GetRun()
 	for _, room in dungeon.rooms do
 		if room.roomType == RoomTypes.Boss then
-			self:_prepareExitGate(room, true)
+			self:_prepareExitPortal(room)
 		end
 	end
 
@@ -164,6 +167,7 @@ function RunFlowService.GenerateDungeon(
 	end
 	workspace:SetAttribute(Attributes.RunFloor, if run then DungeonService:GetFloor() else 1)
 	workspace:SetAttribute(Attributes.RunFloorCount, if run then DungeonService:GetFloorCount() else 1)
+	workspace:SetAttribute(Attributes.RunNextFloorLevel, nil)
 
 	DungeonService:ResetPlayerCursors()
 	GateService:ResetForFloor()
@@ -363,53 +367,83 @@ end
 
 --[ Exit gate ]--
 
--- At generation: on the final floor, the Boss room's ExitGate gets the
--- prompt home (the authored ExitPortal's own, so its custom-renderer
--- styling carries over; a plain one if the prefab has none), disabled
--- until the boss's rewards drop. The ExitPortal model is removed on every
--- floor.
-function RunFlowService._prepareExitGate(_self: typeof(RunFlowService), room: Room, finalFloor: boolean)
-	local model = room.model
-	if not model then
+-- At generation: the Boss room's buried ExitPortal is anchored and its
+-- prompt (the custom-renderer one authored on it) is turned off and
+-- relabelled. A missing model warns: that floor has no way home.
+function RunFlowService._prepareExitPortal(_self: typeof(RunFlowService), room: Room)
+	local portal = room.model and room.model:FindFirstChild(EXIT_PORTAL_MODEL_NAME)
+	if not portal or not portal:IsA("Model") then
+		warn(
+			("[RunFlowService] Boss room %s has no '%s' model -- no way home"):format(
+				tostring(room.model and room.model.Name),
+				EXIT_PORTAL_MODEL_NAME
+			)
+		)
 		return
 	end
-	local portal = model:FindFirstChild(EXIT_PORTAL_MODEL_NAME)
-	local authored = portal and portal:FindFirstChildWhichIsA("ProximityPrompt", true)
-	if finalFloor then
-		local gate = model:FindFirstChild(EXIT_GATE_NAME)
-		if gate and gate:IsA("BasePart") then
-			local prompt: ProximityPrompt = authored or Instance.new("ProximityPrompt")
-			prompt.ObjectText = EXIT_PROMPT_OBJECT_TEXT
-			prompt.ActionText = EXIT_PROMPT_ACTION_TEXT
-			prompt.MaxActivationDistance = EXIT_PROMPT_DISTANCE
-			prompt.Enabled = false
-			prompt.Parent = gate
-		else
-			warn(("[RunFlowService] Boss room %s has no '%s' part -- no way home"):format(model.Name, EXIT_GATE_NAME))
+	for _, part in portal:GetDescendants() do
+		if part:IsA("BasePart") then
+			part.Anchored = true
 		end
 	end
-	if portal then
-		portal:Destroy()
+	local prompt = portal:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if prompt then
+		prompt.ObjectText = EXIT_PROMPT_OBJECT_TEXT
+		prompt.ActionText = EXIT_PROMPT_ACTION_TEXT
+		prompt.Enabled = false
+	else
+		warn(("[RunFlowService] Boss room %s: ExitPortal has no ProximityPrompt"):format(room.model.Name))
 	end
 end
 
--- Boss down on the final floor: the ExitGate's prompt turns on and the
--- extraction theme starts (MusicService, OnExitPortalRising). Triggering it
--- (a deliberate interaction, never a touch) fires OnPlayerExtracted and
+-- A floor boss is down (any floor): the ExitPortal rises out of the floor
+-- by its own height, the extraction theme starts (MusicService,
+-- OnExitPortalRising), and once it is up its prompt turns on. Triggering
+-- it (a deliberate interaction, never a touch) fires OnPlayerExtracted and
 -- sends that player to the lobby place.
-function RunFlowService._openExitGate(self: typeof(RunFlowService), room: Room)
-	local gate = room.model and room.model:FindFirstChild(EXIT_GATE_NAME)
-	local prompt = gate and gate:FindFirstChildWhichIsA("ProximityPrompt")
-	if not gate or not prompt then
-		warn("[RunFlowService] _openExitGate: the boss room's ExitGate has no prompt")
+function RunFlowService._raiseExitPortal(self: typeof(RunFlowService), room: Room)
+	local portal = room.model and room.model:FindFirstChild(EXIT_PORTAL_MODEL_NAME)
+	local prompt = portal and portal:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if not portal or not portal:IsA("Model") or not prompt then
+		warn("[RunFlowService] _raiseExitPortal: the boss room has no ExitPortal with a prompt")
 		return
 	end
-	DungeonService.Signals.OnExitPortalRising:Fire(gate)
+	local startCFrame = portal:GetPivot()
+	local targetCFrame = startCFrame + Vector3.new(0, portal:GetExtentsSize().Y, 0)
+	DungeonService.Signals.OnExitPortalRising:Fire(portal)
+
+	local cameraShake = Blitz.OptionalService("CameraShakeService")
+	if cameraShake then
+		for _, player in Players:GetPlayers() do
+			local character = player.Character
+			local hrp = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+			if hrp and (hrp.Position - targetCFrame.Position).Magnitude <= EXIT_PORTAL_SHAKE_RADIUS then
+				cameraShake:Shake(player, CameraShakePresets.MediumLong)
+			end
+		end
+	end
+
 	prompt.Triggered:Connect(function(player: Player)
 		self:_extractPlayer(player)
 	end)
-	prompt.Enabled = true
 	self._exitOpen = true
+	-- Models can't be tweened: drive the pivot per frame, Sine InOut, then
+	-- turn the prompt on.
+	task.spawn(function()
+		local startedAt = os.clock()
+		while portal.Parent do
+			local t = math.clamp((os.clock() - startedAt) / EXIT_PORTAL_RISE_SECONDS, 0, 1)
+			local alpha = TweenService:GetValue(t, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+			portal:PivotTo(startCFrame:Lerp(targetCFrame, alpha))
+			if t >= 1 then
+				break
+			end
+			task.wait()
+		end
+		if prompt.Parent then
+			prompt.Enabled = true
+		end
+	end)
 end
 
 --[ The crossroads ]--
@@ -423,9 +457,9 @@ local function isAlive(player: Player): boolean
 		and character:GetAttribute(Attributes.Death) ~= true
 end
 
--- The crossroads panel's buttons: Descend (true) counts as standing on the
--- pad; Extract (false) takes the portal now (any floor whose portal is
--- open, the final one included).
+-- The crossroads' remote (the panel that sent it was removed 2026-12-14;
+-- the portal's prompt and the pad are the choice now): Descend (true) counts
+-- as standing on the pad; Extract (false) takes the portal now.
 function RunFlowService.Choose(self: typeof(RunFlowService), player: Player, descend: boolean)
 	if descend then
 		if self._crossroadsOpen and not DungeonService:IsPlayerExtracted(player) then
@@ -460,9 +494,10 @@ function RunFlowService.SyncCrossroads(_self: typeof(RunFlowService), onPad: { P
 	end
 end
 
--- The crossroads timer ran out (or everyone still deciding stood on the
--- pad): whoever alive is not going down EXTRACTS (the safe default for a
--- player who chose nothing), and if anyone is going down the run advances.
+-- The crossroads timer ran out (or everyone still here stood on the pad):
+-- everyone alive who has not extracted GOES DOWN, on the pad or not (the
+-- user's call, 2026-12-14: undecided = descend with the party; it was
+-- extract before). The exit portal's prompt is the only way out.
 function RunFlowService.ResolveCrossroads(self: typeof(RunFlowService), onPad: { Player })
 	if not self._crossroadsOpen then
 		return
@@ -478,15 +513,18 @@ function RunFlowService.ResolveCrossroads(self: typeof(RunFlowService), onPad: {
 		if DungeonService:IsPlayerExtracted(player) or not isAlive(player) then
 			continue
 		end
-		if going[player] or self._descending[player] then
-			descenders += 1
-			-- The descend share per floor (2026-12-14).
-			local analytics = Blitz.OptionalService("AnalyticsService")
-			if analytics then
-				analytics:Custom(player, "Descended", DungeonService:GetFloor() + 1, { run and run.difficulty or "" })
-			end
-		else
-			self:_extractPlayer(player)
+		descenders += 1
+		-- The descend share per floor (2026-12-14); the label says whether
+		-- they chose it (the pad) or were swept along.
+		local analytics = Blitz.OptionalService("AnalyticsService")
+		if analytics then
+			local chose = going[player] or self._descending[player]
+			analytics:Custom(
+				player,
+				"Descended",
+				DungeonService:GetFloor() + 1,
+				{ run and run.difficulty or "", if chose then "Pad" else "Timer" }
+			)
 		end
 	end
 	table.clear(self._descending)
@@ -568,17 +606,36 @@ function RunFlowService._onBossRewardsDropped(self: typeof(RunFlowService), room
 		if DungeonService:GetActiveDungeon() ~= dungeon then
 			return
 		end
-		-- Every floor's portal opens (2026-12-14, the extraction run).
-		self:_openExitGate(room)
+		-- Every floor's portal rises (2026-12-14, the extraction run).
+		self:_raiseExitPortal(room)
 		if not isFinal and EncounterService then
 			-- Not the last floor: THE CROSSROADS. The portal home and the
-			-- Descend pad in front of it; each player picks.
+			-- Descend pad in front of it; each player picks. The gate's
+			-- chains fade: it is not the way on.
+			GateService:MarkBossGatePassed(room)
 			local gate = room.model:FindFirstChild(EXIT_GATE_NAME)
 			local gateCFrame = (gate and gate:IsA("BasePart") and gate.CFrame) or room.model:GetPivot()
 			self._crossroadsOpen = true
+			workspace:SetAttribute(Attributes.RunNextFloorLevel, self:_nextFloorLevel(dungeon, run))
 			EncounterService:StartNextDungeonVote(room, gateCFrame)
 		end
 	end)
+end
+
+-- The Level the run's NEXT floor is tuned for: the tier's floor ladder
+-- (DifficultyData.RecommendedFor) plus this dungeon's level offset (its
+-- levelRange over the tier's). The crossroads countdown shows it.
+function RunFlowService._nextFloorLevel(_self: typeof(RunFlowService), dungeon: any, run: any): number
+	local difficulty = dungeon.difficulty or run.difficulty
+	local tier = DifficultyData.Tiers[difficulty]
+	local config = DungeonData[dungeon.id]
+	local difficultyConfig = config and config.difficulties and config.difficulties[difficulty]
+	local offset = if tier
+			and difficultyConfig
+			and difficultyConfig.levelRange
+		then difficultyConfig.levelRange.min - tier.levelRange.min
+		else 0
+	return DifficultyData.RecommendedFor(difficulty, DungeonService:GetFloor() + 1, offset).level
 end
 
 --[ Run request ]--
@@ -609,9 +666,12 @@ function RunFlowService._readRunRequest(_self: typeof(RunFlowService)): (string,
 end
 
 -- The difficulty this run plays: the request, clamped DOWN to the highest
--- rank the leader has unlocked in this dungeon (DungeonProgressService).
--- Studio uses the DebugDifficulty workspace attribute,
--- or the default, and skips the clamp.
+-- rank the leader may start in this dungeon: their clears OR their level
+-- (dungeonProgress.getPlayableRank, 2026-12-15). The party plays the
+-- leader's pick.
+-- Studio uses the DebugDifficulty workspace attribute (/difficulty), or
+-- else the highest rank the leader may start (2026-12-20, the user's call:
+-- a Level 1 tester got Hard, tuned for Level 9).
 function RunFlowService._resolveRunDifficulty(self: typeof(RunFlowService), dungeonId: string): string
 	local requested, leader, unclamped = self:_readRunRequest()
 
@@ -620,8 +680,14 @@ function RunFlowService._resolveRunDifficulty(self: typeof(RunFlowService), dung
 		if DifficultyData.IsValid(debugDifficulty) then
 			return debugDifficulty
 		end
-		-- No DebugDifficulty attribute: Studio plays the default (Normal).
-		return DEFAULT_DIFFICULTY
+		-- No DebugDifficulty attribute: the top of the leader's ladder, as a
+		-- live queue would allow it.
+		return self:_clampToLeader(
+			dungeonId,
+			DifficultyData.Order[#DifficultyData.Order],
+			leader,
+			DifficultyData.Order[1]
+		)
 	end
 
 	-- The lobby's /tp: exactly the requested difficulty, no unlock or level
@@ -637,46 +703,53 @@ function RunFlowService._resolveRunDifficulty(self: typeof(RunFlowService), dung
 		warn(("[RunFlowService] Ignoring Unclamped from %s (not authorised)"):format(leader.Name))
 	end
 
+	return self:_clampToLeader(dungeonId, requested, leader)
+end
+
+-- `requested`, clamped DOWN to the highest rank `leader` may start in
+-- `dungeonId`: their clears OR their level. When either can't be read in
+-- time the run starts `unknown` (default: `requested`, unchecked).
+function RunFlowService._clampToLeader(
+	_self: typeof(RunFlowService),
+	dungeonId: string,
+	requested: string,
+	leader: Player,
+	unknown: string?
+): string
 	local rank = DifficultyData.Rank(requested) or 1
 	-- A consumer of this service's facade: resolved at call time.
 	local progressService = Blitz.OptionalService("DungeonProgressService")
 	local unlocked = progressService
 		and progressService:GetHighestUnlockedRank(leader, dungeonId, LEADER_PROFILE_WAIT_SECONDS)
-	if unlocked == nil then
-		warn(
-			("[RunFlowService] Could not read %s's unlocks in time -- starting %s unchecked"):format(
-				leader.Name,
-				requested
-			)
-		)
-	elseif rank > unlocked then
-		Log.debug(
-			("[RunFlowService] Requested rank %d clamped to %s's unlocked %d"):format(rank, leader.Name, unlocked)
-		)
-		rank = unlocked
-	end
-	-- PLAYER-LEVEL gate (DifficultyData minPlayerLevel): a Level 8 leader
-	-- cannot queue Hard however many clears they hold. Clamped DOWN like
-	-- the unlock, read off the leader's profile; an unloaded profile is
-	-- warned and skipped, same as the unlock read above.
 	local dataService = Blitz.OptionalService("DataService")
 	local profile = dataService and dataService:GetProfileData(leader)
 	local playerLevel = profile and tonumber(profile.Level)
-	if not playerLevel then
-		warn(("[RunFlowService] Could not read %s's level -- level gate skipped"):format(leader.Name))
-	else
-		local allowed = DifficultyData.HighestRankForPlayerLevel(playerLevel)
-		if rank > allowed then
-			Log.debug(
-				("[RunFlowService] Requested rank %d clamped to %d: %s is Level %d"):format(
-					rank,
-					allowed,
-					leader.Name,
-					playerLevel
-				)
+	-- EITHER GATE (2026-12-15, the user's call; both before): a Level 10
+	-- leader may queue Hard with no clears, and a Level 7 leader who has
+	-- cleared Normal may too. Either read failing starts the run unchecked
+	-- (the other alone cannot say no).
+	if unlocked == nil or playerLevel == nil then
+		local fallback = unknown or requested
+		warn(
+			("[RunFlowService] Could not read %s's unlocks or level in time -- starting %s unchecked"):format(
+				leader.Name,
+				fallback
 			)
-			rank = allowed
-		end
+		)
+		return fallback
+	end
+	local allowed = math.max(unlocked, DifficultyData.HighestRankForPlayerLevel(playerLevel))
+	if rank > allowed then
+		Log.debug(
+			("[RunFlowService] Requested rank %d clamped to %d: %s is Level %d with rank %d unlocked"):format(
+				rank,
+				allowed,
+				leader.Name,
+				playerLevel,
+				unlocked
+			)
+		)
+		rank = allowed
 	end
 	return DifficultyData.FromRank(rank)
 end

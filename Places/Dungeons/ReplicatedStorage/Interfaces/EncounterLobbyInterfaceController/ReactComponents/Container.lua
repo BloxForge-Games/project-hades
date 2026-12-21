@@ -14,7 +14,11 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
+local Workspace = game:GetService("Workspace")
+
 local React = require(ReplicatedStorage.Submodules.Core.Packages.React)
+local DataController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.DataController)
+local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 
 --[ Tuning ]--
 
@@ -29,6 +33,16 @@ local READY_TEXT_VISIBLE = 0
 local READY_STROKE_VISIBLE = 0
 local PROGRESS_BG_VISIBLE = 0
 local PROGRESS_FILL_VISIBLE = 0
+
+-- THE CROSSROADS LEVEL WARNING (2026-12-20, the user's call): under the
+-- Descend countdown, the Level the next floor is tuned for, coloured by
+-- the player's own (not shown, 2026-12-20): green at or over it, orange
+-- up to CLOSE_LEVELS below, red further below.
+local NEXT_DUNGEON_KIND = "NextDungeon"
+local CLOSE_LEVELS = 2
+local FAR_UNDER_COLOR = Color3.fromRGB(255, 90, 90)
+local CLOSE_UNDER_COLOR = Color3.fromRGB(255, 170, 60)
+local AT_LEVEL_COLOR = Color3.fromRGB(110, 230, 120)
 
 -- Color shift when the lobby goes into accelerated mode (all players on pad).
 local DEFAULT_ACCENT = Color3.fromRGB(186, 101, 255) -- matches the pad
@@ -77,6 +91,29 @@ local function Container(props: any)
 
 	-- Hold the last non-nil snapshot so the widget keeps its text during fade-out.
 	local displayData, setDisplayData = React.useState(nil)
+
+	-- The crossroads warning's two numbers: the next floor's Level
+	-- (RunFlowService) and the player's (their profile snapshot).
+	local nextFloorLevel, setNextFloorLevel = React.useState(Workspace:GetAttribute(Attributes.RunNextFloorLevel))
+	local playerLevel, setPlayerLevel = React.useState(1)
+	React.useEffect(function()
+		local connection = Workspace:GetAttributeChangedSignal(Attributes.RunNextFloorLevel):Connect(function()
+			setNextFloorLevel(Workspace:GetAttribute(Attributes.RunNextFloorLevel))
+		end)
+		return function()
+			connection:Disconnect()
+		end
+	end, {})
+	React.useEffect(function()
+		local function applyProfile(profile: { [string]: any }?)
+			setPlayerLevel(tonumber(profile and profile.Level) or 1)
+		end
+		applyProfile(DataController:GetProfileData())
+		local connection = DataController.Signals.OnProfileChanged:Connect(applyProfile)
+		return function()
+			connection:Disconnect()
+		end
+	end, {})
 
 	-- Token-guarded transition: bumped on each visibility flip so back-to-back
 	-- toggles abort their counterparts cleanly.
@@ -160,6 +197,13 @@ local function Container(props: any)
 	local totalPlayers = displayData and displayData.totalPlayers or 0
 	local accelerated = displayData and displayData.accelerated or false
 	local accent = accelerated and ACCELERATED_ACCENT or DEFAULT_ACCENT
+	local recommendedLevel = tonumber(nextFloorLevel)
+	local showLevelWarning = displayData ~= nil and displayData.kind == NEXT_DUNGEON_KIND and recommendedLevel ~= nil
+	local levelsUnder = if recommendedLevel then recommendedLevel - playerLevel else 0
+	local levelColor = if levelsUnder <= 0
+		then AT_LEVEL_COLOR
+		elseif levelsUnder <= CLOSE_LEVELS then CLOSE_UNDER_COLOR
+		else FAR_UNDER_COLOR
 
 	return React.createElement("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0),
@@ -224,6 +268,31 @@ local function Container(props: any)
 				Transparency = 1,
 			}),
 		}),
+
+		LevelWarningLabel = if showLevelWarning
+			then React.createElement("TextLabel", {
+				AnchorPoint = Vector2.new(0.5, 0),
+				-- Just under the seconds (0.52-0.80).
+				Position = UDim2.fromScale(0.5, 0.82),
+				Size = UDim2.fromScale(0.9, 0.17),
+				BackgroundTransparency = 1,
+				Text = ("Recommended Lv %d"):format(recommendedLevel :: number),
+				TextColor3 = levelColor,
+				TextScaled = true,
+				FontFace = Font.new(
+					"rbxasset://fonts/families/Montserrat.json",
+					Enum.FontWeight.Bold,
+					Enum.FontStyle.Normal
+				),
+				ZIndex = 3,
+			}, {
+				UIStroke = React.createElement("UIStroke", {
+					Color = Color3.fromRGB(20, 20, 20),
+					StrokeSizingMode = Enum.StrokeSizingMode.ScaledSize,
+					Thickness = 0.05,
+				}),
+			})
+			else nil,
 
 		SecondsLabel = React.createElement("TextLabel", {
 			ref = secondsRef,

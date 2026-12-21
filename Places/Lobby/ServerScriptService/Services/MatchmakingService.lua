@@ -83,6 +83,7 @@ local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.Dif
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
 local MatchmakingData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MatchmakingData)
 local getPlayerLevel = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Player.getPlayerLevel)
+local dungeonProgress = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dungeon.dungeonProgress)
 local arcaneIndex = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Arcane.arcaneIndex)
 
 local PartyService = require(script.Parent.PartyService)
@@ -290,7 +291,11 @@ local function canQueue(player: Player): boolean?
 end
 
 -- Why `players` may not queue this run, or nil. Yields (the group rank).
-local function refusal(players: { Player }, dungeonId: string, difficulty: string): string?
+-- THE DIFFICULTY IS THE LEADER'S (2026-12-15, the user's call): `leader`
+-- may queue a difficulty their Level OR their clears open
+-- (dungeonProgress.getPlayableRank), and the party plays it; each member
+-- needed the tier's Level before.
+local function refusal(players: { Player }, leader: Player, dungeonId: string, difficulty: string): string?
 	local dungeon = DungeonData[dungeonId]
 	local tier = DifficultyData.Tiers[difficulty]
 	-- An unshipped dungeon is closed to everyone (2026-12-12).
@@ -313,9 +318,18 @@ local function refusal(players: { Player }, dungeonId: string, difficulty: strin
 		if level < (dungeon.unlockLevel or 1) then
 			return ("%s needs Level %d for %s."):format(player.DisplayName, dungeon.unlockLevel, dungeon.displayName)
 		end
-		if level < (tier.minPlayerLevel or 1) then
-			return ("%s needs Level %d for %s."):format(player.DisplayName, tier.minPlayerLevel, difficulty)
-		end
+	end
+	local profile = DataService:GetProfileData(leader)
+	local progress = if profile and type(profile.DungeonProgress) == "table" then profile.DungeonProgress else nil
+	local playable = dungeonProgress.getPlayableRank(progress, dungeonId, getPlayerLevel(leader))
+	if (DifficultyData.Rank(difficulty) or 1) > playable then
+		local below = DifficultyData.FromRank((DifficultyData.Rank(difficulty) or 1) - 1)
+		return ("%s needs Level %d or a full %s clear for %s."):format(
+			leader.DisplayName,
+			tier.minPlayerLevel or 1,
+			DifficultyData.DisplayName(below),
+			DifficultyData.DisplayName(difficulty)
+		)
 	end
 	return nil
 end
@@ -351,7 +365,7 @@ function MatchmakingService.StartQueue(
 		notify(player, "Squad Too Small", ("Your party has %d players: pick a bigger squad."):format(#players))
 		return
 	end
-	local refused = refusal(players, dungeonId, difficulty)
+	local refused = refusal(players, player, dungeonId, difficulty)
 	if refused then
 		notify(player, "Can't Queue", refused)
 		return

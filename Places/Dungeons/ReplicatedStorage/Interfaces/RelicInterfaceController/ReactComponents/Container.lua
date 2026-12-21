@@ -14,13 +14,15 @@ local React = require(ReplicatedStorage.Submodules.Core.Packages.React)
 local RelicListFragment = require(script.Parent.RelicListFragment)
 local RelicEntryContainer = require(script.Parent.RelicEntryContainer)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
+local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local ItemRarity = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ItemRarity)
 local getRelicDescription = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Relic.getRelicDescription)
 local tweenGui = require(ReplicatedStorage.Submodules.Core.Shared.Functions.UI.tweenGui)
 local ShineRing = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.ShineRing)
 local RarityColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.RarityColors)
-local getItemDescription = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.getItemDescription)
 local getItemImageId = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.getItemImageId)
+local getQualityInfo = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.getQualityInfo)
+local BonusStatData = require(ReplicatedStorage.Submodules.Core.Shared.Data.BonusStatData)
 local uiSound = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.uiSound)
 
 local localPlayer = Players.LocalPlayer
@@ -28,8 +30,9 @@ local localPlayer = Players.LocalPlayer
 --[ Selection ]--
 
 -- The tray's selection is an owned relic: { name = relicName, count = n }.
--- The boxes past the run's relic cap are LOCKED (2026-11-24): a padlock,
--- inert, never selected.
+-- The boxes past the run's relic cap / bag size are LOCKED: a padlock. A
+-- click selects one ({ locked = true, slotIndex, kind }) and the card says
+-- which floor opens it (2026-12-15; inert from 2026-11-24).
 -- The toggle plate's ring (see the effect in Container): the inventory
 -- tiles' animated shine outline in the tray's accent blue, at the plate
 -- stroke's own thickness, for as long as the toggle exists.
@@ -110,7 +113,7 @@ local function containerHiddenPosition(extra: number): UDim2
 	return UDim2.new(0.38, -extra, 0.5, 0)
 end
 
--- THE PANEL IS FITTED TO THE GRID (2026-12-04: two columns of four, see
+-- THE PANEL IS FITTED TO THE GRID (two columns of three since 2026-12-14, see
 -- RelicListFragment). Everything here is a share of the screen's HEIGHT,
 -- so the boxes, the gaps and the margin round them are the same on every
 -- screen: the list's height, one column's step (a box and a gap), and the
@@ -152,6 +155,100 @@ local TAB_ACTIVE_TEXT = Color3.new(1, 1, 1)
 local TAB_IDLE_TEXT = Color3.fromRGB(150, 165, 180)
 local TAB_FONT = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
 local GEAR_LEVEL_COLOR = "#AAB4C0"
+-- A bag piece's card (2026-12-15, the user's call, the old run inventory's
+-- rules): the quality's stars and colour show, its percent and the
+-- Damage / Health number are masked until the piece is banked; the traits
+-- show in full.
+local GEAR_MASKED = "???"
+-- A locked card's text may grow to this many times the relic size.
+local OWN_SIZE_CAP = 1.45
+-- A gear card's text never outgrows the relic size (2026-12-20, the user's
+-- call: a one-line stat grew past the item's name).
+local GEAR_SIZE_CAP = 1
+-- The card's text column: its left edge (name, rarity line, description
+-- and action bar all start here).
+local CARD_TEXT_LEFT = 0.2645
+-- The action bar's width: two buttons for a relic, Drop alone for gear.
+local ACTION_BAR_WIDTH = 0.595079
+local ACTION_BAR_GEAR_WIDTH = 0.3
+
+-- The first floor whose cap opens slot `slotIndex` on `ladder`
+-- (DifficultyData RelicSlotsByFloor / BagSlotsByFloor), nil if none does.
+local function floorOpening(ladder: { number }, slotIndex: number): number?
+	for floor, slots in ladder do
+		if slots >= slotIndex then
+			return floor
+		end
+	end
+	return nil
+end
+
+-- A locked box's card text.
+local function lockedSlotText(kind: string?, slotIndex: number): string
+	local isBag = kind == "Bag"
+	local floor =
+		floorOpening(if isBag then DifficultyData.BagSlotsByFloor else DifficultyData.RelicSlotsByFloor, slotIndex)
+	if not floor then
+		return "This slot does not open in a run."
+	end
+	return string.format(
+		'Opens on <font color="#FFAA00">Layer %d</font>. Beat this layer\'s boss and descend to carry more %s.',
+		floor,
+		if isBag then "gear" else "relics"
+	)
+end
+local GEAR_TRAIT_COLOR = "#6CFF55"
+
+local function hexOf(color: Color3): string
+	return string.format(
+		"#%02X%02X%02X",
+		math.floor(color.R * 255 + 0.5),
+		math.floor(color.G * 255 + 0.5),
+		math.floor(color.B * 255 + 0.5)
+	)
+end
+
+-- The bag card's text for one escrow entry's item.
+-- FEWER, BIGGER LINES (2026-12-15, the user's call: the text was tiny and
+-- a trait read as a stray "+"): the level rides on the rarity line
+-- (gearRarityText); the stat and quality share one line; each trait is its
+-- own bold line, "◆ Mana Regen II  +10%". A gear card sizes to its own
+-- text (see the size effect), not the longest relic's.
+local function gearCardText(item: { [string]: any }, isArmor: boolean): string
+	local quality = getQualityInfo(tonumber(item.scalarMultiplier))
+	local lines = {
+		string.format(
+			'%s <font color="%s">%s</font>   Quality <font color="%s">%s</font> <font color="%s">(%s%%)</font>',
+			if isArmor then "Health" else "Damage",
+			GEAR_LEVEL_COLOR,
+			GEAR_MASKED,
+			hexOf(quality.color),
+			quality.label,
+			GEAR_LEVEL_COLOR,
+			GEAR_MASKED
+		),
+	}
+	if type(item.bonusStats) == "table" then
+		for _, line in BonusStatData.Describe(item.bonusStats) do
+			local name = string.match(line.text, "^%+%d+%%%s+(.+)$") or line.text
+			table.insert(
+				lines,
+				string.format(
+					'<font color="%s"><b>◆ %s</b>  +%d%%</font>',
+					GEAR_TRAIT_COLOR,
+					name,
+					math.round(line.value * 100)
+				)
+			)
+		end
+	end
+	return table.concat(lines, "\n")
+end
+
+-- The rarity line of a gear card: "Epic  ·  Level 11".
+local function gearRarityText(item: { [string]: any }): string
+	return string.format("%s  ·  Level %d", tostring(item.rarity or ""), tonumber(item.level) or 1)
+end
 
 -- The "!" pip in a tab's corner.
 local function tabPip(visible: boolean)
@@ -238,7 +335,13 @@ local function Container(props: any)
 	-- RELICS ARE BOUND since 2026-12-14 (the extraction run): only a Bag
 	-- piece drops; a relic slot is freed at a Shrine of Unbinding.
 	local selectedIsBound = selectedRelicName ~= nil
-	local dropLive = not sellMode and not reforgeMode and not selectedIsCursed and not selectedIsBound
+	-- A LOCKED box (see Selection): the card explains it; nothing to drop.
+	local selectedIsLocked = descriptionSelectedRelic ~= nil and descriptionSelectedRelic.locked == true
+	local dropLive = not sellMode
+		and not reforgeMode
+		and not selectedIsCursed
+		and not selectedIsBound
+		and not selectedIsLocked
 
 	-- A Cursed relic reads LOCKED rather than masked. The other unavailable
 	-- buttons say "???" in a dim tint, because they are waiting on an event
@@ -578,19 +681,17 @@ local function Container(props: any)
 	-- "(N × PlayerLevel)" formula text. Static relics fall back to
 	-- RelicData[name].description unchanged.
 	local descriptionText = ""
-	if gearItem then
-		-- A gear piece: its level, then its line (the stats wait for the bank).
-		descriptionText = string.format(
-			'<font color="%s">Level %d</font>\n%s',
-			GEAR_LEVEL_COLOR,
-			tonumber(gearItem.level) or 1,
-			getItemDescription(gearItem.name)
-		)
+	if selectedIsLocked then
+		descriptionText =
+			lockedSlotText(descriptionSelectedRelic.kind, tonumber(descriptionSelectedRelic.slotIndex) or 1)
+	elseif gearItem then
+		-- A gear piece: level, the masked stat, quality stars, traits.
+		descriptionText = gearCardText(gearItem, selectedGear.armorSlot ~= nil)
 	elseif descriptionSelectedRelic and RelicData[descriptionSelectedRelic.name] then
 		descriptionText = getRelicDescription(localPlayer, descriptionSelectedRelic.name) or ""
 	end
 	local cardRarity: string = if gearItem
-		then tostring(gearItem.rarity or "")
+		then gearRarityText(gearItem)
 		elseif
 			descriptionSelectedRelic and RelicData[descriptionSelectedRelic.name]
 		then RelicData[descriptionSelectedRelic.name].rarity
@@ -601,10 +702,13 @@ local function Container(props: any)
 			descriptionSelectedRelic and RelicData[descriptionSelectedRelic.name]
 		then RelicData[descriptionSelectedRelic.name].color
 		else Color3.fromRGB(255, 255, 255)
-	local cardName: string = if gearItem
-		then tostring(gearItem.name or "")
+	local cardName: string = if selectedIsLocked
+		then "Locked Slot"
+		elseif gearItem then tostring(gearItem.name or "")
 		else descriptionSelectedRelic and descriptionSelectedRelic.name or ""
 
+	local ownSized = gearItem ~= nil or selectedIsLocked
+	local isGearCard = gearItem ~= nil
 	-- The shared description size (see DESCRIPTION_REFERENCE_RELIC): the
 	-- reference card's fit, or this card's if it is the longer one. Re-run
 	-- when the label resizes or the text changes.
@@ -622,7 +726,12 @@ local function Container(props: any)
 				end
 				local reference = getRelicDescription(localPlayer, DESCRIPTION_REFERENCE_RELIC) or ""
 				local size = fitTextSize(reference, box)
-				if descriptionText ~= "" then
+				if ownSized and descriptionText ~= "" then
+					-- A gear or locked card: its own fit, up to its cap times
+					-- the relic size so a short card is not huge.
+					local cap = if isGearCard then GEAR_SIZE_CAP else OWN_SIZE_CAP
+					size = math.min(fitTextSize(descriptionText, box), math.floor(size * cap))
+				elseif descriptionText ~= "" then
 					size = math.min(size, fitTextSize(descriptionText, box))
 				end
 				if not cancelled then
@@ -636,7 +745,7 @@ local function Container(props: any)
 			cancelled = true
 			connection:Disconnect()
 		end
-	end, { descriptionText })
+	end, { descriptionText, ownSized, isGearCard } :: { any })
 
 	return React.createElement("Frame", {
 		ref = containerRef,
@@ -760,10 +869,12 @@ local function Container(props: any)
 				-- 	}),
 				-- }),
 
+				-- Under the name, as wide as it (2026-12-20: a 0.168-wide box
+				-- shrank "Common · Level 3" to a sliver).
 				RelicRarityTextLabel = React.createElement("TextLabel", {
-					AnchorPoint = Vector2.new(0.5, 0.5),
-					Position = UDim2.fromScale(0.348, 0.291),
-					Size = UDim2.fromScale(0.168, 0.09),
+					AnchorPoint = Vector2.new(0, 0.5),
+					Position = UDim2.fromScale(CARD_TEXT_LEFT, 0.276),
+					Size = UDim2.fromScale(0.646, 0.062),
 					Text = cardRarity,
 					TextColor3 = cardRarityColor,
 					TextScaled = true,
@@ -823,6 +934,8 @@ local function Container(props: any)
 					RelicEntryContainer = React.createElement(RelicEntryContainer, {
 						relicName = descriptionSelectedRelic and descriptionSelectedRelic.name or "",
 						count = descriptionSelectedRelic and descriptionSelectedRelic.count or 0,
+						locked = selectedIsLocked,
+						slotIndex = if selectedIsLocked then descriptionSelectedRelic.slotIndex else nil,
 						item = if gearItem
 							then { image = getItemImageId(gearItem.name), rarity = gearItem.rarity }
 							else nil,
@@ -836,10 +949,11 @@ local function Container(props: any)
 				-- real label inside it. (Sell left 2026-11-13: relics are never sold,
 				-- only dropped, and the two buttons share the row.)
 				SetBonusFrame = React.createElement("Frame", {
-					AnchorPoint = Vector2.new(0.5, 0.5),
+					AnchorPoint = Vector2.new(0, 0.5),
 					BackgroundColor3 = Color3.fromRGB(45, 70, 90),
-					Position = UDim2.fromScale(0.562, 0.676),
-					Size = UDim2.fromScale(0.595079, 0.247),
+					Position = UDim2.fromScale(CARD_TEXT_LEFT, 0.676),
+					-- Gear has Drop alone: the bar fits it, no empty half.
+					Size = UDim2.fromScale(if isGearCard then ACTION_BAR_GEAR_WIDTH else ACTION_BAR_WIDTH, 0.247),
 				}, {
 					UICorner = React.createElement("UICorner", {
 						CornerRadius = UDim.new(0.1, 0),
@@ -877,8 +991,12 @@ local function Container(props: any)
 							Enum.FontStyle.Normal
 						),
 						LayoutOrder = 1,
-						Size = UDim2.fromScale(0.46, 0.739654),
-						Text = if selectedIsCursed then "Cursed" elseif selectedIsBound then "Bound" else "Drop",
+						Size = UDim2.fromScale(if isGearCard then 0.95 else 0.46, 0.739654),
+						Text = if selectedIsLocked
+							then "???"
+							elseif selectedIsCursed then "Cursed"
+							elseif selectedIsBound then "Bound"
+							else "Drop",
 						TextColor3 = if dropLive
 							then Color3.fromRGB(79, 34, 30)
 							elseif selectedIsCursed then DROP_LOCKED_COLOR

@@ -426,7 +426,7 @@ function EncounterService._countPlayersOnLobbyPad(
 			continue
 		end
 		totalAlive += 1
-		-- Pressing Descend on the crossroads panel counts as standing on it.
+		-- A Descend choice over the remote counts as standing on it.
 		if DungeonService and DungeonService:IsDescending(player) then
 			onPad += 1
 			table.insert(onPadPlayers, player)
@@ -756,13 +756,15 @@ function EncounterService._startFight(
 	self: typeof(EncounterService),
 	kind: EncounterKind,
 	room: Room,
-	gateCFrame: CFrame
+	gateCFrame: CFrame,
+	-- DEBUG (/fightboss): fight this mob instead of the floor's own.
+	mobOverride: string?
 )
 	if not room or not room.model or not MobSpawnService then
 		return
 	end
 
-	local mobName = self:_getMobNameForKind(kind)
+	local mobName = mobOverride or self:_getMobNameForKind(kind)
 	if not mobName then
 		warn(("[EncounterService] No mob configured for kind %s in active dungeon"):format(tostring(kind)))
 		return
@@ -1404,12 +1406,14 @@ end
 -- client-side from `label`).
 function EncounterService._lobbyLabel(_self: typeof(EncounterService), kind: string): string
 	if kind == NEXT_DUNGEON_KIND then
-		-- Floors of one dungeon (the normal run): "Descend to Floor N".
+		-- Floors of one dungeon (the normal run). Plain on purpose
+		-- (2026-12-15, the user's call: no floor number, name or Power).
 		-- A chain of different dungeons would read "Next Dungeon".
 		local run = DungeonService:GetRun()
 		local nextId = run and run.sequence[run.index + 1]
 		if run and nextId == run.sequence[run.index] then
-			return ("Descend to Floor %d"):format(DungeonService:GetFloor() + 1)
+			-- "Layer", not "Floor" (2026-12-15, the user's call).
+			return ("Descend to Layer %d"):format(DungeonService:GetFloor() + 1)
 		end
 		return "Next Dungeon"
 	end
@@ -1419,9 +1423,9 @@ end
 -- THE CROSSROADS after a non-final floor's boss (2026-12-14, extraction):
 -- the encounter-lobby pad + timers, in front of the boss room's exit gate,
 -- whose portal is open too. Standing on the pad (or pressing Descend) =
--- going down; the portal = extracting. Expiry (60 s, or 3 s once everyone
--- still deciding is on the pad) -> RunFlowService.ResolveCrossroads:
--- whoever is not going down extracts, the rest descend.
+-- going down; the ExitPortal's Extract prompt = extracting. Expiry (60 s, or 3 s
+-- once everyone still here is on the pad) -> RunFlowService
+-- .ResolveCrossroads: everyone who has not extracted descends.
 function EncounterService.StartNextDungeonVote(self: typeof(EncounterService), room: Room, gateCFrame: CFrame)
 	self:_startLobby(NEXT_DUNGEON_KIND, room, gateCFrame)
 end
@@ -1445,7 +1449,13 @@ end
 -- gate the segment-clear flow hands StartEncounter), clears any open lobby,
 -- moves every player's room cursor in, and runs the normal fight start --
 -- fade, teleport into the arena, spawn, intro. Returns a line for the chat.
-function EncounterService.DebugStartEncounter(self: typeof(EncounterService), kind: EncounterKind): string
+-- `mobOverride` (/fightboss): fight that mob in the room instead of the
+-- floor's own (the floor's scaling and music stay).
+function EncounterService.DebugStartEncounter(
+	self: typeof(EncounterService),
+	kind: EncounterKind,
+	mobOverride: string?
+): string
 	local dungeon = DungeonService and DungeonService:GetActiveDungeon()
 	if not dungeon then
 		return "No dungeon is running."
@@ -1482,7 +1492,10 @@ function EncounterService.DebugStartEncounter(self: typeof(EncounterService), ki
 	for _, player in Players:GetPlayers() do
 		DungeonService:SetPlayerRoom(player, room.id)
 	end
-	self:_startFight(kind, room, gateCFrame)
+	self:_startFight(kind, room, gateCFrame, mobOverride)
+	if mobOverride then
+		return ("Starting the %s fight against the %s."):format(kind, mobOverride)
+	end
 	return ("Starting the %s fight."):format(kind)
 end
 

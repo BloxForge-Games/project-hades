@@ -41,7 +41,9 @@
 
 	Sets YOUR level (ExperienceService:SetLevel), with 0 EXP into it.
 
-	--- /difficulty <easy|normal|hard> ---
+	--- /difficulty <normal|hard|nightmare> ---
+
+	Takes the names players see (DifficultyData.DisplayName).
 
 	Switches the RUN's difficulty in place (DungeonService run + the active
 	floor's descriptor), re-stamps the relic level cap, rescales every
@@ -104,10 +106,11 @@ local EnemyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.EnemyT
 local MobData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MobData)
 local Constants = require(ReplicatedStorage.Submodules.Core.Shared.Data.Constants)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
+local MobNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.MobNames)
+local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local ElementTrees = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ElementTrees)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
-local Difficulty = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Difficulty)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local BonusStatData = require(ReplicatedStorage.Submodules.Core.Shared.Data.BonusStatData)
 local rollBonusStats = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.rollBonusStats)
@@ -160,13 +163,16 @@ local SPELL_GRANTS: { [string]: { name: string, slot: number } } = {
 -- Studio restart replays the chosen tier.
 local DEBUG_DIFFICULTY_ATTRIBUTE = "DebugDifficulty"
 
--- A Difficulty value from its name, case-insensitive.
+-- A Difficulty id from the name PLAYERS see (Normal / Hard / Nightmare,
+-- DifficultyData.DisplayName), case-insensitive. The ids (Easy / Normal /
+-- Hard) are not accepted since 2026-12-20, the user's call: "normal"
+-- meant the id Normal, which players see as Hard.
 local function matchDifficulty(arg: string?): string?
 	if not arg then
 		return nil
 	end
-	for _, difficulty: string in Difficulty :: { [string]: string } do
-		if string.lower(difficulty) == string.lower(arg) then
+	for _, difficulty in DifficultyData.Order do
+		if string.lower(DifficultyData.DisplayName(difficulty)) == string.lower(arg) then
 			return difficulty
 		end
 	end
@@ -176,7 +182,7 @@ end
 local function difficultyNames(): string
 	local names = {}
 	for _, difficulty in DifficultyData.Order do
-		table.insert(names, string.lower(difficulty))
+		table.insert(names, string.lower(DifficultyData.DisplayName(difficulty)))
 	end
 	return table.concat(names, "|")
 end
@@ -688,6 +694,74 @@ COMMANDS = {
 			-- dungeon cluster, and this debug path is its only use here.
 			local EncounterService = require(ServerScriptService.Services.EncounterService) :: any
 			return EncounterService:DebugStartEncounter(kind)
+		end,
+	},
+	fightboss = {
+		usage = "/fightboss executioner | puppeteer | ninetails",
+		description = "Starts a fight against that layer boss in this floor's boss arena (this floor's scaling and music). Pair with /difficulty to test its harder moves.",
+		handler = function(_player: Player, args: { string }): string?
+			local bosses: { [string]: string } = {
+				executioner = MobNames["Runic Executioner"],
+				zabuza = MobNames["Runic Executioner"],
+				["1"] = MobNames["Runic Executioner"],
+				puppeteer = MobNames["Runic Puppeteer"],
+				puppet = MobNames["Runic Puppeteer"],
+				["2"] = MobNames["Runic Puppeteer"],
+				ninetails = MobNames["Nine Tailed Beast"],
+				beast = MobNames["Nine Tailed Beast"],
+				["3"] = MobNames["Nine Tailed Beast"],
+			}
+			local mobName = bosses[string.lower(args[1] or "")]
+			if not mobName then
+				return ("Usage: %s"):format(COMMANDS.fightboss.usage)
+			end
+			-- Required at call time, like /fight.
+			local EncounterService = require(ServerScriptService.Services.EncounterService) :: any
+			return EncounterService:DebugStartEncounter(RoomTypes.Boss, mobName)
+		end,
+	},
+	beatboss = {
+		usage = "/beatboss",
+		description = "Starts this floor's boss fight and kills the boss once it can be hit, through the real damage path (every player gets a hit, so all get the rewards). For testing the exit portal and the crossroads.",
+		handler = function(player: Player, _args: { string }): string?
+			-- Both required at call time, like /fight.
+			local EncounterService = require(ServerScriptService.Services.EncounterService) :: any
+			local DamageService = require(ServerScriptService.Services.DamageService) :: any
+			local started = EncounterService:DebugStartEncounter(RoomTypes.Boss)
+			task.spawn(function()
+				-- The boss spawns partway through the intro and is
+				-- invulnerable until it ends; wait for both (bounded).
+				local deadline = os.clock() + 45
+				local humanoid: Humanoid? = nil
+				while os.clock() < deadline do
+					local encounter = EncounterService._activeEncounter
+					local mob = encounter and encounter.mob
+					local found = mob and mob.Parent and mob:FindFirstChildOfClass("Humanoid")
+					if found and found.Health > 0 and mob:GetAttribute(Attributes.Invulnerable) ~= true then
+						humanoid = found
+						break
+					end
+					task.wait(0.25)
+				end
+				if not humanoid then
+					warn("[ChatCommands] /beatboss: the boss never became hittable")
+					return
+				end
+				-- One hit from everyone (assist credit for the gear), then
+				-- keep hitting until it is down (phases, shields).
+				for _, each in Players:GetPlayers() do
+					if humanoid.Health > 0 then
+						DamageService:TakeDamage(each, humanoid, 1, false, false, true)
+					end
+				end
+				local hits = 0
+				while humanoid.Parent and humanoid.Health > 0 and hits < 60 do
+					DamageService:TakeDamage(player, humanoid, humanoid.MaxHealth, false, false, true)
+					hits += 1
+					task.wait(0.25)
+				end
+			end)
+			return started .. " The boss dies once it can be hit."
 		end,
 	},
 	event = {
@@ -1374,7 +1448,7 @@ COMMANDS = {
 	},
 
 	difficulty = {
-		usage = "/difficulty [easy|normal|hard]",
+		usage = "/difficulty [normal|hard|nightmare]",
 		description = "Switches the run's difficulty in place (mobs rescale; the current floor's layout stays).",
 		handler = function(_player: Player, args: { string }): string?
 			local dungeonService = Blitz.OptionalService("DungeonService")
@@ -1386,14 +1460,14 @@ COMMANDS = {
 				return "No run is active."
 			end
 			if not args[1] then
-				return ("Difficulty is %s."):format(run.difficulty)
+				return ("Difficulty is %s."):format(DifficultyData.DisplayName(run.difficulty))
 			end
 			local wanted = matchDifficulty(args[1])
 			if not wanted then
 				return ("Usage: /difficulty <%s>"):format(difficultyNames())
 			end
 			if wanted == run.difficulty then
-				return ("Difficulty is already %s."):format(wanted)
+				return ("Difficulty is already %s."):format(DifficultyData.DisplayName(wanted))
 			end
 
 			local previous = run.difficulty
@@ -1412,14 +1486,18 @@ COMMANDS = {
 				scaling:RescaleAll()
 			end
 			local tier = DifficultyData.Resolve(wanted)
-			return ("Difficulty %s -> %s (boss health x%.2f, grunt / elite / tank x%.2f / %.2f / %.2f, damage x%.2f, gear L%d-%d). Living mobs rescaled; the floor's layout stays."):format(
-				previous,
-				wanted,
-				tier.enemyHealth,
-				tier.healthByArchetype.grunt,
-				tier.healthByArchetype.elite,
-				tier.healthByArchetype.tank,
-				tier.enemyDamage,
+			-- The totals on this floor: the tier's bump x the level curve.
+			local floorHealth = dungeonService:GetFloorMultiplier("health")
+			local floorDamage = dungeonService:GetFloorMultiplier("damage")
+			return ("Difficulty %s -> %s on floor %d (boss health x%.2f, grunt / elite / tank x%.2f / %.2f / %.2f, damage x%.2f, gear L%d-%d). Living mobs rescaled; the floor's layout stays."):format(
+				DifficultyData.DisplayName(previous),
+				DifficultyData.DisplayName(wanted),
+				dungeonService:GetFloor(),
+				tier.enemyHealth * floorHealth,
+				tier.healthByArchetype.grunt * floorHealth,
+				tier.healthByArchetype.elite * floorHealth,
+				tier.healthByArchetype.tank * floorHealth,
+				tier.enemyDamage * floorDamage,
 				tier.levelRange.min,
 				tier.levelRange.max
 			)
@@ -1814,6 +1892,7 @@ end
 local PANEL_CATALOGUE_ATTRIBUTE = "AdminCommandCatalogue"
 local PANEL_PRESETS: { [string]: { string } } = {
 	fight = { "miniboss", "boss" },
+	fightboss = { "executioner", "puppeteer", "ninetails" },
 	difficulty = { "easy", "normal", "hard" },
 	event = { "wheel", "memory", "merchant", "shrine", "greater", "coffin", "forge", "fountain", "sword" },
 	give = { "gold 1000", "gems 100", "ore 50" },

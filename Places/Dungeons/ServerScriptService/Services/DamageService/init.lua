@@ -116,12 +116,10 @@ local function difficultyDamageMultiplier(): number
 	if not dungeonService then
 		return 1
 	end
-	-- The tier's multiplier x the floor's (DifficultyData's damage growth)
-	-- x a share of the Endurance the players' character stats are worth at
-	-- this tier (DifficultyData.StatPointScale, 2026-11-19).
+	-- The tier's bump x the floor's level curve (DifficultyData's enemy
+	-- curve, which carries the skill tree's share since 2026-12-16).
 	local scale = dungeonService:GetDifficultyScale()
-	local _statHealth, statDamage = DifficultyData.StatPointScale(scale)
-	return scale.enemyDamage * dungeonService:GetFloorMultiplier("damage") * statDamage
+	return scale.enemyDamage * dungeonService:GetFloorMultiplier("damage")
 end
 
 -- The attacker's owned relics for ONE hit, from RelicService (re-exported
@@ -1762,6 +1760,11 @@ function DamageService.TakeDamage(
 	-- Status condition damage (DoT) bypasses the whole pipeline: no
 	-- amplifiers, no crit, no appliers, no hit sparks.
 	if isStatusConditionDamage then
+		-- The target's guard (Attributes.DamageTakenScale) holds for DoTs too.
+		local tickScale = targetModel:GetAttribute(Attributes.DamageTakenScale)
+		if type(tickScale) == "number" then
+			damage *= tickScale
+		end
 		if showHitVFX then
 			DamageIndicatorService:ShowIndicator(player, targetModel, damage, false, indicatorColor, nil, nil, true)
 		else
@@ -1876,6 +1879,11 @@ function DamageService.TakeDamage(
 
 		-- Then the mob's own vulnerability factor multiplies the total.
 		totalDamage *= self:_targetVulnerabilityMultiplier(player, targetModel, isMagic, statuses)
+		-- And its guard, if it has one (the Runic Puppeteer's Puppet Guard).
+		local guardScale = targetModel:GetAttribute(Attributes.DamageTakenScale)
+		if type(guardScale) == "number" then
+			totalDamage *= guardScale
+		end
 	end
 
 	-- TRUE "more" multipliers: Legendary and Cursed damage relics multiply
@@ -1933,17 +1941,25 @@ function DamageService.TakeDamage(
 		and not isConvertedSpell
 	) or isMagicResistedHit
 
+	-- A GUARDED hit (2026-12-20, the user's call): a mob taking less than
+	-- full damage (Attributes.DamageTakenScale under 1, the Runic
+	-- Puppeteer's Puppet Guard) shows every hit as resisted -- the grey
+	-- number and the resist sound -- whatever its kind. Already scaled
+	-- above: no further cut here.
+	local takenScale = targetModel:GetAttribute(Attributes.DamageTakenScale)
+	local isGuardedHit = type(takenScale) == "number" and takenScale < 1
+
 	-- Number colour by damage kind: resisted grey > arcane purple > weapon
 	-- orange (melee and ranged both — anything that isn't relic-sourced)
 	-- > relic white. Crit gold overrides all of these on the client.
-	local hitColor: Color3? = if isResistedHit
+	local hitColor: Color3? = if isResistedHit or isGuardedHit
 		then RESISTED_COLOR3
 		elseif isMagic then MAGIC_COLOR3
 		elseif not isRelicSourced then WEAPON_COLOR3
 		else nil
 	local resistKind: ("Magic" | "Projectile")? = if isMagicResistedHit
 		then "Magic"
-		elseif isResistedHit then "Projectile"
+		elseif isResistedHit or isGuardedHit then "Projectile"
 		else nil
 
 	-- A gun shot draws its own BulletImpact where the bullet landed, so the
@@ -2035,7 +2051,7 @@ function DamageService.TakeDamage(
 		if math.random() * 100 <= critChance then
 			local combinedDamage = math.round(totalDamage * critMultiplier)
 
-			showIndicator(player, targetModel, combinedDamage, true, hitColor, isMelee)
+			showIndicator(player, targetModel, combinedDamage, true, hitColor, isMelee, resistKind)
 			self:_tallyDealt(player, combinedDamage)
 			humanoid:TakeDamage(combinedDamage)
 			self._onDamageModules["TeddyTrap"](player, combinedDamage)
@@ -2043,7 +2059,7 @@ function DamageService.TakeDamage(
 			return
 		end
 
-		showIndicator(player, targetModel, math.round(totalDamage), false, hitColor, isMelee)
+		showIndicator(player, targetModel, math.round(totalDamage), false, hitColor, isMelee, resistKind)
 
 		self:_tallyDealt(player, math.round(totalDamage))
 		humanoid:TakeDamage(math.round(totalDamage))

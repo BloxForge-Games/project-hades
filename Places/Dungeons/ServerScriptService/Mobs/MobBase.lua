@@ -446,18 +446,26 @@ function MobBase.new(model: Model): MobBase
 
 	self._attackPool = self:_buildAttackPool(data)
 
+	-- Through MobService.LoadMobTrack (2026-12-16): one track per animation
+	-- per mob, played at the priority its Animation names (the bosses' own
+	-- animations; MobData).
 	self._loadedGenericAnimations = {}
 	for i, attack in ipairs(data.genericAttacks or {}) do
 		if attack.animation then
-			self._loadedGenericAnimations[i] = self._animator:LoadAnimation(attack.animation)
+			self._loadedGenericAnimations[i] = MobService:LoadMobTrack(model, attack.animation) :: AnimationTrack
 		end
 	end
 
 	self._genericAttackCounter = #(data.genericAttacks or {})
 
-	self._runTrack = self._animator:LoadAnimation(self._runAnimation)
-	self._idleTrack = self._animator:LoadAnimation(self._idleAnimation)
-	self._damagedTrack = self._animator:LoadAnimation(self._damagedAnimation)
+	self._runTrack = MobService:LoadMobTrack(model, self._runAnimation) :: AnimationTrack
+	self._idleTrack = MobService:LoadMobTrack(model, self._idleAnimation) :: AnimationTrack
+	self._damagedTrack = MobService:LoadMobTrack(model, self._damagedAnimation) :: AnimationTrack
+	-- MobData `preloadAnimations`: a boss's other moves, loaded now so each
+	-- knows its length (and its markers land) the first time it plays.
+	for _, animation in (data :: any).preloadAnimations or {} do
+		MobService:LoadMobTrack(model, animation)
+	end
 
 	self._mobHighlight = Instance.new("Highlight")
 	self._mobHighlight.Name = "MobHighlight"
@@ -585,7 +593,8 @@ function MobBase._addAttacks(self: MobBase, genericAttacks: { any }?, uniqueAtta
 		self._genericAttackCounter += 1
 		local genericIndex = self._genericAttackCounter
 		if attack.animation then
-			self._loadedGenericAnimations[genericIndex] = self._animator:LoadAnimation(attack.animation)
+			self._loadedGenericAnimations[genericIndex] =
+				MobService:LoadMobTrack(self._model, attack.animation) :: AnimationTrack
 		end
 		table.insert(self._attackPool, poolEntry("generic", attack, genericIndex))
 	end
@@ -711,6 +720,12 @@ end
 
 function MobBase._setupAnimations(self: MobBase)
 	self._idleTrack:Play()
+	-- MobData `introAnimation` (2026-12-16): a boss's entrance, played as
+	-- he appears (the encounter intro holds his AI meanwhile).
+	local intro = (self._data :: any).introAnimation
+	if intro then
+		MobService:PlayMobMove(self._model, { animation = intro })
+	end
 end
 
 function MobBase._setNetworkOwner(self: MobBase, owner: Player?)
@@ -791,6 +806,10 @@ function MobBase._setupListeners(self: MobBase)
 		if self._model:GetAttribute(Attributes.SuperArmor) then
 			return
 		end
+		-- MobData `flinch = false` (the Runic Puppet, 2026-12-20): never.
+		if (self._data :: any).flinch == false then
+			return
+		end
 		self._damagedTrack:Play()
 	end))
 
@@ -824,7 +843,13 @@ end
 
 function MobBase._stopNonAttackTracks(self: MobBase)
 	for _, track in self._animator:GetPlayingAnimationTracks() do
-		if not track.Name:match("Attack") then
+		-- A move of a boss's own (2026-12-16: an Animation that names a
+		-- priority of Action or above, MobData) is left to finish: his
+		-- intro, a swing, his death.
+		local animation = track.Animation
+		local priority = animation and animation:GetAttribute("Priority")
+		local isMove = type(priority) == "string" and priority ~= "Idle" and priority ~= "Movement"
+		if not track.Name:match("Attack") and not isMove then
 			track:Stop()
 		end
 	end
@@ -836,7 +861,7 @@ end
 -- MobFadeData excludes (authored invisible, or an emitter carrier).
 local function forEachSpawnFadePart(model: Model, callback: (BasePart) -> ())
 	for _, part in model:GetDescendants() do
-		if part:IsA("BasePart") and not MobFadeData.SpawnFadeExcludedParts[part.Name] then
+		if part:IsA("BasePart") and not MobFadeData.SkipsSpawnFade(part) then
 			callback(part)
 		end
 	end
@@ -1130,6 +1155,28 @@ function MobBase._isPointReachable(self: MobBase, point: Vector3): boolean
 	return hit == nil
 end
 
+-- Where a keepAway mob backs off to from `from`: the middle of its band,
+-- straight away from it or as near that as the walls allow. nil when it
+-- is already far enough off, or boxed in.
+local KEEP_AWAY_TURNS = { 0, 40, -40, 80, -80, 120, -120 }
+function MobBase._keepAwayPoint(self: MobBase, from: Vector3, keepAway: { number }): Vector3?
+	local root = self._rootPart
+	local away = (root.Position - from) * Vector3.new(1, 0, 1)
+	if away.Magnitude >= keepAway[1] then
+		return nil
+	end
+	local direction = if away.Magnitude > 0.1 then away.Unit else root.CFrame.LookVector * -1
+	local distance = (keepAway[1] + keepAway[2]) / 2
+	for _, turn in KEEP_AWAY_TURNS do
+		local turned = CFrame.fromEulerAnglesYXZ(0, math.rad(turn), 0) * direction
+		local candidate = Vector3.new(from.X, root.Position.Y, from.Z) + turned * distance
+		if self:_isPointReachable(candidate) then
+			return candidate
+		end
+	end
+	return nil
+end
+
 --[ State transitions ]--
 
 function MobBase._enterRoaming(self: MobBase)
@@ -1139,6 +1186,22 @@ function MobBase._enterRoaming(self: MobBase)
 	self:_setBaseWalkSpeed(self._defaultWalkSpeed / 2)
 	self._stateEndTime = GameClock.Now() + math.random(ROAM_DURATION_MIN, ROAM_DURATION_MAX)
 	self._chosenAttack = nil
+
+	-- KEEPING AWAY (MobData `keepAway` = { min, max }, 2026-12-20, the Runic
+	-- Puppeteer): between attacks it backs off from its target into that
+	-- band at its full pace instead of roaming, and stands once there.
+	local keepAway = (self._data :: any).keepAway
+	local targetHRP = self._currentTargetHRP
+	if keepAway and targetHRP and targetHRP.Parent then
+		local retreat = self:_keepAwayPoint(targetHRP.Position, keepAway)
+		if retreat then
+			self:_setBaseWalkSpeed(self._defaultWalkSpeed)
+			self._humanoid:MoveTo(retreat)
+		else
+			self._humanoid:MoveTo(self._rootPart.Position)
+		end
+		return
+	end
 
 	local point = nil
 
@@ -1423,9 +1486,27 @@ function MobBase._runGenericAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 	local genericIndex = chosenAttack.genericIndex
 
 	local animTrack = if genericIndex then self._loadedGenericAnimations[genericIndex] else nil
-	if animTrack then
-		animTrack:Play()
+	-- MobData `animationSwings` (2026-12-16, the bosses' own animations):
+	-- strike n plays swing n (round the list) from its `from`, paced so its
+	-- `hit` lands as that strike's wind-up ends; it fades at its `to`.
+	local swings = entry.animationSwings
+	local function playSwing(strike: number)
+		if swings and #swings > 0 and entry.animation then
+			local swing = swings[(strike - 1) % #swings + 1]
+			local windUp = if strike > 1
+				then (entry.followUpWindUpDuration or entry.windUpDuration)
+				else entry.windUpDuration
+			MobService:PlayMobMove(self._model, {
+				animation = entry.animation,
+				from = swing.from,
+				beats = { { at = swing.hit, seconds = windUp } },
+				stopAt = swing.to,
+			})
+		elseif animTrack then
+			animTrack:Play()
+		end
 	end
+	playSwing(1)
 
 	if self._humanoid.Health <= 0 then
 		return
@@ -1463,9 +1544,12 @@ function MobBase._runGenericAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 					self._rootPart.CFrame = CFrame.lookAt(rootPosition, flatTarget)
 				end
 			end
-			if animTrack then
-				animTrack:Play()
-			end
+			playSwing(strike)
+		end
+		-- MobData `onStrike(mob, entry, strike)`: something else goes off on
+		-- the same tell (the Runic Puppets' echo of the Thread Lash).
+		if entry.onStrike then
+			entry.onStrike(self._model, entry, strike)
 		end
 		MobService:ExecuteMobAttack(
 			self._model,

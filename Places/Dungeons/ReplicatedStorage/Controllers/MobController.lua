@@ -449,7 +449,21 @@ local function stepFlash(state: FlashState)
 		-- the locked spot (where the target stood as it locked) instead of
 		-- stopping dead.
 		local share = 1 - math.exp(-FOLLOW_EASE_RATE * math.max(frameSeconds, 0))
-		if typeof(locked) == "Vector3" then
+		if follow.target == follow.mob then
+			-- WELDED (2026-12-20, the Runic Puppeteer's Senbon Storm): it
+			-- rides on the mob and turns with it until the hit, then holds.
+			local root = follow.target:FindFirstChild("HumanoidRootPart")
+			if elapsed < windUp and root and root:IsA("BasePart") then
+				local rootY = root.Position.Y
+				local y = pivot.Position.Y + (rootY - (follow.lastRootY or rootY))
+				follow.lastRootY = rootY
+				local look = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+				local rotation = if look.Magnitude > 0.01
+					then CFrame.lookAt(Vector3.zero, look.Unit).Rotation
+					else pivot.Rotation
+				model:PivotTo(CFrame.new(root.Position.X, y, root.Position.Z) * rotation)
+			end
+		elseif typeof(locked) == "Vector3" then
 			local goal = locked + Vector3.new(0, follow.lift, 0)
 			model:PivotTo(CFrame.new(pivot.Position:Lerp(goal, share)) * pivot.Rotation)
 		elseif elapsed < windUp - follow.lockSeconds then
@@ -810,8 +824,7 @@ local function runMobFade(mob: Model, phase: "In" | "Out", duration: number)
 			targetTransparency = 0,
 			tweenInfo = tweenInfo,
 			skip = function(part)
-				return MobFadeData.SpawnFadeExcludedParts[part.Name] == true
-					or (aura ~= nil and part:IsDescendantOf(aura))
+				return MobFadeData.SkipsSpawnFade(part) or (aura ~= nil and part:IsDescendantOf(aura))
 			end,
 		})
 		return

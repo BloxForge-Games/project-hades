@@ -182,8 +182,8 @@ end
 
 -- THE FIRST EXTRACTION from `floor` of `dungeonId` on `difficulty`
 -- (ExtractionRewardsData, 2026-12-14): every depth past the player's
--- deepest there pays its purse once, and a first floor 3 extraction on the
--- difficulty grants its title. Before the summary opens, so its Gold and
+-- deepest there pays its purse once, and a first extraction from the
+-- difficulty's last floor grants its title. Before the summary opens, so its Gold and
 -- Crystals deltas include the purse.
 function DungeonProgressService._payFirstExtraction(
 	_self: typeof(DungeonProgressService),
@@ -226,9 +226,7 @@ function DungeonProgressService._payFirstExtraction(
 			CurrencyService:GetCurrencyValue(player, CurrencyTypes.ArcaneCrystals) + crystals
 		)
 	end
-	local title = if floor >= ExtractionRewardsData.LeaderboardFloor
-		then ExtractionRewardsData.Titles[difficulty]
-		else nil
+	local title = if floor >= #purses then ExtractionRewardsData.Titles[difficulty] else nil
 	local masteryService = Blitz.OptionalService("MasteryService")
 	local newTitle = title ~= nil and masteryService ~= nil and masteryService:GrantTitle(player, title)
 	local text = string.format("+%d Gold", gold)
@@ -239,14 +237,14 @@ function DungeonProgressService._payFirstExtraction(
 		text ..= string.format(', title <font color="#FFAA00">%s</font>', title :: string)
 	end
 	UserNotificationService:RequestUserNotification(player, {
-		titleText = string.format("First Extraction: Floor %d (%s)", floor, difficulty),
+		titleText = string.format("First Extraction: Layer %d (%s)", floor, DifficultyData.DisplayName(difficulty)),
 		titleTextColor3 = NotificationColors.Reward,
 		text = text,
 		richText = true,
 	})
 end
 
--- A floor 3 extraction counts on the difficulty's leaderboard
+-- A full run (an extraction from the last floor) counts on the difficulty's leaderboard
 -- (ExtractionRewardsData). Fail-soft: a data store outage only loses
 -- the count.
 local function countOnLeaderboard(player: Player, difficulty: string)
@@ -339,9 +337,7 @@ function DungeonProgressService.Start(self: typeof(DungeonProgressService))
 				self:_recordClear(player, dungeon.id, rank, run.difficulty)
 			end
 			self:_recordRun(player, dungeon.id, run.difficulty, true)
-			if floor >= ExtractionRewardsData.LeaderboardFloor then
-				countOnLeaderboard(player, run.difficulty)
-			end
+			countOnLeaderboard(player, run.difficulty)
 		else
 			self:_recordRun(player, dungeon.id, run.difficulty, false, nil, floor)
 		end

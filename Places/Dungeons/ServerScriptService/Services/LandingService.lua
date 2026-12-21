@@ -8,7 +8,9 @@
                   Start room already posed, held there until every client has
                   the pose, then revealed and dropped. Fires the
                   LandingStart / LandingImpact / LandingEnd cues the clients
-                  play off, and drops the run's starter relic machine.
+                  play off, then drops the run's free starter relic
+                  machine on the first floor (back 2026-12-15; gone
+                  2026-12-14 to 12-15).
                   LobbyLandingService mirrors this for the lobby.
 ]]
 
@@ -27,8 +29,8 @@ local DungeonGenerator = require(ServerScriptService.Services.DungeonGenerator)
 local RunFlowService = require(ServerScriptService.Services.RunFlowService)
 local PlayerEventService = require(ServerScriptService.Submodules.Core.Source.Services.PlayerEventService)
 local DungeonNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Dungeon)
-local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local ScreenSweepData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ScreenSweepData)
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 
@@ -76,12 +78,21 @@ local LANDING_IMPACT_DELAY = 1.6
 local LANDING_STAGGER_MIN_SECONDS = 0.1
 local LANDING_STAGGER_MAX_SECONDS = 0.5
 local LANDING_DURATION = 1.7
+-- The starter relic machine drops this long after the first landing ends.
+local STARTER_MACHINE_DELAY_SECONDS = 2.5
 -- Join landing: the drop waits until the screen is fully revealed (the
 -- loader fade, then the cascade, both started by the landing cue) and a
 -- further beat, so the player SEES themselves fall rather than landing
 -- under the tiles.
 local LANDING_DROP_AFTER_REVEAL_SECONDS = 0.35
 local JOIN_DROP_DELAY_SECONDS = ScreenSweepData.JoinRevealSeconds + LANDING_DROP_AFTER_REVEAL_SECONDS
+-- A floor change's landing (2026-12-15, the user's report: "the landing is
+-- so fast on later floors"): it dropped the moment the black faded back,
+-- so the player saw only the end of the fall. Now it waits, like the
+-- join, for the fade (LandingController: ScreenFadeInterfaceController
+-- DEFAULT_FADE_DURATION, 0.4 s; keep in step) and the same beat after it.
+local RUN_TRANSITION_FADE_SECONDS = 0.4
+local TRANSITION_DROP_DELAY_SECONDS = RUN_TRANSITION_FADE_SECONDS + LANDING_DROP_AFTER_REVEAL_SECONDS
 
 -- Landing spread: players fan out sideways from the start CFrame so a
 -- party doesn't land in one overlapping pile.
@@ -300,7 +311,7 @@ function LandingService._runPlayerLanding(self: typeof(LandingService), player: 
 		if targetCFrame then
 			local holdSeconds = LANDING_POSE_HOLD_SECONDS + LANDING_DURATION
 			if isTransitionLanding then
-				holdSeconds += RUN_TRANSITION_REVEAL_HOLD_SECONDS
+				holdSeconds += RUN_TRANSITION_REVEAL_HOLD_SECONDS + TRANSITION_DROP_DELAY_SECONDS
 			else
 				holdSeconds += JOIN_DROP_DELAY_SECONDS
 			end
@@ -356,10 +367,11 @@ function LandingService._runPlayerLanding(self: typeof(LandingService), player: 
 		-- root, so its own snap to it is the authoritative one.
 		DungeonNetwork.LandingStart.Fire(player, targetCFrame)
 
-		-- Join only: hold the frozen pose until the screen has revealed.
-		-- A run transition fades back in over the drop instead.
-		if not isTransitionLanding then
-			task.wait(JOIN_DROP_DELAY_SECONDS)
+		-- Hold the frozen pose until the screen has revealed: the loader
+		-- on a join, the black's fade on a floor change (both since
+		-- 2026-12-15; a floor change faded back in over the drop before).
+		do
+			task.wait(if isTransitionLanding then TRANSITION_DROP_DELAY_SECONDS else JOIN_DROP_DELAY_SECONDS)
 			if not character.Parent or not hrp.Parent or DungeonService:GetActiveDungeon() ~= dungeon then
 				if character.Parent then
 					character:SetAttribute(Attributes.Landing, nil)
@@ -386,7 +398,7 @@ function LandingService._runPlayerLanding(self: typeof(LandingService), player: 
 			DungeonNetwork.LandingImpact.FireAll(player)
 		end)
 
-		-- End — unanchor + restore controls, then drop the relic machine.
+		-- End — unanchor + restore controls.
 		task.delay(LANDING_DURATION, function()
 			-- Touched down: attachments may draw again (the clients fade
 			-- them in off this edge).
@@ -395,21 +407,19 @@ function LandingService._runPlayerLanding(self: typeof(LandingService), player: 
 				self.OnPlayerLanded:Fire(player)
 			end
 			DungeonNetwork.LandingEnd.Fire(player)
-
-			-- The free "starter" vending machine drops ONLY on the run's FIRST
-			-- dungeon (Hades-style: one free pick when the run begins). Landing
-			-- in dungeon 2 / 3 after a boss gets no machine -- the boss's own
-			-- rewards were the payoff.
+			-- THE STARTER RELIC (back 2026-12-15, the user's call: everyone
+			-- starts with one; gone from 2026-12-14). A free vending machine
+			-- on the run's FIRST floor only, a beat after touching down; a
+			-- descend's landing gets none. It forces one ungated relic from
+			-- each of the run's two elements (RelicMachine). With floor 1's
+			-- three combat rooms it fills floor 1's cap of 4.
 			if isTransitionLanding then
 				return
 			end
-			task.delay(2.5, function()
-				-- A consumer of DungeonService: resolved at call time, never required.
-				local RelicMachineService = Blitz.OptionalService("RelicMachineService")
-				if RelicMachineService then
-					-- STARTER machine: forces one ungated relic from each of
-					-- the run's two elements (see RelicMachine).
-					RelicMachineService:DropMachineOnPlayer(player, true)
+			task.delay(STARTER_MACHINE_DELAY_SECONDS, function()
+				local relicMachines = Blitz.OptionalService("RelicMachineService")
+				if relicMachines and player.Parent and DungeonService:GetActiveDungeon() == dungeon then
+					relicMachines:DropMachineOnPlayer(player, true)
 				end
 			end)
 		end)
