@@ -44,7 +44,7 @@ local BLUE = "#6CC4FF"
 -- Short: a card shows two lines.
 local CARDS = {
 	{
-		title = "Runs are 3 floors deep",
+		title = "Runs are 3 layers deep",
 		text = string.format(
 			'After each boss: <font color="%s">Extract</font> to keep your loot, or <font color="%s">Descend</font> for more.',
 			GOLD,

@@ -400,9 +400,11 @@ function DungeonService.GetFloorCount(self: typeof(DungeonService)): number
 	return math.max(count, 1)
 end
 
--- The per-floor enemy `stat` multiplier (DifficultyData.FloorMultiplier).
+-- The per-floor enemy `stat` multiplier (DifficultyData.FloorMultiplier),
+-- by the run's difficulty (its FLOOR_RAMP, 2026-12-15).
 function DungeonService.GetFloorMultiplier(self: typeof(DungeonService), stat: "health" | "damage"): number
-	return DifficultyData.FloorMultiplier(self:GetFloor(), stat)
+	local run = self._run
+	return DifficultyData.FloorMultiplier(self:GetFloor(), stat, run and run.difficulty)
 end
 
 function DungeonService.IsRunCleared(self: typeof(DungeonService)): boolean

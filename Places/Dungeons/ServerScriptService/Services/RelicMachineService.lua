@@ -21,6 +21,7 @@ local findFloorBelow = require(ReplicatedStorage.Submodules.Core.Shared.Function
 local snapToGround = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.snapToGround)
 local DungeonService = require(ServerScriptService.Services.DungeonService)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
+local Constants = require(ReplicatedStorage.Submodules.Core.Shared.Data.Constants)
 
 local RelicMachineService = {
 	Name = "RelicMachineService",
@@ -288,6 +289,10 @@ function RelicMachineService.Start(_self: typeof(RelicMachineService))
 	-- Miniboss/other segment types are ignored — opt them in here if desired.
 	DungeonService.Signals.OnSegmentCleared:Connect(function(_dungeon, lastChunk)
 		if lastChunk.roomType ~= RoomTypes.Combat then
+			return
+		end
+		-- The public play-test has no relics (Constants.PLAYTEST_NO_RELICS).
+		if Constants.PLAYTEST_NO_RELICS then
 			return
 		end
 

@@ -134,21 +134,52 @@ local GREATER_BLESSING_HIGHLIGHT_B = 69
 
 -- Healing Fountain. The benign event: both options are FREE, pick ONE per
 -- player per fountain (Leave preserves the choice for a return visit).
+-- Both options grow with the layer (2026-12-16, the user's call): enemy
+-- damage and count rise each layer, so the heal and the coins do too.
 -- Drink routes through PlayerStatsService:ApplyHealing, so Holiday Ham's
 -- +50% healing applies — deliberate ("healing from any source"), unlike
 -- event COSTS which are raw. Pray (2026-11-04; "Attune", +20% Max HP,
--- before it) pays FOUNTAIN_PRAY_COIN_SHARE of the coins a run of this
+-- before it) pays FOUNTAIN_PRAY_COIN_SHARE_BY_LAYER of the coins a run of this
 -- difficulty pays on average (DifficultyData.RunCoins), as Coin pickups
 -- burst from the fountain that ONLY the player who prayed sees and can
 -- collect (DropService's owner lock, as the pots' coins). The pickup
 -- applies the dungeon's gold rewardScale and the coin bonuses on collect;
 -- the amount shown on the option (FOUNTAIN_PRAY_COINS_ATTRIBUTE, stamped
 -- on the fountain when the floor is wired) includes that scale.
-local FOUNTAIN_HEAL_FRACTION = 0.40
-local FOUNTAIN_PRAY_COIN_SHARE = 0.20
+-- Share of Maximum Health Drink restores, by layer (floor) 1 / 2 / 3.
+local FOUNTAIN_HEAL_BY_LAYER = { 0.40, 0.50, 0.60 }
+-- THE BLESSING SHRINE (2026-12-15, the user's call): the statue in the
+-- Start room of floors 2 and 3 (the same "Blessing Shrine" model as the
+-- Greater Shrine event's, which keeps its blessings). Pray once per player
+-- per floor to restore this share of Maximum Health, OR to take the
+-- fountain's Pray coins; no buff. It rides the fountain's calls
+-- (IsFountainSpent / DrinkFromFountain / PrayAtFountain accept its kind).
+local BLESSING_SHRINE_NAME = "Blessing Shrine"
+local BLESSING_SHRINE_KIND = "BlessingShrine"
+-- Its heal by layer; layer 1 has no shrine (the first entry is a
+-- fallback). Above the fountain's: it is the rest stop after a boss.
+local BLESSING_SHRINE_HEAL_BY_LAYER = { 0.50, 0.60, 0.75 }
+-- The heal events: the kinds the fountain's two calls accept, and the
+-- share of Maximum Health each restores per layer.
+local HEAL_BY_KIND: { [string]: { number } } = {
+	HealingFountain = FOUNTAIN_HEAL_BY_LAYER,
+	[BLESSING_SHRINE_KIND] = BLESSING_SHRINE_HEAL_BY_LAYER,
+}
+-- Share of the difficulty's average run coins one Pray pays, by layer.
+local FOUNTAIN_PRAY_COIN_SHARE_BY_LAYER = { 0.20, 0.30, 0.40 }
 -- How many pickups the prayer's coins split into (fewer for a small sum).
 local FOUNTAIN_PRAY_PICKUPS = 5
 local FOUNTAIN_PRAY_COINS_ATTRIBUTE = "PrayCoins"
+-- The heal's percent (a whole number), stamped beside PrayCoins for the
+-- option text.
+local FOUNTAIN_HEAL_PERCENT_ATTRIBUTE = "HealPercent"
+
+-- This floor's entry of a per-layer table (clamped to its ends).
+local function byLayer(values: { number }): number
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	local floor = if dungeonService then dungeonService:GetFloor() else 1
+	return values[math.clamp(math.floor(floor or 1), 1, #values)]
+end
 
 -- Forge. How many offers the anvil fans out for one sacrificed relic.
 -- Three, not one: a single random swap was a lateral trade with no
@@ -717,6 +748,7 @@ function EventService.WireEventRoom(self: typeof(EventService), room: any): numb
 			local dungeonService = Blitz.OptionalService("DungeonService")
 			local goldScale = if dungeonService then dungeonService:GetRewardScale("gold") else 1
 			fountain:SetAttribute(FOUNTAIN_PRAY_COINS_ATTRIBUTE, math.round(self:_fountainPrayCoins() * goldScale))
+			fountain:SetAttribute(FOUNTAIN_HEAL_PERCENT_ATTRIBUTE, math.round(byLayer(FOUNTAIN_HEAL_BY_LAYER) * 100))
 			CollectionService:AddTag(fountain, TagList.NPC)
 			self._eventModels[fountain] = { kind = "HealingFountain", room = room }
 			wired += 1
@@ -833,6 +865,24 @@ function EventService._wireDungeon(self: typeof(EventService), dungeon)
 	for _, room in dungeon.roomsById do
 		wired += self:WireEventRoom(room)
 	end
+	-- The Start room's Blessing Shrine (floors 2 and 3 carry one).
+	local startModel = dungeon.startModel
+	local interactables = startModel and startModel:FindFirstChild("Interactables")
+	local shrine = interactables and interactables:FindFirstChild(BLESSING_SHRINE_NAME)
+	if shrine and shrine:IsA("Model") then
+		shrine:SetAttribute("DialogueGraph", BLESSING_SHRINE_KIND)
+		-- Its coins option pays what the fountain's Pray does (2026-12-15).
+		local dungeonService = Blitz.OptionalService("DungeonService")
+		local goldScale = if dungeonService then dungeonService:GetRewardScale("gold") else 1
+		local prayCoins: number = math.round(EventService:_fountainPrayCoins() * goldScale)
+		shrine:SetAttribute(FOUNTAIN_PRAY_COINS_ATTRIBUTE, prayCoins)
+		shrine:SetAttribute(FOUNTAIN_HEAL_PERCENT_ATTRIBUTE, math.round(byLayer(BLESSING_SHRINE_HEAL_BY_LAYER) * 100))
+		CollectionService:AddTag(shrine, TagList.NPC)
+		-- No room of its own: the Start room is not an Event room, so it
+		-- counts for no event's interactions (_onMarkEventInteracted).
+		self._eventModels[shrine] = { kind = BLESSING_SHRINE_KIND, room = { id = 0, model = startModel } }
+		wired += 1
+	end
 	-- Loud on purpose: if this reads 0 on a floor that placed Event
 	-- rooms, the wiring is what broke — check the prefab structure
 	-- (Interactables / NPCs folders) against the warns above.
@@ -905,6 +955,10 @@ function EventService._onMarkEventInteracted(_self: typeof(EventService), player
 	end
 	local entry = EventService._eventModels[model]
 	if not entry or not EventService:_validate(player, model, entry.kind) then
+		return
+	end
+	-- The Start room's Blessing Shrine is no event room's.
+	if entry.kind == BLESSING_SHRINE_KIND then
 		return
 	end
 	local roomId = entry.room.id
@@ -1055,14 +1109,14 @@ function EventService._onIsFountainSpent(_self: typeof(EventService), player: Pl
 		return true
 	end
 	local entry = EventService._eventModels[fountainModel]
-	if not entry or entry.kind ~= "HealingFountain" then
+	if not entry or HEAL_BY_KIND[entry.kind] == nil then
 		return true
 	end
 	local done = EventService._fountainDone[player.UserId]
 	return done ~= nil and done[fountainModel] == true
 end
 
--- Drink: restore FOUNTAIN_HEAL_FRACTION of Maximum Health through the
+-- Drink: restore this layer's HEAL_BY_KIND share of Maximum Health through the
 -- central heal path (Holiday Ham applies). Spends the fountain for this
 -- player. Returns "ok" | "done" | "invalid".
 -- DungeonNetwork.DrinkFromFountain handler (was a client-callable method).
@@ -1071,7 +1125,10 @@ function EventService._onDrinkFromFountain(
 	player: Player,
 	fountainModel: Instance?
 ): string
-	if not EventService:_validate(player, fountainModel, "HealingFountain") then
+	local entry = fountainModel and EventService._eventModels[fountainModel]
+	local healTable = entry and HEAL_BY_KIND[entry.kind]
+	local healFraction = healTable and byLayer(healTable)
+	if not entry or not healFraction or not EventService:_validate(player, fountainModel, entry.kind) then
 		return "invalid"
 	end
 
@@ -1085,27 +1142,32 @@ function EventService._onDrinkFromFountain(
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if humanoid and humanoid.Health > 0 then
-		PlayerStatsService:ApplyHealing(player, humanoid.MaxHealth * FOUNTAIN_HEAL_FRACTION)
+		PlayerStatsService:ApplyHealing(player, humanoid.MaxHealth * healFraction)
 	end
 	return "ok"
 end
 
 -- The coins a fountain's Pray drops this run, before the pickup's own
--- multipliers: FOUNTAIN_PRAY_COIN_SHARE of the difficulty's average run
--- coins. At least 1.
+-- multipliers: this layer's FOUNTAIN_PRAY_COIN_SHARE_BY_LAYER of the
+-- difficulty's average run coins. At least 1.
 function EventService._fountainPrayCoins(_self: typeof(EventService)): number
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	local tier = if dungeonService then dungeonService:GetDifficultyScale() else nil
 	local runCoins = if tier then DifficultyData.RunCoins(tier) else 0
-	return math.max(math.round(runCoins * FOUNTAIN_PRAY_COIN_SHARE), 1)
+	return math.max(math.round(runCoins * byLayer(FOUNTAIN_PRAY_COIN_SHARE_BY_LAYER)), 1)
 end
 
--- Pray: the fountain's coins (see FOUNTAIN_PRAY_COIN_SHARE) burst out as
+-- Pray: the fountain's coins (see _fountainPrayCoins) burst out as
 -- pickups owned by `player` alone. Spends the fountain for this player.
 -- Returns "ok" | "done" | "invalid". DungeonNetwork.PrayAtFountain
 -- handler.
 function EventService._onPrayAtFountain(self: typeof(EventService), player: Player, fountainModel: Instance?): string
-	if not EventService:_validate(player, fountainModel, "HealingFountain") then
+	-- The Blessing Shrine's coins option too (2026-12-15).
+	local entry = fountainModel and EventService._eventModels[fountainModel]
+	if not entry or HEAL_BY_KIND[entry.kind] == nil then
+		return "invalid"
+	end
+	if not EventService:_validate(player, fountainModel, entry.kind) then
 		return "invalid"
 	end
 

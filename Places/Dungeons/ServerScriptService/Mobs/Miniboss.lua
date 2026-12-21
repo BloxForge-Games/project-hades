@@ -10,8 +10,8 @@
 	     by overriding the _afterAttack seam.
 
 	  2. No-ragdoll death. Minibosses don't collapse on death — they stay
-	     upright, play a death animation (placeholder print until the asset
-	     exists), and the existing _scheduleDespawn fade removes the body on
+	     upright, play their death animation (MobData deathAnimation, when
+	     they have one), and the existing _scheduleDespawn fade removes the body on
 	     the spot. The death knockback + killer-directed impulse are
 	     suppressed so the upright body doesn't slide.
 
@@ -25,6 +25,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local MobBase = require(script.Parent.MobBase)
+local MobService = require(ServerScriptService.Services.MobService)
 local CombatNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Combat)
 local MobFadeData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MobFadeData)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
@@ -62,8 +63,20 @@ function Miniboss:_ragdollOnDeath(): boolean
 end
 
 function Miniboss:_onDeathAnimation()
-	-- TODO: load + play the miniboss/boss death animation track here.
-	-- Placeholder until the animation asset exists.
+	-- MobData `deathAnimation` (2026-12-16, the bosses' own): played where
+	-- he falls and held on its last frame until the fade takes him.
+	local death = (self._data :: any).deathAnimation
+	if death then
+		local track = MobService:PlayMobMove(self._model, { animation = death })
+		if track then
+			local seconds = if track.Length > 0 then track.Length else 3
+			GameClock.Delay(math.max(seconds - 0.05, 0), function()
+				if track.IsPlaying then
+					track:AdjustSpeed(0)
+				end
+			end)
+		end
+	end
 	GameClock.Wait(7)
 
 	self._model.PrimaryPart.Anchored = true

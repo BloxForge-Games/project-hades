@@ -38,6 +38,7 @@ local FogOfWarService = require(ServerScriptService.Services.FogOfWarService)
 local UserNotificationService = require(ServerScriptService.Submodules.Core.Source.Services.UserNotificationService)
 local DungeonNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Dungeon)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local Constants = require(ReplicatedStorage.Submodules.Core.Shared.Data.Constants)
 
 -- The room-clear slow motion (TimeScaleService): a quarter speed for
 -- 0.35 s, then 0.25 s back to normal, about 0.65 s in all (2026-11-19:
@@ -669,10 +670,12 @@ function GateService._startGateCycle(
 			end)
 		end
 	end
+	-- The public play-test drops no relic machine (Constants.PLAYTEST_NO_RELICS),
+	-- so nobody has a relic to wait for: the classic hold ends at once.
 	local isPlayerDone = if countdownOverride and countdownOverride.isDone
 		then countdownOverride.isDone
 		else function(player: Player)
-			return chosen[player.UserId] == true
+			return Constants.PLAYTEST_NO_RELICS or chosen[player.UserId] == true
 		end
 
 	local held = self:_runGateHold(gate, dungeon, {
@@ -1097,7 +1100,9 @@ function GateService.OpenSegmentGate(
 				titleTextColor3 = NotificationColors.Success,
 				titleTextTransparency = 0,
 
-				text = "Enemies defeated, choose a relic!",
+				text = if Constants.PLAYTEST_NO_RELICS
+					then "Enemies defeated, the way is open!"
+					else "Enemies defeated, choose a relic!",
 				textFont = Enum.Font.SourceSansBold,
 				textColor3 = Color3.fromRGB(255, 255, 255),
 				textTransparency = 0,
@@ -1190,6 +1195,16 @@ function GateService._markApproachGatePassed(self: typeof(GateService), arenaRoo
 	end
 	local previous = dungeon.rooms[arenaRoom.id - 1]
 	local gate = previous and previous.model and previous.model:FindFirstChild(EXIT_GATE_NAME)
+	if gate and gate:IsA("BasePart") and self:GetGateState(gate) == nil then
+		self:_setGateState(gate, "passed")
+	end
+end
+
+-- A boss room's ExitGate on a floor the party can descend from
+-- (2026-12-15, the user's call): the way on is the Descend pad, not the
+-- gate, so its chains go. Stamped "passed", the approach gate's fade cue.
+function GateService.MarkBossGatePassed(self: typeof(GateService), bossRoom: Room?)
+	local gate = bossRoom and bossRoom.model and bossRoom.model:FindFirstChild(EXIT_GATE_NAME)
 	if gate and gate:IsA("BasePart") and self:GetGateState(gate) == nil then
 		self:_setGateState(gate, "passed")
 	end

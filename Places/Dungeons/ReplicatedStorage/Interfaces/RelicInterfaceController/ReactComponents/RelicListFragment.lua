@@ -6,17 +6,20 @@ local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.Dif
 local RelicEntryContainer = require(script.Parent.RelicEntryContainer)
 local getItemImageId = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.getItemImageId)
 
--- THE TRAY IS A GRID, TWO ACROSS AND FOUR DOWN (2026-12-04, the user's
--- call, with the cap going to 5 / 6 / 7 / 8; one column of seven before).
--- It holds the most any tier opens (DifficultyData.MaxRelicSlots, eight),
--- COLUMN_SIZE boxes down each column. Boxes are filled ACROSS, row by
+-- THE TRAY IS A GRID, TWO ACROSS AND FOUR DOWN (2026-12-15: the relic
+-- cap and the bag are 4 / 6 / 8 by floor; three down for a cap of six on
+-- 2026-12-14, four down for the 5-8 tier caps from 2026-12-04, one column
+-- of seven before). It holds the most either tab opens (MaxRelicSlots /
+-- MaxBagSlots, eight), COLUMN_SIZE boxes down
+-- each column. Boxes are filled ACROSS, row by
 -- row: owned relics in pickup order, then EMPTY boxes up to the run's cap
 -- (props.relicSlots, the Player's RelicSlots attribute), then LOCKED
 -- boxes to the grid's end, so a locked box reads as a thing a harder tier
 -- opens. A relic past a full grid (a debug grant only) opens another
 -- column, drawn whole.
 local COLUMN_SIZE = 4
-local MIN_COLUMNS = math.max(math.ceil(DifficultyData.MaxRelicSlots / COLUMN_SIZE), 1)
+local MIN_COLUMNS =
+	math.max(math.ceil(math.max(DifficultyData.MaxRelicSlots, DifficultyData.MaxBagSlots) / COLUMN_SIZE), 1)
 
 -- One box's side and the gap between boxes, as shares of the SCREEN'S
 -- HEIGHT, down a column and across a row alike, so the grid is square.
@@ -94,6 +97,16 @@ local function columnsFor(relicData: any): number
 	return math.max(MIN_COLUMNS, math.ceil(owned / COLUMN_SIZE))
 end
 
+-- A LOCKED box's click (2026-12-15, the user's call, as before
+-- 2026-12-14): it selects the box so the card says why it is locked, and
+-- unselects it when it is already selected. `kind` is "Relics" or "Bag".
+local function lockedClick(kind: string, selected: { [any]: any }?, setSelected: (any) -> ())
+	return function(data: { [any]: any })
+		local same = selected ~= nil and selected.locked == true and selected.slotIndex == data.slotIndex
+		setSelected(if same then nil else { locked = true, slotIndex = data.slotIndex, kind = kind })
+	end
+end
+
 -- Draws the tray's columns, left to right; the boxes fill ACROSS (box 2
 -- is beside box 1, box 3 under it): owned relics in pickup order,
 -- then EMPTY boxes up to the cap, then LOCKED ones. props.columnWidth is
@@ -107,7 +120,7 @@ local function RelicListFragment(props: any)
 	-- description card retracts); any other box selects.
 	local setSelectedRelic = props.setSelectedRelic
 	local function toggleSelected(selectedData: { [any]: any })
-		local same = selectedRelic ~= nil and selectedRelic.name == selectedData.name
+		local same = selectedRelic ~= nil and selectedRelic.locked ~= true and selectedRelic.name == selectedData.name
 		setSelectedRelic(if same then nil else selectedData)
 	end
 
@@ -135,9 +148,17 @@ local function RelicListFragment(props: any)
 	while #boxes < relicSlots do
 		table.insert(boxes, { relicName = "", count = 0 })
 	end
-	-- LOCKED boxes past it: the padlock, inert too (no click handler).
+	-- LOCKED boxes past it: the padlock; a click says why (lockedClick).
+	local onLocked = lockedClick("Relics", selectedRelic, setSelectedRelic)
 	while #boxes < columns * COLUMN_SIZE do
-		table.insert(boxes, { relicName = "", count = 0, locked = true, slotIndex = #boxes + 1 })
+		table.insert(boxes, {
+			relicName = "",
+			count = 0,
+			locked = true,
+			slotIndex = #boxes + 1,
+			selectedRelic = selectedRelic,
+			onClick = onLocked,
+		})
 	end
 
 	return columnsOf(boxes, columns, props.columnWidth or 0)
@@ -145,7 +166,7 @@ end
 
 -- THE BAG TAB (2026-12-08): the Run Bag's gear in the same grid, `bagSize`
 -- open boxes (the carried pieces in pickup order, then empty ones; the
--- run's tier sets it), then LOCKED boxes up to the grid's 8, as the
+-- run's floor sets it), then LOCKED boxes to the grid's end, as the
 -- relics do. props.bagItems are the escrow entries
 -- ({ gearType, armorSlot?, item }); a box's selection is
 -- { name = uuid, count = 1, gear = entry }.
@@ -173,8 +194,16 @@ local function BagListFragment(props: any)
 	while #boxes < open do
 		table.insert(boxes, { relicName = "", count = 0 })
 	end
+	local onLocked = lockedClick("Bag", selected, setSelected)
 	while #boxes < total do
-		table.insert(boxes, { relicName = "", count = 0, locked = true, slotIndex = #boxes + 1 })
+		table.insert(boxes, {
+			relicName = "",
+			count = 0,
+			locked = true,
+			slotIndex = #boxes + 1,
+			selectedRelic = selected,
+			onClick = onLocked,
+		})
 	end
 	return columnsOf(boxes, MIN_COLUMNS, props.columnWidth or 0)
 end

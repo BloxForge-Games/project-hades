@@ -126,6 +126,9 @@ local EventController = {
 	-- The coins the active fountain's Pray pays (its PrayCoins attribute,
 	-- stamped by EventService), read by the graph's option text.
 	FountainPrayCoins = 0,
+	-- The percent of Maximum Health its heal restores (HealPercent, also
+	-- stamped by EventService; it grows with the layer).
+	FountainHealPercent = 0,
 	-- "Spirit" | "Power" | "Fortune" | nil -- the Greater Blessing latched
 	-- THIS conversation; the server call fires at the choice, like the
 	-- fountain. GreaterShrineSpent mirrors FountainSpent.
@@ -208,6 +211,8 @@ local VITALS_EVENT_GRAPHS = {
 	SwordStone = true,
 	CursedShrine = true,
 	HealingFountain = true,
+	-- The Start room's heal (2026-12-15; rides the fountain's flags).
+	BlessingShrine = true,
 }
 
 -- The Sword / Shrine opening beat, called from each graph's first
@@ -363,6 +368,8 @@ function EventController.BeginFountainDialogue(self: typeof(EventController))
 	end
 	local prayCoins = model:GetAttribute("PrayCoins")
 	self.FountainPrayCoins = if type(prayCoins) == "number" then prayCoins else 0
+	local healPercent = model:GetAttribute("HealPercent")
+	self.FountainHealPercent = if type(healPercent) == "number" then healPercent else 0
 	local ok, spent = pcall(function()
 		return DungeonNetwork.IsFountainSpent.Invoke(model)
 	end)
@@ -1022,7 +1029,10 @@ function EventController.Start(self: typeof(EventController))
 				end
 			end
 		end
-		if graph == "SwordStone" or graph == "CursedShrine" or graph == "HealingFountain" then
+		-- The Blessing Shrine (2026-12-15) is the fountain's twin: same
+		-- flags, same consume rule.
+		local fountainLike = graph == "HealingFountain" or graph == "BlessingShrine"
+		if graph == "SwordStone" or graph == "CursedShrine" or fountainLike then
 			task.spawn(function()
 				pcall(function()
 					DungeonNetwork.MarkEventInteracted.Fire(model)
@@ -1040,7 +1050,12 @@ function EventController.Start(self: typeof(EventController))
 			-- actually made (or the fountain was already spent — a revisit
 			-- that played the "waters lie still" line darkens it too). A
 			-- walk-away can come back and drink later.
-			local consume = graph ~= "HealingFountain" or fountainChoice ~= nil or fountainSpent
+			local consume = not fountainLike or fountainChoice ~= nil or fountainSpent
+			-- The Blessing Shrine's light goes out once used (2026-12-15, the
+			-- user's call), on this client only, as the Greater Shrine's does.
+			if model and graph == "BlessingShrine" and consume then
+				self:_dimGreaterShrine(model)
+			end
 			if model and consume then
 				-- EVERY prompt under the model, not just the first found:
 				-- a model authored with more than one ProximityPrompt would

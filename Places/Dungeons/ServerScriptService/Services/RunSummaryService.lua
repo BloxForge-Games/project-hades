@@ -234,16 +234,18 @@ function RunSummaryService._progress(
 	if dungeonId then
 		local row = DungeonData[dungeonId]
 		local name = if row and row.displayName then row.displayName else dungeonId
-		-- Difficulties: the queue's rule (the next rank after your clears,
-		-- under your Level's gate).
+		-- Difficulties: the queue's rule (your clears OR your Level,
+		-- dungeonProgress.getPlayableRank, 2026-12-15).
 		local function playable(level_: number, progress: any): number
-			local unlocked = dungeonProgress.getHighestUnlockedRank(progress, dungeonId)
-			return math.min(unlocked, DifficultyData.HighestRankForPlayerLevel(level_))
+			return dungeonProgress.getPlayableRank(progress, dungeonId, level_)
 		end
 		local was = playable(snapshot.level, snapshot.dungeonProgress)
 		local now = playable(level, profile.DungeonProgress)
 		for rank = was + 1, now do
-			table.insert(unlocks, string.format("%s unlocked in %s", DifficultyData.FromRank(rank), name))
+			table.insert(
+				unlocks,
+				string.format("%s unlocked in %s", DifficultyData.DisplayName(DifficultyData.FromRank(rank)), name)
+			)
 		end
 		-- The gear chest (Valencia's) rolls at your best clear there.
 		local tierWas = GearChestData.TierFor(before, dungeonId)

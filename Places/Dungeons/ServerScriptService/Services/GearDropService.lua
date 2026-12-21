@@ -278,7 +278,16 @@ function GearDropService._rollGearLevel(self: typeof(GearDropService)): number
 	if not range or not range.min or not range.max then
 		return DEFAULT_GEAR_LEVEL
 	end
-	return math.random(range.min, range.max)
+	-- BY FLOOR (2026-12-15, with the 10-level bands): floor f of n rolls in
+	-- the f-th slice of the range (Easy 1-10: 1-4, 4-7, 7-10), so a fresh
+	-- player's first floor drops gear they can wear.
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	local floors = if dungeonService then math.max(dungeonService:GetFloorCount(), 1) else 1
+	local floor = if dungeonService then math.clamp(dungeonService:GetFloor(), 1, floors) else 1
+	local span = range.max - range.min
+	local low = range.min + math.floor(span * (floor - 1) / floors + 0.5)
+	local high = range.min + math.floor(span * floor / floors + 0.5)
+	return math.random(low, math.max(low, high))
 end
 
 -- Default config for ad-hoc test calls or chest-style drops that aren't
@@ -1115,12 +1124,16 @@ function GearDropService.DropGear(
 	-- call time: DungeonService is a consumer of this service.
 	-- The Miniboss chest likewise (minibossGearPieces, 2026-12-13).
 	-- Since 2026-12-14 (the extraction run) the floor BOSS pays by FLOOR,
-	-- 1 / 2 / 3 on every tier (DifficultyData.BossGearPiecesFor).
+	-- 1 / 2 / 3 on every tier, at least 2 on the run's last floor
+	-- (DifficultyData.BossGearPiecesFor).
 	if enemyType == EnemyTypes.Boss or enemyType == EnemyTypes.Miniboss then
 		local dungeonService = Blitz.OptionalService("DungeonService")
 		local tier = dungeonService and dungeonService:GetDifficultyScale()
 		local pieces = if enemyType == EnemyTypes.Boss
-			then DifficultyData.BossGearPiecesFor(dungeonService and dungeonService:GetFloor() or 1)
+			then DifficultyData.BossGearPiecesFor(
+				dungeonService and dungeonService:GetFloor() or 1,
+				dungeonService and dungeonService:GetFloorCount() or 1
+			)
 			else tier and tier.minibossGearPieces
 		if typeof(pieces) == "number" and pieces > 0 then
 			dropCount = pieces
