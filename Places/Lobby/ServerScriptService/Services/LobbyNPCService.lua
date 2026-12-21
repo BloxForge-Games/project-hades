@@ -40,16 +40,51 @@ local DIALOGUE_GRAPH_ATTRIBUTE = "DialogueGraph"
 -- Lower-cased keyword in the model name -> DialogueRegistry module name.
 -- First match in order wins.
 local GRAPH_BY_KEYWORD: { { keyword: string, graph: string } } = {
-	{ keyword = "valencia", graph = "LobbyGearMerchant" },
-	{ keyword = "warlic", graph = "LobbyArcaneTrainer" },
-	{ keyword = "twig", graph = "LobbyMerchant" },
+	-- First names first (2026-12-20): job words are shared (two Mages).
+	-- Module names are kept stable through renames.
 	{ keyword = "yulgar", graph = "LobbyBlacksmith" },
-	{ keyword = "bandit", graph = "LobbyGearMerchant" },
+	{ keyword = "valencia", graph = "LobbyMerchant" },
+	{ keyword = "twig", graph = "LobbyGearMerchant" },
+	{ keyword = "warlic", graph = "LobbyArcaneTrainer" },
+	-- "twig" holds "rhubarb": Twig is ambient, checked before this list.
+	{ keyword = "rhubarb", graph = "LobbyFisherman" },
+	{ keyword = "robina", graph = "LobbyHerbalist" },
+	{ keyword = "artix", graph = "LobbyAdventurer" },
+	{ keyword = "alina", graph = "LobbyPriest" },
+	{ keyword = "aria", graph = "LobbyApprentice" },
+	{ keyword = "galanoth", graph = "LobbyWarrior" },
+	{ keyword = "dage", graph = "LobbyBlademaster" },
+	-- Xan (2026-12-20, was Cysero, who is kept for the Wizard Tower).
+	{ keyword = "xan", graph = "LobbySorcerer" },
+	-- Zhoom (2026-12-20): talkable since he moved to the training yard.
+	{ keyword = "zhoom", graph = "LobbyRanger" },
+	-- Tomix (2026-12-21): talkable on the west bench; Jaania still barks.
+	{ keyword = "tomix", graph = "LobbyTinkerer" },
+	-- Role fallbacks, for a renamed rig.
+	{ keyword = "salesman", graph = "LobbyGearMerchant" },
 	{ keyword = "arcane", graph = "LobbyArcaneTrainer" },
 	{ keyword = "scavenger", graph = "LobbyMerchant" },
-	{ keyword = "merchant", graph = "LobbyMerchant" },
 	{ keyword = "blacksmith", graph = "LobbyBlacksmith" },
 }
+
+-- Ambient town folk (2026-12-20): Hans and Twilly (bakers) and Zorbak
+-- (carter) in the dining yard only bark (LobbyNpcBarkController). No dialogue and no prompt, but they
+-- are still walk-through like every NPC.
+-- 2026-12-20: Beleen, Zhoom and Ash ("squire": "ash" alone would match
+-- inside other names) sit at the dining tables, bark only.
+-- Tomix and Jaania (2026-12-20): the couple on the west bench (Tomix
+-- talkable since 2026-12-21, see GRAPH_BY_KEYWORD).
+local AMBIENT_KEYWORDS = { "villager", "hans", "zorbak", "twilly", "beleen", "squire", "jaania" }
+
+local function isAmbient(name: string): boolean
+	local lowered = string.lower(name)
+	for _, keyword in AMBIENT_KEYWORDS do
+		if string.find(lowered, keyword, 1, true) then
+			return true
+		end
+	end
+	return false
+end
 
 local function graphForName(name: string): string?
 	local lowered = string.lower(name)
@@ -65,7 +100,10 @@ end
 -- prompt UI the Dungeons chests use lives in that place file, not here.
 -- Flip to Custom (with Style = "DefaultCustom") once the Lobby ships it.
 local PROMPT_ACTION_TEXT = "Talk"
-local PROMPT_MAX_DISTANCE = 8
+-- As the placed NPCs' prompts (2026-12-20): 9 studs, and the custom
+-- renderer's plain card (StarterPlayerScripts.CustomProximityPrompts).
+local PROMPT_MAX_DISTANCE = 9
+local PROMPT_CUSTOM_STYLE = "DefaultCustom"
 
 --[ Service ]--
 
@@ -92,7 +130,8 @@ local function ensurePrompt(model: Model): ProximityPrompt?
 	prompt.KeyboardKeyCode = Enum.KeyCode.F
 	prompt.Exclusivity = Enum.ProximityPromptExclusivity.OnePerButton
 	prompt.HoldDuration = 0
-	prompt.Style = Enum.ProximityPromptStyle.Default
+	prompt.Style = Enum.ProximityPromptStyle.Custom
+	prompt:SetAttribute("Style", PROMPT_CUSTOM_STYLE)
 	prompt.RequiresLineOfSight = false
 	prompt.MaxActivationDistance = PROMPT_MAX_DISTANCE
 	prompt.Parent = primary
@@ -103,8 +142,9 @@ function LobbyNPCService._wire(_self: typeof(LobbyNPCService), model: Instance)
 	if not model:IsA("Model") then
 		return
 	end
-	local graphName = graphForName(model.Name)
-	if not graphName then
+	local ambient = isAmbient(model.Name)
+	local graphName = if ambient then nil else graphForName(model.Name)
+	if not graphName and not ambient then
 		warn(
 			("[LobbyNPCService] No dialogue graph for NPC '%s' -- add a keyword to GRAPH_BY_KEYWORD"):format(model.Name)
 		)
@@ -118,8 +158,10 @@ function LobbyNPCService._wire(_self: typeof(LobbyNPCService), model: Instance)
 			model.PrimaryPart = root
 		end
 	end
-	model:SetAttribute(DIALOGUE_GRAPH_ATTRIBUTE, graphName)
-	ensurePrompt(model)
+	if graphName then
+		model:SetAttribute(DIALOGUE_GRAPH_ATTRIBUTE, graphName)
+		ensurePrompt(model)
+	end
 	-- Walk-through (2026-11-07): players pass through an NPC instead of
 	-- bumping it, and a swing's lunge stops short of it (LungeBlocker).
 	for _, descendant in model:GetDescendants() do
@@ -131,7 +173,9 @@ function LobbyNPCService._wire(_self: typeof(LobbyNPCService), model: Instance)
 	end
 	CollectionService:AddTag(model, TagList.LungeBlocker)
 	-- The tag last: the NPC component reads the prompt on Construct.
-	CollectionService:AddTag(model, TagList.NPC)
+	if graphName then
+		CollectionService:AddTag(model, TagList.NPC)
+	end
 end
 
 --[ Lifecycle ]--

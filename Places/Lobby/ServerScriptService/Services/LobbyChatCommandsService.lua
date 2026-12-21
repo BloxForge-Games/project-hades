@@ -160,18 +160,18 @@ GEAR_KINDS.dagger = GEAR_KINDS.daggers
 -- /guide: what an NPC does -> a word in its model name (the same words
 -- LobbyNPCService wires its dialogue by).
 local GUIDE_ALIASES: { [string]: { string } } = {
-	shop = { "twig", "scavenger", "merchant" },
-	merchant = { "twig", "scavenger", "merchant" },
-	sell = { "twig", "scavenger", "merchant" },
-	forge = { "yulgar", "blacksmith" },
-	blacksmith = { "yulgar", "blacksmith" },
-	upgrade = { "yulgar", "blacksmith" },
-	chest = { "valencia", "bandit" },
-	chests = { "valencia", "bandit" },
-	gear = { "valencia", "bandit" },
-	arcane = { "warlic", "arcane", "wizard" },
-	spells = { "warlic", "arcane", "wizard" },
-	wizard = { "warlic", "arcane", "wizard" },
+	shop = { "scavenger", "merchant" },
+	merchant = { "scavenger", "merchant" },
+	sell = { "scavenger", "merchant" },
+	forge = { "blacksmith" },
+	blacksmith = { "blacksmith" },
+	upgrade = { "blacksmith" },
+	chest = { "twig", "salesman" },
+	chests = { "twig", "salesman" },
+	gear = { "twig", "salesman" },
+	arcane = { "warlic", "arcane" },
+	spells = { "warlic", "arcane" },
+	wizard = { "warlic", "arcane" },
 }
 
 local function hubNpcs(): { Instance }
@@ -625,7 +625,7 @@ COMMANDS = {
 	},
 	gearchest = {
 		usage = "/gearchest [dungeon] [rarity]",
-		description = "Opens one of Valencia's gear chests for free and plays its roulette, the rolled lines on the result card (Runegrove and the chest's odds unless named; pity untouched). Any word order: /gearchest leg.",
+		description = "Opens one of Twig's gear chests for free and plays its roulette, the rolled lines on the result card (Runegrove and the chest's odds unless named; pity untouched). Any word order: /gearchest leg.",
 		handler = function(player: Player, args: { string }): string?
 			local dungeonId = DungeonIds.Runegrove
 			local rarity: string? = nil

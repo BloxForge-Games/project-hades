@@ -271,11 +271,14 @@ end
 -- relic multiplier on top, never under 1.
 -- Corrosion (2026-11-01): the applier's summed Status Damage enchantment
 -- stat multiplies every tick (PlayerStatsService, both weapons adding).
+-- The skill tree's Venom nodes (StatusDamage, 2026-12-16) add to it.
 local function statusDamageMultiplier(player: Player?): number
 	if not player then
 		return 1
 	end
-	return 1 + PlayerStatsService:GetEnchantmentStat(player, "StatusDamage")
+	return 1
+		+ PlayerStatsService:GetEnchantmentStat(player, "StatusDamage")
+		+ PlayerStatsService:GetGearStat(player, "StatusDamage")
 end
 
 local function tickDamageOf(record: StatusRecord): number

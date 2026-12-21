@@ -45,19 +45,25 @@ local LobbyNpcBarkController = {
 local IGNORE_INSTANCES_NAME = "IgnoreInstances"
 local NPC_FOLDER_NAME = "NPCs"
 
-local GREET_STUDS = 20
+-- Ranges raised 35% (2026-12-20): 20 / 21 / 45 and an 80-stud bubble.
+local GREET_STUDS = 27
 -- The player must step this far away before the NPC can greet again.
-local GREET_RESET_STUDS = 21
+local GREET_RESET_STUDS = 28
 local GREET_CHANCE = 0.6
+-- Bark-only town folk (2026-12-20: no DialogueGraph, so no talk prompt)
+-- have nothing else to say, so they always greet and get this many
+-- tickets in the idle draw against a talkable NPC's one.
+local AMBIENT_GREET_CHANCE = 1
+local AMBIENT_IDLE_WEIGHT = 3
 local GREET_COOLDOWN_SECONDS = 25
-local IDLE_STUDS = 45
+local IDLE_STUDS = 61
 local IDLE_MIN_SECONDS = 15
 local IDLE_MAX_SECONDS = 25
 local MIN_GAP_SECONDS = 10
 -- How often the approach check runs.
 local CHECK_SECONDS = 0.5
 
-local BUBBLE_STYLE = { studsAbove = 1.2, textSize = 13, nameSize = 11, maxWidth = 200 }
+local BUBBLE_STYLE = { studsAbove = 1.2, textSize = 13, nameSize = 11, maxWidth = 200, maxDistance = 108 }
 -- The Spirit Companion's bubble (SpiritCompanionHubController): she always
 -- wins -- while it shows, no NPC speaks and any bark is cleared, since two
 -- on-top billboards have no draw order between them.
@@ -124,7 +130,7 @@ local function secondsFor(line: string): number
 	return lines.MinBubbleSeconds + (lines.MaxBubbleSeconds - lines.MinBubbleSeconds) * alpha
 end
 
-local function say(speaker: Speaker, pool: "greet" | "idle"): boolean
+local function say(speaker: Speaker, pool: "greet" | "idle" | "ouch"): boolean
 	local head = speaker.model:FindFirstChild("Head")
 	if not head or not head:IsA("BasePart") then
 		return false
@@ -145,6 +151,10 @@ local function say(speaker: Speaker, pool: "greet" | "idle"): boolean
 		BUBBLE_STYLE
 	)
 	return true
+end
+
+local function isAmbient(speaker: Speaker): boolean
+	return speaker.model:GetAttribute("DialogueGraph") == nil
 end
 
 local function distanceTo(speaker: Speaker, position: Vector3): number
@@ -171,7 +181,7 @@ local function check()
 			speaker.near = true
 			if
 				now - speaker.lastGreetAt >= GREET_COOLDOWN_SECONDS
-				and math.random() < GREET_CHANCE
+				and math.random() < (if isAmbient(speaker) then AMBIENT_GREET_CHANCE else GREET_CHANCE)
 				and canSpeak()
 				and say(speaker, "greet")
 			then
@@ -188,7 +198,9 @@ local function check()
 			local inRange = {}
 			for _, speaker in speakers do
 				if distanceTo(speaker, position) <= IDLE_STUDS then
-					table.insert(inRange, speaker)
+					for _ = 1, if isAmbient(speaker) then AMBIENT_IDLE_WEIGHT else 1 do
+						table.insert(inRange, speaker)
+					end
 				end
 			end
 			if #inRange > 0 then
@@ -224,6 +236,27 @@ local function track(model: Model)
 		end
 	end
 	table.insert(speakers, { model = model, voice = voice, near = false, lastGreetAt = -math.huge })
+end
+
+--[ Public ]--
+
+-- `model` was just swung at or shot at (LobbyNpcFlinchController): it
+-- yelps a line from its "ouch" pool at once, on every hit (2026-12-20),
+-- replacing whatever it was saying and past the usual gap between lines.
+-- The Spirit Companion gives way to it. Quiet only while the player is in
+-- a conversation.
+function LobbyNpcBarkController.Yelp(_self: typeof(LobbyNpcBarkController), model: Model)
+	local character = Players.LocalPlayer.Character
+	if character and character:GetAttribute(Attributes.TalkingToNPC) == true then
+		return
+	end
+	ChatBubbleController:Hide(COMPANION_BUBBLE_KEY)
+	for _, speaker in speakers do
+		if speaker.model == model then
+			say(speaker, "ouch")
+			return
+		end
+	end
 end
 
 --[ Lifecycle ]--

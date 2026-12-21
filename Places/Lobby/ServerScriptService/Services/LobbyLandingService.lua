@@ -8,15 +8,20 @@
 	bookkeeping (no dungeon gate, no exited/dead checks, no starter machine).
 
 	  1. PlayerEventService.OnPlayerAdded (this player's client finished
-	     preloading and called SetupCharacter) -> land them.
+	     preloading and called SetupCharacter) -> land them, on one of the
+	     LobbySpawnPoint parts (2026-12-19: four round the fountain; the
+	     least recently used one, ties broken at random).
 	  2. Prime the LandingAnimation so every client fetches the asset during
 	     the start delay.
 	  3. Freeze the character in the animation's first frame (+25 studs)
 	     while still at the staging spawn, let it replicate, then set the
-	     HRP CFrame onto LobbySpawnPoint (party fanned out sideways).
+	     HRP CFrame onto the spawn point (scattered a little sideways).
 	  4. OnLandingStart (to the player): their LobbyLandingController drops the
 	     loading screen and locks controls. The track resumes and the body
-	     falls to the ground.
+	     falls to the ground; Attributes.LandingFadeStart marks that moment,
+	     and every client fades the character in from it
+	     (LobbyLandingFadeController). Until then it is invisible, so nobody
+	     sees it snap in frozen in the air.
 	  5. OnLandingImpact (broadcast): dust + landing sound at the player.
 	  6. OnLandingEnd (to the player): controls restored.
 
@@ -40,11 +45,14 @@ local ScreenSweepData = require(ReplicatedStorage.Submodules.Core.Shared.Data.Sc
 
 --[ Constants ]--
 
--- Where players land: a Part under workspace.IgnoreInstances. Its CFrame is
--- used as-is (position + facing), so point its LookVector the way players
--- should face when they touch down.
+-- Where players land: every Part named LobbySpawnPoint directly under
+-- workspace.IgnoreInstances. Its CFrame is used as-is (position + facing),
+-- so point its LookVector the way players should face when they touch down.
 local IGNORE_INSTANCES_NAME = "IgnoreInstances"
 local SPAWN_POINT_NAME = "LobbySpawnPoint"
+-- Sideways scatter (studs, either way) so two players sent to the same
+-- point a moment apart do not land inside each other.
+local LANDING_JITTER_STUDS = 2
 
 -- Same values as DungeonService's join landing.
 local LANDING_START_DELAY = 0 -- armor / weapons finish welding before the pose
@@ -59,8 +67,21 @@ local LANDING_DURATION = 1.7
 -- under the tiles.
 local LANDING_DROP_AFTER_REVEAL_SECONDS = 0.35
 local JOIN_DROP_DELAY_SECONDS = ScreenSweepData.JoinRevealSeconds + LANDING_DROP_AFTER_REVEAL_SECONDS
-local LANDING_SPREAD_STUDS = 5
 local LANDING_HOLD_TOLERANCE_STUDS = 2 -- see _holdLandingPosition
+
+-- The isometric corner every client's camera faces in the hub (2026-12-19,
+-- the new town): 2 = the default corner turned twice (Q Q), see
+-- IsometricCamera.SetRotationCorner. Set on workspace (Attributes.CameraCorner)
+-- at boot; IsometricCameraController reads it.
+local LOBBY_CAMERA_CORNER = 2
+
+--[ Helpers ]--
+
+-- Ends the landing for every client: hidden dressing back, fade over.
+local function clearLanding(character: Model)
+	character:SetAttribute(Attributes.Landing, nil)
+	character:SetAttribute(Attributes.LandingFadeStart, nil)
+end
 
 --[ Service ]--
 
@@ -70,13 +91,32 @@ local LobbyLandingService = {
 }
 
 LobbyLandingService._landed = {} -- [Player]: true -- landed once this join
+-- [spawn point] = os.clock() it was last handed out.
+LobbyLandingService._spawnLastUsed = {} :: { [BasePart]: number }
 
 --[ Private Functions ]--
 
-function LobbyLandingService._getSpawnPoint(_self: typeof(LobbyLandingService)): BasePart?
+-- The spawn point for the next landing: the least recently used one,
+-- ties (every point unused at first) broken at random.
+function LobbyLandingService._getSpawnPoint(self: typeof(LobbyLandingService)): BasePart?
 	local ignoreInstances = workspace:FindFirstChild(IGNORE_INSTANCES_NAME)
-	local spawnPoint = ignoreInstances and ignoreInstances:FindFirstChild(SPAWN_POINT_NAME)
-	if not spawnPoint or not spawnPoint:IsA("BasePart") then
+	local candidates: { BasePart } = {}
+	local oldest = math.huge
+	if ignoreInstances then
+		for _, child in ignoreInstances:GetChildren() do
+			if child.Name == SPAWN_POINT_NAME and child:IsA("BasePart") then
+				local used = self._spawnLastUsed[child] or 0
+				if used < oldest then
+					oldest = used
+					table.clear(candidates)
+				end
+				if used == oldest then
+					table.insert(candidates, child)
+				end
+			end
+		end
+	end
+	if #candidates == 0 then
 		warn(
 			("[LobbyLandingService] workspace.%s.%s missing -- players stay at their spawn"):format(
 				IGNORE_INSTANCES_NAME,
@@ -85,6 +125,8 @@ function LobbyLandingService._getSpawnPoint(_self: typeof(LobbyLandingService)):
 		)
 		return nil
 	end
+	local spawnPoint = candidates[math.random(#candidates)]
+	self._spawnLastUsed[spawnPoint] = os.clock()
 	return spawnPoint
 end
 
@@ -95,15 +137,9 @@ function LobbyLandingService._teleportPlayerToSpawnPoint(self: typeof(LobbyLandi
 		return
 	end
 
-	local targetCFrame = spawnPoint.CFrame
-
-	-- Fan the party out sideways (in the spawn CFrame's own right axis) so
-	-- nobody lands inside anyone else: slot i of n sits at
-	-- (i - (n+1)/2) x LANDING_SPREAD_STUDS.
-	local players = Players:GetPlayers()
-	local slot = table.find(players, player) or 1
-	local lateral = (slot - (#players + 1) / 2) * LANDING_SPREAD_STUDS
-	targetCFrame = targetCFrame * CFrame.new(lateral, 0, 0)
+	-- A little sideways scatter, in the spawn CFrame's own right axis.
+	local lateral = (math.random() * 2 - 1) * LANDING_JITTER_STUDS
+	local targetCFrame = spawnPoint.CFrame * CFrame.new(lateral, 0, 0)
 
 	local character = player.Character
 	if not character then
@@ -281,7 +317,7 @@ function LobbyLandingService._runPlayerLanding(self: typeof(LobbyLandingService)
 		task.wait(LANDING_POSE_HOLD_SECONDS)
 		if not character.Parent or not hrp.Parent then
 			if character.Parent then
-				character:SetAttribute(Attributes.Landing, nil)
+				clearLanding(character)
 			end
 			return
 		end
@@ -293,12 +329,14 @@ function LobbyLandingService._runPlayerLanding(self: typeof(LobbyLandingService)
 		task.wait(JOIN_DROP_DELAY_SECONDS)
 		if not character.Parent or not hrp.Parent then
 			if character.Parent then
-				character:SetAttribute(Attributes.Landing, nil)
+				clearLanding(character)
 			end
 			return
 		end
 
-		-- Drop: resume the animation from the frozen pose down to the ground.
+		-- Drop: resume the animation from the frozen pose down to the ground,
+		-- and start every client's fade-in from this moment.
+		character:SetAttribute(Attributes.LandingFadeStart, workspace:GetServerTimeNow())
 		if landAnimationTrack then
 			landAnimationTrack:AdjustSpeed(LANDING_DROP_SPEED)
 		end
@@ -316,7 +354,7 @@ function LobbyLandingService._runPlayerLanding(self: typeof(LobbyLandingService)
 		-- End -- restore controls.
 		task.delay(LANDING_DURATION, function()
 			if character.Parent then
-				character:SetAttribute(Attributes.Landing, nil)
+				clearLanding(character)
 			end
 			DungeonNetwork.LandingEnd.Fire(player)
 		end)
@@ -326,6 +364,8 @@ end
 --[ Lifecycle ]--
 
 function LobbyLandingService.Start(self: typeof(LobbyLandingService))
+	workspace:SetAttribute(Attributes.CameraCorner, LOBBY_CAMERA_CORNER)
+
 	-- PlayerEventService.OnPlayerAdded fires AFTER this player's client
 	-- finishes preloading (PlayerEventController waits on OnPreloadComplete
 	-- before calling SetupCharacter) -- the same per-player "ready" cue
