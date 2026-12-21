@@ -388,6 +388,23 @@ function MobRenderController._buildRig(self: typeof(MobRenderController), entry:
 
 	local rig = template:Clone()
 	rig.Name = RIG_NAME
+	-- On the zombie rig in place of its old R6 model (MobData legacyRig,
+	-- 2026-12-19): recoloured so it reads as itself (as MobSpawnService
+	-- _dressClone does for the server's rigs).
+	local legacy = MobData[proxy.Name] :: any
+	legacy = legacy and legacy.legacyRig
+	if legacy and legacy.fallbackTint and template.Name == legacy.fallback and template.Name ~= legacy.templates[1] then
+		for _, part in rig:GetDescendants() do
+			if part:IsA("SurfaceAppearance") then
+				part:Destroy()
+			elseif part:IsA("MeshPart") then
+				part.TextureID = ""
+				part.Color = legacy.fallbackTint
+			elseif part:IsA("BasePart") and part.Transparency < 1 then
+				part.Color = legacy.fallbackTint
+			end
+		end
+	end
 	for _, tag in rig:GetTags() do
 		rig:RemoveTag(tag)
 	end

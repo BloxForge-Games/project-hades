@@ -7,7 +7,7 @@
 
 	  * GEAR -- RUN-BOUND AGAIN since 2026-12-08 (it banked at pickup from
 	    2026-10-31 until then). A picked-up piece goes into the player's
-	    RUN BAG, at most the tier's bagSlots of them; a pickup past that is
+	    RUN BAG, at most the floor's bag size (4 / 5 / 6); a pickup past that is
 	    refused ("Run bag full!") and the drop stays on the floor. The bag
 	    banks into the profile only on the walk-out through the exit portal
 	    (or a leave / death after the clear). A FULL DEATH (the revive bar
@@ -97,10 +97,10 @@ RunEscrowService._escrowProperty = RemoteProperty.Server({
 
 --[ Constants ]--
 
--- The Run Bag's size follows the run's tier since later on 2026-12-08
--- (DifficultyData.BagSlotsFor: 5 / 6 / 7 / 8, the relic cap's numbers; a
--- flat 8 and 5 earlier that day, 15 until 2026-10-31). Sent to the client
--- as the snapshot's `capacity`.
+-- The Run Bag's size follows the run's FLOOR since 2026-12-14
+-- (DifficultyData.BagSlotsFor: 4 / 5 / 6, the relic cap's numbers; by tier
+-- 5 / 6 / 7 / 8 from 2026-12-08, a flat 8 and 5 earlier that day, 15 until
+-- 2026-10-31). Sent to the client as the snapshot's `capacity`.
 -- The death spill's ring: each item lands in its own wedge round the body,
 -- between MIN and MAX studs out, with this much of the wedge as jitter.
 local DEATH_SPILL_MIN_RADIUS = 3
@@ -139,11 +139,12 @@ local function runIsCleared(): boolean
 	return dungeonService ~= nil and dungeonService:IsRunCleared() == true
 end
 
--- The Run Bag's size this run (the tier's; the default outside a run).
+-- The Run Bag's size on the run's current floor (floor 1's outside a run).
 local function bagSlots(): number
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	local run = dungeonService and dungeonService:GetRun()
-	return DifficultyData.BagSlotsFor(run and run.difficulty)
+	local floor = if run and dungeonService then dungeonService:GetFloor() else 1
+	return DifficultyData.BagSlotsFor(run and run.difficulty, floor)
 end
 
 function RunEscrowService._getOrCreate(self: typeof(RunEscrowService), player: Player)
@@ -633,9 +634,8 @@ function RunEscrowService.Start(self: typeof(RunEscrowService))
 		return self:_onDropItem(player, uuid)
 	end)
 
-	-- The bag's size follows the run's tier: re-send everyone's snapshot
-	-- once a floor is up, so the Bag tab shows the right capacity before
-	-- the first pickup.
+	-- The bag's size follows the run's floor: re-send everyone's snapshot
+	-- once a floor is up, so the Bag tab shows the new capacity at once.
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	if dungeonService then
 		dungeonService.Signals.OnFloorReady:Connect(function()

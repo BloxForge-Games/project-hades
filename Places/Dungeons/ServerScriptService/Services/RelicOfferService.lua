@@ -51,6 +51,7 @@ local RelicNetwork = require(ServerScriptService.Submodules.Core.Source.Network.
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local SkipRelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.SkipRelicData)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local Constants = require(ReplicatedStorage.Submodules.Core.Shared.Data.Constants)
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 
@@ -323,6 +324,11 @@ function RelicOfferService.Offer(
 	relicNames: { string },
 	source: string
 ): boolean
+	-- The public play-test has no relics (Constants.PLAYTEST_NO_RELICS): no
+	-- hand is ever dealt, whatever asks for one.
+	if Constants.PLAYTEST_NO_RELICS then
+		return false
+	end
 	local relics = {}
 	for _, relicName in relicNames do
 		if RelicData[relicName] and not table.find(relics, relicName) then

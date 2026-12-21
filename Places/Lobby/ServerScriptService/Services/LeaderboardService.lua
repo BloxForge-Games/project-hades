@@ -3,7 +3,7 @@
 	Module: LeaderboardService.lua
 	Description:
 	The extraction leaderboards (2026-12-14, ExtractionRewardsData): a
-	difficulty's top floor 3 extractors from its OrderedDataStore (the
+	difficulty's top full-run extractors (from its last floor) from its OrderedDataStore (the
 	Dungeons' DungeonProgressService counts them), and the asking player's
 	own count, for the hub's Leaderboard window (HubNetwork.GetLeaderboard).
 

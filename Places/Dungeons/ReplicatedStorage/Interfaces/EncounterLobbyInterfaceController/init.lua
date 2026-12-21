@@ -20,7 +20,6 @@ local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local ReactRoblox = require(ReplicatedStorage.Submodules.Core.Packages["React-Roblox"])
 
 local Container = require(script.ReactComponents.Container)
-local CrossroadsPanel = require(script.ReactComponents.CrossroadsPanel)
 
 local INTERFACE_ID = "EncounterLobbyInterfaceController"
 
@@ -94,10 +93,6 @@ function EncounterLobbyInterfaceController._render(_self: typeof(EncounterLobbyI
 			Container = React.createElement(Container, {
 				data = lobbyData,
 				offerOpen = offerOpen,
-			}),
-			-- The crossroads (2026-12-14): Extract / Descend under the banner.
-			Crossroads = React.createElement(CrossroadsPanel, {
-				visible = lobbyData ~= nil and (lobbyData :: any).kind == "NextDungeon" and not offerOpen,
 			}),
 		})
 	end

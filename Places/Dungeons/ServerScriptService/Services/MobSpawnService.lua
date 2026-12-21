@@ -209,7 +209,15 @@ end
 -- to spawn something else.
 function MobSpawnService._mobTemplate(self: typeof(MobSpawnService), mobName: string): Model?
 	local dungeonId = self:_activeDungeonId()
-	local template = dungeonContent.FindFloorAsset(ReplicatedStorage.GameAssets.Mobs, dungeonId, self:_floor(), mobName)
+	local data = MobData[mobName]
+	local template = self:_findRig(dungeonId, self:_floor(), mobName)
+	-- A BORROWED RIG (MobData `rigOf`, 2026-12-16: the Runic Puppeteer and
+	-- his puppets): a mob with no model of its own spawns another's,
+	-- renamed and recoloured by _dressClone.
+	local rigOf = data and (data :: any).rigOf
+	if not template and type(rigOf) == "string" then
+		template = dungeonContent.FindFloorAsset(ReplicatedStorage.GameAssets.Mobs, dungeonId, self:_floor(), rigOf)
+	end
 	if not template or not template:IsA("Model") then
 		warn(
 			("[MobSpawnService] No mob template '%s' for %s floor %d"):format(
@@ -221,6 +229,94 @@ function MobSpawnService._mobTemplate(self: typeof(MobSpawnService), mobName: st
 		return nil
 	end
 	return template
+end
+
+-- The model `mobName` spawns as on `floor`: its OLD R6 model while
+-- MobData has it on its legacy rig (`legacyRig`, 2026-12-19: the first of
+-- its `templates` found, else the `fallback` zombie rig), else its own.
+function MobSpawnService._findRig(
+	_self: typeof(MobSpawnService),
+	dungeonId: string?,
+	floor: number,
+	mobName: string
+): Instance?
+	local mobs = ReplicatedStorage.GameAssets.Mobs
+	local legacy = MobData[mobName] and (MobData[mobName] :: any).legacyRig
+	if legacy then
+		for _, name in legacy.templates do
+			local old = dungeonContent.FindFloorAsset(mobs, dungeonId, floor, name)
+			if old then
+				return old
+			end
+		end
+		local fallback = dungeonContent.FindFloorAsset(mobs, dungeonId, floor, legacy.fallback)
+		if fallback then
+			return fallback
+		end
+	end
+	return dungeonContent.FindFloorAsset(mobs, dungeonId, floor, mobName)
+end
+
+-- Makes a cloned template `mobName`'s own: its Name (MobBase reads its
+-- MobData by it), its size (MobData `rigScale`) and colour (`rigTint`).
+-- The tint takes the rig's textures off so the colour shows; it is a
+-- stand-in until the real model lands (the Runic Puppeteer on the old
+-- zombie rig, his puppets on a borrowed copy of it).
+function MobSpawnService._dressClone(_self: typeof(MobSpawnService), clone: Model, mobName: string)
+	-- Spawned on the zombie rig in place of its old model (MobData
+	-- legacyRig): recoloured so it reads as itself.
+	local data = MobData[mobName] :: any
+	local legacyTint = data
+		and data.legacyRig
+		and clone.Name == data.legacyRig.fallback
+		and clone.Name ~= data.legacyRig.templates[1]
+		and data.legacyRig.fallbackTint
+	clone.Name = mobName
+	if not data then
+		return
+	end
+	if type(data.rigScale) == "number" and data.rigScale ~= 1 then
+		clone:ScaleTo(clone:GetScale() * data.rigScale)
+	end
+	local tint = data.rigTint or legacyTint
+	if typeof(tint) == "Color3" then
+		for _, part in clone:GetDescendants() do
+			if part:IsA("SurfaceAppearance") then
+				part:Destroy()
+			elseif part:IsA("MeshPart") then
+				part.TextureID = ""
+				part.Color = tint
+			elseif part:IsA("BasePart") and part.Transparency < 1 then
+				part.Color = tint
+			end
+		end
+	end
+end
+
+-- Spawns one `mobName` at `position` in `room` (a boss's summons: the
+-- Runic Puppeteer's puppets), registered like any room mob. Returns it.
+function MobSpawnService.SpawnNamedMobAt(
+	self: typeof(MobSpawnService),
+	room: any,
+	mobName: string,
+	position: Vector3
+): Model?
+	if not room or not room.model then
+		return nil
+	end
+	local template = self:_mobTemplate(mobName)
+	if not template then
+		return nil
+	end
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "SpawnNamedPoint"
+	attachment.WorldPosition = position
+	attachment.Parent = workspace.Terrain
+	local mob = self:_spawnMobAt(room, mobName, template, attachment)
+	task.delay(2, function()
+		attachment:Destroy()
+	end)
+	return mob
 end
 
 -- Queue tuning for the active dungeon's floor (DungeonData floors[n]
@@ -266,7 +362,7 @@ function MobSpawnService.BuildMobPlanForDungeon(self: typeof(MobSpawnService), d
 			)
 			continue
 		end
-		if not dungeonContent.FindFloorAsset(ReplicatedStorage.GameAssets.Mobs, dungeonId, floor, mobName) then
+		if not self:_findRig(dungeonId, floor, mobName) then
 			warn(
 				("[MobSpawnService] %s floor %d mobPool: no rig '%s' under %s or its fallbacks -- skipped"):format(
 					dungeonId,
@@ -451,6 +547,7 @@ function MobSpawnService._spawnMobAt(
 		mob = MobSimService:Spawn(template, mobName, position, room.id)
 	else
 		local clone = template:Clone()
+		self:_dressClone(clone, mobName)
 		clone:SetAttribute(ROOM_ATTRIBUTE, room.id)
 		local hrp = clone:FindFirstChild("HumanoidRootPart")
 		if hrp and hrp:IsA("BasePart") then
@@ -821,6 +918,7 @@ function MobSpawnService.SpawnMinibossInRoom(
 	end
 
 	local miniboss = template:Clone()
+	self:_dressClone(miniboss, minibossName)
 	miniboss:SetAttribute(ROOM_ATTRIBUTE, room.id)
 	-- Stamp the encounter role BEFORE parenting so the Mob Component's
 	-- Construct (fires on parent + tag) dispatches the right mob class. Boss

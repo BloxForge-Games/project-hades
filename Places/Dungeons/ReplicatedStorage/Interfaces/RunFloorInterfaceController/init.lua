@@ -2,14 +2,12 @@
 --[[
 	Module: RunFloorInterfaceController.lua
 	Description:
-	THE EXTRACTION RUN's HUD (2026-12-14, Docs/Extraction.md):
-
-	  tracker      top right: "Floor 2 / 3", from workspace
-	               Attributes.RunFloor / RunFloorCount (RunFlowService)
-	  at risk      under it: the Gold, Crystals and gear the player carries
-	               (the run escrow), lost if they die before extracting
-	  title card   a floor's name fades in at the screen centre whenever
-	               the floor changes
+	THE EXTRACTION RUN's floor title card (2026-12-14, Docs/Extraction.md):
+	once the local player's landing cutscene ends on a new floor, "Floor N"
+	and the floor's name glide up into place near the top of the screen
+	while fading in, hold, then sink back while fading out. Built like the
+	relic offer's "Pick a Relic" header and countdown (same font, colours,
+	stroke, glide and timings), one row higher so the two never collide.
 
 	Read-only: nothing here talks to the server.
 ]]
@@ -21,94 +19,173 @@ local Workspace = game:GetService("Workspace")
 
 local React = require(ReplicatedStorage.Submodules.Core.Packages.React)
 local ReactRoblox = require(ReplicatedStorage.Submodules.Core.Packages["React-Roblox"])
-local PlayerNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Player)
-local RemoteProperty = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Network.RemoteProperty)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
 
-local FONT = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Bold)
-local HEAVY = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Heavy)
-local GOLD_COLOR = Color3.fromRGB(255, 200, 70)
-local CRYSTAL_COLOR = Color3.fromRGB(150, 140, 255)
-local RISK_COLOR = Color3.fromRGB(255, 120, 100)
--- The title card: hold, then fade.
-local CARD_HOLD_SECONDS = 2.2
-local CARD_FADE_SECONDS = 0.8
+-- The relic offer header's look (RelicOfferInterfaceController Container:
+-- TITLE_*, COUNTDOWN_*, HEADER_*): white title, grey line under it, a black
+-- text stroke at half transparency at rest.
+local FONT_BOLD = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Bold)
+local TITLE_COLOR = Color3.fromRGB(255, 255, 255)
+local SUBTITLE_COLOR = Color3.fromRGB(208, 208, 208)
+local STROKE_REST_TRANSPARENCY = 0.5
+-- Where they rest (shares of the screen).
+local TITLE_POSITION = Vector2.new(0.5, 0.13)
+local TITLE_SIZE = UDim2.fromScale(0.318, 0.058)
+local TITLE_MAX_TEXT_SIZE = 50
+local SUBTITLE_POSITION = Vector2.new(0.5, 0.182)
+local SUBTITLE_SIZE = UDim2.fromScale(0.3, 0.042)
+local SUBTITLE_MAX_TEXT_SIZE = 34
+-- Arrive HEADER_RISE lower and glide up while fading in, then leave the
+-- same way in reverse. "Floor N" and the floor's name move AS ONE, in and
+-- out (2026-12-15, the user's call; the name trailed by a beat and left
+-- 1.5 s early before), and the fade-in is slower (1.2 s, was 0.5).
+local HEADER_RISE = 0.03
+local IN_MOVE = TweenInfo.new(1.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local IN_FADE = TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+local OUT_MOVE = TweenInfo.new(0.6, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+local OUT_FADE = TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.In)
+local HOLD_SECONDS = 6
+-- After the landing: a short beat, and a fallback if no landing is seen.
+local AFTER_LANDING_SECONDS = 1.75
+local LANDING_FALLBACK_SECONDS = 20
 -- What each floor is called on its card (the floor's place in the run).
-local FLOOR_TITLES = { "The Descent", "The Depths", "The Heart" }
+-- The fallback; this place's dungeon's floorNames win (DungeonData,
+-- 2026-12-15: "Runegrove Edge", ...).
+local FLOOR_TITLES = { "The Edge", "The Depths", "The Heart" }
+local function placeFloorNames(): { string }?
+	for _, config in DungeonData do
+		if config.placeId == game.PlaceId and config.floorNames then
+			return config.floorNames
+		end
+	end
+	return nil
+end
+local PLACE_FLOOR_NAMES = placeFloorNames()
 
 local RunFloorInterfaceController = {
 	Name = "RunFloorInterfaceController",
 }
-
-local EscrowData = RemoteProperty.Client({
-	changed = PlayerNetwork.EscrowDataChanged,
-	get = PlayerNetwork.GetEscrowData,
-})
-
-local function hex(color: Color3): string
-	return "#" .. color:ToHex()
-end
 
 local function readFloor(): (number?, number?)
 	return tonumber(Workspace:GetAttribute(Attributes.RunFloor)),
 		tonumber(Workspace:GetAttribute(Attributes.RunFloorCount))
 end
 
+-- Fades a label's text and stroke together off one alpha (0 = rest).
+local function bindAlpha(label: TextLabel, alpha: NumberValue): RBXScriptConnection
+	local function apply()
+		label.TextTransparency = alpha.Value
+		label.TextStrokeTransparency = STROKE_REST_TRANSPARENCY + (1 - STROKE_REST_TRANSPARENCY) * alpha.Value
+	end
+	apply()
+	return alpha.Changed:Connect(apply)
+end
+
 local function TitleCard(props: { floor: number, count: number })
-	local labelRef = React.useRef(nil :: TextLabel?)
+	local titleRef = React.useRef(nil :: TextLabel?)
 	local subRef = React.useRef(nil :: TextLabel?)
 	React.useEffect(function()
-		local label, sub = labelRef.current, subRef.current
-		if not label or not sub then
+		local title, sub = titleRef.current, subRef.current
+		if not title or not sub then
 			return function() end
 		end
-		label.TextTransparency = 0
-		sub.TextTransparency = 0
-		local alive = true
-		task.delay(CARD_HOLD_SECONDS, function()
-			if not alive then
-				return
-			end
-			local info = TweenInfo.new(CARD_FADE_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-			TweenService:Create(label, info, { TextTransparency = 1 }):Play()
-			TweenService:Create(sub, info, { TextTransparency = 1 }):Play()
-		end)
+		local entries = {
+			{
+				label = title,
+				rest = TITLE_POSITION,
+				delay = 0,
+				outAt = IN_MOVE.Time + HOLD_SECONDS,
+				alpha = Instance.new("NumberValue"),
+			},
+			{
+				label = sub,
+				rest = SUBTITLE_POSITION,
+				delay = 0,
+				outAt = IN_MOVE.Time + HOLD_SECONDS,
+				alpha = Instance.new("NumberValue"),
+			},
+		}
+		local connections = {}
+		local tweens: { Tween } = {}
+		local threads: { thread } = {}
+		local function play(target: Instance, info: TweenInfo, goal: { [string]: any })
+			local tween = TweenService:Create(target, info, goal)
+			tween:Play()
+			table.insert(tweens, tween)
+		end
+		for _, entry in entries do
+			entry.alpha.Value = 1
+			table.insert(connections, bindAlpha(entry.label, entry.alpha))
+			entry.label.Position = UDim2.fromScale(entry.rest.X, entry.rest.Y + HEADER_RISE)
+			table.insert(
+				threads,
+				task.delay(entry.delay, function()
+					play(entry.label, IN_MOVE, { Position = UDim2.fromScale(entry.rest.X, entry.rest.Y) })
+					play(entry.alpha, IN_FADE, { Value = 0 })
+				end)
+			)
+			table.insert(
+				threads,
+				task.delay(entry.outAt, function()
+					play(
+						entry.label,
+						OUT_MOVE,
+						{ Position = UDim2.fromScale(entry.rest.X, entry.rest.Y + HEADER_RISE) }
+					)
+					play(entry.alpha, OUT_FADE, { Value = 1 })
+				end)
+			)
+		end
 		return function()
-			alive = false
+			for _, thread in threads do
+				task.cancel(thread)
+			end
+			for _, tween in tweens do
+				tween:Cancel()
+			end
+			for _, connection in connections do
+				connection:Disconnect()
+			end
+			for _, entry in entries do
+				entry.label.TextTransparency = 1
+				entry.label.TextStrokeTransparency = 1
+				entry.alpha:Destroy()
+			end
 		end
 	end, { props.floor })
-	local title = if props.floor == props.count then "The Final Floor" else FLOOR_TITLES[props.floor] or ""
-	return React.createElement("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundTransparency = 1,
-		Position = UDim2.fromScale(0.5, 0.3),
-		Size = UDim2.fromOffset(600, 90),
-	}, {
-		Floor = React.createElement("TextLabel", {
-			ref = labelRef,
+
+	local subtitle = (PLACE_FLOOR_NAMES and PLACE_FLOOR_NAMES[props.floor])
+		or (if props.floor == props.count then "The Final Layer" else FLOOR_TITLES[props.floor] or "")
+	local function label(ref: any, position: Vector2, size: UDim2, text: string, color: Color3, maxSize: number)
+		return React.createElement("TextLabel", {
+			ref = ref,
+			AnchorPoint = Vector2.new(0.5, 0.5),
 			BackgroundTransparency = 1,
-			FontFace = HEAVY,
-			Size = UDim2.new(1, 0, 0, 56),
-			Text = string.format("FLOOR %d", props.floor),
-			TextColor3 = Color3.new(1, 1, 1),
-			TextSize = 52,
+			FontFace = FONT_BOLD,
+			Position = UDim2.fromScale(position.X, position.Y + HEADER_RISE),
+			Size = size,
+			Text = text,
+			TextColor3 = color,
+			TextScaled = true,
+			TextStrokeColor3 = Color3.new(0, 0, 0),
+			TextStrokeTransparency = 1,
 			TextTransparency = 1,
+			ZIndex = 2,
 		}, {
-			Stroke = React.createElement("UIStroke", { Color = Color3.new(0, 0, 0), Thickness = 2 }),
-		}),
-		Title = React.createElement("TextLabel", {
-			ref = subRef,
-			BackgroundTransparency = 1,
-			FontFace = FONT,
-			Position = UDim2.fromOffset(0, 58),
-			Size = UDim2.new(1, 0, 0, 26),
-			Text = title,
-			TextColor3 = Color3.fromRGB(220, 200, 255),
-			TextSize = 24,
-			TextTransparency = 1,
-		}, {
-			Stroke = React.createElement("UIStroke", { Color = Color3.new(0, 0, 0), Thickness = 1.5 }),
-		}),
+			UITextSizeConstraint = React.createElement("UITextSizeConstraint", { MaxTextSize = maxSize }),
+		})
+	end
+	return React.createElement(React.Fragment, nil, {
+		Title = label(
+			titleRef,
+			TITLE_POSITION,
+			TITLE_SIZE,
+			string.format("Layer %d", props.floor),
+			TITLE_COLOR,
+			TITLE_MAX_TEXT_SIZE
+		),
+		Subtitle = label(subRef, SUBTITLE_POSITION, SUBTITLE_SIZE, subtitle, SUBTITLE_COLOR, SUBTITLE_MAX_TEXT_SIZE),
 	})
 end
 
@@ -116,7 +193,8 @@ local function Root()
 	local initialFloor, initialCount = readFloor()
 	local floor, setFloor = React.useState(initialFloor)
 	local count, setCount = React.useState(initialCount)
-	local escrow, setEscrow = React.useState(nil :: any)
+	-- The floor whose card is showing: set only once the landing is over.
+	local cardFloor, setCardFloor = React.useState(nil :: number?)
 
 	React.useEffect(function()
 		local function refresh()
@@ -132,20 +210,63 @@ local function Root()
 		end
 	end, {})
 
+	-- A new floor: wait for the local character's landing to end (its
+	-- Landing attribute clears; LandingService), then show the card. A
+	-- fallback shows it anyway if no landing is seen.
 	React.useEffect(function()
-		return EscrowData:Observe(function(value: any)
-			setEscrow(value)
+		if not floor then
+			return function() end
+		end
+		local shown = false
+		local pending: thread? = nil
+		local function show(delay: number)
+			if shown then
+				return
+			end
+			shown = true
+			pending = task.delay(delay, function()
+				setCardFloor(floor)
+			end)
+		end
+		local characterConnection: RBXScriptConnection? = nil
+		local function watch(character: Model?)
+			if characterConnection then
+				characterConnection:Disconnect()
+				characterConnection = nil
+			end
+			if not character then
+				return
+			end
+			local wasLanding = character:GetAttribute(Attributes.Landing) ~= nil
+			characterConnection = character:GetAttributeChangedSignal(Attributes.Landing):Connect(function()
+				local landing = character:GetAttribute(Attributes.Landing) ~= nil
+				if wasLanding and not landing then
+					show(AFTER_LANDING_SECONDS)
+				end
+				wasLanding = landing
+			end)
+		end
+		local localPlayer = Players.LocalPlayer
+		watch(localPlayer.Character)
+		local added = localPlayer.CharacterAdded:Connect(watch)
+		local fallback = task.delay(LANDING_FALLBACK_SECONDS, function()
+			show(0)
 		end)
-	end, {})
+		return function()
+			added:Disconnect()
+			if characterConnection then
+				characterConnection:Disconnect()
+			end
+			task.cancel(fallback)
+			if pending then
+				task.cancel(pending)
+			end
+		end
+	end, { floor })
 
-	if not floor or not count then
+	if not cardFloor or not count then
 		return nil
 	end
-	local coins = if type(escrow) == "table" then tonumber(escrow.coins) or 0 else 0
-	local crystals = if type(escrow) == "table" then tonumber(escrow.arcaneCrystals) or 0 else 0
-	local gear = if type(escrow) == "table" and type(escrow.items) == "table" then #escrow.items else 0
-	local carrying = coins > 0 or crystals > 0 or gear > 0
-
 	return React.createElement("ScreenGui", {
 		Name = "RunFloorInterface",
 		IgnoreGuiInset = true,
@@ -153,49 +274,7 @@ local function Root()
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 		ClipToDeviceSafeArea = true,
 	}, {
-		Tracker = React.createElement("Frame", {
-			AnchorPoint = Vector2.new(1, 0),
-			BackgroundColor3 = Color3.fromRGB(14, 14, 20),
-			BackgroundTransparency = 0.35,
-			BorderSizePixel = 0,
-			Position = UDim2.new(1, -16, 0, 64),
-			Size = UDim2.fromOffset(230, if carrying then 54 else 30),
-			ZIndex = 1,
-		}, {
-			Corner = React.createElement("UICorner", { CornerRadius = UDim.new(0, 8) }),
-			Floor = React.createElement("TextLabel", {
-				BackgroundTransparency = 1,
-				FontFace = HEAVY,
-				Position = UDim2.fromOffset(0, 5),
-				Size = UDim2.new(1, 0, 0, 20),
-				Text = string.format("Floor %d / %d", floor, count),
-				TextColor3 = Color3.new(1, 1, 1),
-				TextSize = 18,
-				ZIndex = 2,
-			}),
-			AtRisk = if carrying
-				then React.createElement("TextLabel", {
-					BackgroundTransparency = 1,
-					FontFace = FONT,
-					Position = UDim2.fromOffset(0, 28),
-					RichText = true,
-					Size = UDim2.new(1, 0, 0, 18),
-					Text = string.format(
-						'<font color="%s">At risk</font>  <font color="%s">%d</font> Gold  <font color="%s">%d</font> Crys  %d gear',
-						hex(RISK_COLOR),
-						hex(GOLD_COLOR),
-						coins,
-						hex(CRYSTAL_COLOR),
-						crystals,
-						gear
-					),
-					TextColor3 = Color3.new(1, 1, 1),
-					TextSize = 13,
-					ZIndex = 2,
-				})
-				else nil,
-		}),
-		Card = React.createElement(TitleCard, { floor = floor, count = count }),
+		Card = React.createElement(TitleCard, { floor = cardFloor, count = count }),
 	})
 end
 

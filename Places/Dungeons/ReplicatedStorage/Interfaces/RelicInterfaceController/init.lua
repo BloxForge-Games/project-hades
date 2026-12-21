@@ -28,6 +28,7 @@ local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicN
 local InterfaceScopes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.InterfaceScopes)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
+local Constants = require(ReplicatedStorage.Submodules.Core.Shared.Data.Constants)
 
 local Container = require(script.ReactComponents.Container)
 
@@ -153,6 +154,10 @@ end
 -- scope first and is refused while the toggle is disallowed (downed,
 -- dead, a cutscene).
 function RelicInterfaceController.Toggle(self: typeof(RelicInterfaceController))
+	-- The public play-test has no relics (Constants.PLAYTEST_NO_RELICS).
+	if Constants.PLAYTEST_NO_RELICS then
+		return
+	end
 	if self._isOpen then
 		self.Signals.SetVisible:Fire(false)
 		return

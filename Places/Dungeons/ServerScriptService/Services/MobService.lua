@@ -287,6 +287,140 @@ local MobService = {
 	_perfectDodgeCredited = {} :: { [Player]: boolean },
 }
 
+--[ Mob animation tracks ]--
+
+-- THE BOSSES' OWN ANIMATIONS (2026-12-16, the artist's rigs for the Runic
+-- Executioner and the Nine Tailed Beast). A mob's tracks are loaded once
+-- and reused (an Animator holds at most 256). An Animation that names a
+-- priority (its "Priority" attribute, set in MobData) plays at it: the
+-- Executioner's were exported at Idle and would blend into his idle.
+export type MobMoveBeat = {
+	-- This moment in the animation (seconds, usually one of its markers)...
+	at: number,
+	-- ... lands this many seconds after the move starts.
+	seconds: number,
+}
+export type MobMove = {
+	animation: Animation,
+	-- Where in the animation to start (0 if not given).
+	from: number?,
+	-- In order. The track's speed is set so each lands on time; it plays at
+	-- 1 after the last.
+	beats: { MobMoveBeat }?,
+	-- Fades out when the animation reaches this moment (else it plays out).
+	stopAt: number?,
+}
+
+local MOVE_FADE_SECONDS = 0.15
+local mobTracks: { [Model]: { [Animation]: AnimationTrack } } = setmetatable({}, { __mode = "k" }) :: any
+-- Bumped on every PlayMobMove of a track, so a stale beat (the last
+-- strike's) never re-paces or stops the next play of it.
+local trackPlays: { [AnimationTrack]: number } = setmetatable({}, { __mode = "k" }) :: any
+
+function MobService.LoadMobTrack(_self: typeof(MobService), mobModel: Model, animation: Animation): AnimationTrack?
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+	if not animator then
+		return nil
+	end
+	local tracks = mobTracks[mobModel]
+	if not tracks then
+		tracks = {}
+		mobTracks[mobModel] = tracks
+	end
+	local cached = tracks[animation]
+	if cached then
+		return cached
+	end
+	local track = animator:LoadAnimation(animation)
+	local priority = animation:GetAttribute("Priority")
+	if type(priority) == "string" then
+		local ok, value = pcall(function()
+			return (Enum.AnimationPriority :: any)[priority]
+		end)
+		if ok and value then
+			track.Priority = value
+		end
+	end
+	tracks[animation] = track
+	return track
+end
+
+-- Stops every move the mob is playing (a track at Action or above), all
+-- but `keep`, so two moves never blend.
+function MobService.StopMobMoves(_self: typeof(MobService), mobModel: Model, keep: AnimationTrack?)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+	if not animator then
+		return
+	end
+	for _, track in animator:GetPlayingAnimationTracks() do
+		if track ~= keep and track.Priority.Value >= Enum.AnimationPriority.Action.Value then
+			track:Stop(MOVE_FADE_SECONDS)
+		end
+	end
+end
+
+-- Plays a move's animation, paced by its beats (MobMove). nil-safe: a
+-- move with no animation plays nothing.
+function MobService.PlayMobMove(self: typeof(MobService), mobModel: Model, move: MobMove?): AnimationTrack?
+	if not move or not move.animation then
+		return nil
+	end
+	local track = self:LoadMobTrack(mobModel, move.animation)
+	if not track then
+		return nil
+	end
+	self:StopMobMoves(mobModel, track)
+	local play = (trackPlays[track] or 0) + 1
+	trackPlays[track] = play
+	-- A new rig's move on a mob back on its OLD R6 rig (MobData
+	-- USE_NEW_RIG) plays the zombie's swing in its place: from the start, at
+	-- its own speed, with none of the new animation's beats.
+	if move.animation:GetAttribute("LegacyRig") then
+		track:Play(MOVE_FADE_SECONDS)
+		track:AdjustSpeed(1)
+		return track
+	end
+	local start = move.from or 0
+	track:Play(MOVE_FADE_SECONDS)
+	track.TimePosition = start
+	local beats = move.beats or {}
+	local function stopLater(position: number)
+		local stopAt = move.stopAt
+		if not stopAt or stopAt <= position then
+			return
+		end
+		GameClock.Delay(stopAt - position, function()
+			if trackPlays[track] == play and track.IsPlaying then
+				track:Stop(MOVE_FADE_SECONDS)
+			end
+		end)
+	end
+	local function pace(index: number, position: number, elapsed: number)
+		local beat = beats[index]
+		if not beat then
+			track:AdjustSpeed(1)
+			stopLater(position)
+			return
+		end
+		local span = beat.seconds - elapsed
+		if span <= 0.01 then
+			track.TimePosition = beat.at
+			pace(index + 1, beat.at, beat.seconds)
+			return
+		end
+		track:AdjustSpeed(math.max(beat.at - position, 0) / span)
+		GameClock.Delay(span, function()
+			if trackPlays[track] == play and track.IsPlaying then
+				pace(index + 1, beat.at, beat.seconds)
+			end
+		end)
+	end
+	pace(1, start, 0)
+	return track
+end
+
 local HttpService = game:GetService("HttpService")
 
 -- Folder under workspace.IgnoreInstances where transient hitbox Models
@@ -714,6 +848,8 @@ end
 --   sweepFrom        : Vector3?              — data hitboxes: where the client's windup fill
 --                                               sweeps from (default: the mob; 2026-11-08)
 --   follow           : Model?                — data hitboxes (2026-12-01): the telegraph rides
+--                                               (the mob itself, 2026-12-20: WELDED, it also
+--                                               turns with the mob until the hit)
 --                                               over this character and the hit lands where it
 --                                               was `followLockSeconds` before the wind-up ended
 --   followLockSeconds: number?               — see follow (default 0: it follows to the hit)
@@ -855,7 +991,16 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 		local followRoot = getRoot(follow)
 		local ground = followRoot and floorUnder(followRoot.Position)
 		if ground then
-			cframe = CFrame.new(ground) * cframe.Rotation
+			local rotation = cframe.Rotation
+			-- FOLLOWING ITSELF (2026-12-20, the Senbon Storm): a telegraph
+			-- WELDED to the mob, which turns with it too.
+			local look = if follow == mobModel and followRoot
+				then followRoot.CFrame.LookVector * Vector3.new(1, 0, 1)
+				else nil
+			if look and look.Magnitude > 0.01 then
+				rotation = CFrame.lookAt(Vector3.zero, look.Unit).Rotation
+			end
+			cframe = CFrame.new(ground) * rotation
 		end
 		mobModel:SetAttribute(TELEGRAPH_LOCK_ATTRIBUTE, cframe.Position)
 		-- Cleared once the hit is over, so the next one starts unlocked.
@@ -1401,6 +1546,9 @@ function MobService.RunMistAmbush(self: typeof(MobService), mobModel: Model, tar
 	local startGround = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
 	local rootHeight = root.Position.Y - startGround.Y
 
+	-- `move` (2026-12-16, the Beast's own animation): the wind-up and the
+	-- vanish, paced to the cue.
+	self:PlayMobMove(mobModel, config.move)
 	GameClock.Wait(config.cueDuration)
 	if cancelled() then
 		return
@@ -1497,7 +1645,10 @@ function MobService.RunMistAmbush(self: typeof(MobService), mobModel: Model, tar
 			mobModel:PivotTo(CFrame.new(above) * facing)
 			reveal()
 			-- Nothing else plays as he comes down (no roll carried over).
-			if animator then
+			-- `fallMove`: the reappear and the landing, paced to the fall.
+			if config.fallMove then
+				self:PlayMobMove(mobModel, config.fallMove)
+			elseif animator then
 				for _, track in animator:GetPlayingAnimationTracks() do
 					track:Stop(0)
 				end
@@ -1587,6 +1738,34 @@ local function arenaOf(mobModel: Model): (CFrame?, Vector2?)
 	return flat, Vector2.new(boxSize.X, boxSize.Z)
 end
 
+-- Where the Nine Tailed Beast stands for his Spirit Orb (2026-12-15): on
+-- the floor SPIRIT_ORB_GATE_INSET_STUDS in from his room's ExitGate,
+-- towards `centre`. The centre itself when the room has no gate.
+-- 26 (2026-12-16, the user's call: closer to the centre; 16 before): in
+-- the 100-stud boss arenas the gate is 45 studs out, so he stands about
+-- 19 studs from the centre and his orb (SPIRIT_ORB_FORWARD_STUDS in
+-- front) about 11. Never past SPIRIT_ORB_GATE_INSET_MAX_SHARE of the way.
+local SPIRIT_ORB_GATE_INSET_STUDS = 26
+local SPIRIT_ORB_GATE_INSET_MAX_SHARE = 0.7
+local function spiritOrbStandOf(mobModel: Model, centre: Vector3): Vector3
+	local roomId = mobModel:GetAttribute(TIDAL_ROOM_ATTRIBUTE)
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	local dungeon = dungeonService and dungeonService:GetActiveDungeon()
+	local room = dungeon and type(roomId) == "number" and dungeon.roomsById[roomId]
+	local gate = room and room.model and room.model:FindFirstChild("ExitGate")
+	if not gate or not gate:IsA("PVInstance") then
+		return centre
+	end
+	local inward = (centre - gate:GetPivot().Position) * Vector3.new(1, 0, 1)
+	local distance = inward.Magnitude
+	if distance < 1 then
+		return centre
+	end
+	local inset = math.min(SPIRIT_ORB_GATE_INSET_STUDS, distance * SPIRIT_ORB_GATE_INSET_MAX_SHARE)
+	local spot = centre - inward.Unit * (distance - inset)
+	return floorUnder(spot + Vector3.new(0, 6, 0)) or spot
+end
+
 -- The miniboss's arena-wide move (MobData uniqueAttacks, Hard and up).
 -- He fades, reappears at the arena's centre, and the floor is
 -- cut into parallel lanes `laneWidth` wide along the arena's X. Wave 1
@@ -1615,6 +1794,11 @@ export type TidalRequiemConfig = {
 	hitFrameDuration: number,
 	damage: number,
 	animation: Animation?,
+	-- His own (2026-12-16): the channel's start as he lands mid-arena, its
+	-- loop through the waves and its end. In place of `animation`.
+	startAnimation: Animation?,
+	loopAnimation: Animation?,
+	endAnimation: Animation?,
 	-- Every lane's dragon this many times faster (Nightmare).
 	speedScale: number?,
 }
@@ -1647,7 +1831,19 @@ function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, c
 	mobModel:PivotTo(arenaCFrame + Vector3.new(0, rootHeight, 0))
 	Combat.MobFade.FireAll({ Mob = mobModel, Phase = "In", Duration = TIDAL_LEAP_FADE_SECONDS })
 	local animator = humanoid:FindFirstChildOfClass("Animator")
-	if animator and config.animation then
+	if config.startAnimation then
+		local startTrack = self:PlayMobMove(mobModel, { animation = config.startAnimation })
+		local loopAnimation = config.loopAnimation
+		if startTrack and loopAnimation then
+			-- (Its Length is 0 until the asset has loaded: MobBase preloads it.)
+			local startSeconds = if startTrack.Length > 0 then startTrack.Length else 1
+			GameClock.Delay(math.max(startSeconds - MOVE_FADE_SECONDS, 0.05), function()
+				if startTrack.IsPlaying and not cancelled() then
+					self:PlayMobMove(mobModel, { animation = loopAnimation })
+				end
+			end)
+		end
+	elseif animator and config.animation then
 		animator:LoadAnimation(config.animation):Play()
 	end
 
@@ -1714,14 +1910,17 @@ function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, c
 	end
 	if mobModel.Parent then
 		mobModel:SetAttribute(TIDAL_ACTIVE_ATTRIBUTE, nil)
+		if config.endAnimation and humanoid.Health > 0 then
+			self:PlayMobMove(mobModel, { animation = config.endAnimation })
+		end
 	end
 end
 
 --[ Nine Tailed Beast ]--
 
 -- The final boss's moves (MobData uniqueAttacks, 2026-12-02). Each blocks
--- for the whole move; MobBase applies the recovery after. Hitboxes and
--- telegraphs only for now: no model, animation or effect exists yet.
+-- for the whole move; MobBase applies the recovery after. Each plays his
+-- own animation (config `move`, PlayMobMove) since 2026-12-16.
 
 type AlivePlayer = { player: Player, character: Model, root: BasePart, humanoid: Humanoid }
 
@@ -1803,6 +2002,8 @@ function MobService.RunPounce(self: typeof(MobService), mobModel: Model, target:
 	end
 	local landing = floorUnder(startGround + direction * distance + Vector3.new(0, 4, 0)) or startGround
 
+	-- `move` (2026-12-16): his crouch, leap and landing, paced to the wind-up.
+	self:PlayMobMove(mobModel, config.move)
 	local windUp: number = config.windUpDuration
 	local airSeconds = math.clamp(config.airSeconds, 0.1, windUp)
 	task.spawn(function()
@@ -1890,6 +2091,8 @@ function MobService.RunTailBarrage(self: typeof(MobService), mobModel: Model, co
 	if not humanoid then
 		return
 	end
+	-- `move` (2026-12-16): his tail stabs, paced to the circles.
+	self:PlayMobMove(mobModel, config.move)
 	local function cancelled(): boolean
 		return not mobModel.Parent
 			or humanoid.Health <= 0
@@ -1924,7 +2127,8 @@ function MobService.RunTailBarrage(self: typeof(MobService), mobModel: Model, co
 						{
 							Scale = config.radius * BARRAGE_BLAST_SCALE_PER_RADIUS_STUD,
 							MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS,
-							Color = BARRAGE_BLAST_COLOR,
+							-- `blastColor`: the Runic Puppeteer's Tangle Snare.
+							Color = config.blastColor or BARRAGE_BLAST_COLOR,
 						}
 					)
 					emitVFXPart(BARRAGE_DUST_VFX, CFrame.new(ground + Vector3.new(0, 1, 0)), nil, {
@@ -1971,6 +2175,8 @@ function MobService.RunClosingRings(self: typeof(MobService), mobModel: Model, c
 			or mobModel:GetAttribute(Attributes.Jailed) == true
 	end
 	local ground = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	-- `move` (2026-12-16): his slam, paced to the first two bands.
+	self:PlayMobMove(mobModel, config.move)
 	local width: number = config.bandWidth
 	for index = 1, config.rings do
 		if cancelled() then
@@ -2077,6 +2283,15 @@ local SPIRIT_ORB_TRANSPARENCY = 0.7
 local SPIRIT_ORB_FLOOR_STREAM_SCALE = 2.5
 local SPIRIT_ORB_FLOOR_STREAM_RATE_SCALE = 2
 local SPIRIT_ORB_ORB_STREAM_SCALE = 1.5
+-- FIRED FROM THE EXIT GATE (2026-12-15, the user's call; he charged at the
+-- arena's centre and threw the orb at his feet before): he stands this far
+-- in from the boss room's ExitGate (SPIRIT_ORB_GATE_INSET_STUDS, by
+-- spiritOrbStandOf), holds the orb this far in front of him, and fires it
+-- at the arena's
+-- centre over the charge's last `SPIRIT_ORB_FLIGHT_SECONDS`, so it lands
+-- as the charge sound's explosion plays.
+local SPIRIT_ORB_FORWARD_STUDS = 8
+local SPIRIT_ORB_FLIGHT_SECONDS = 0.45
 -- THE SCREEN (CameraShakeController): for the charge every client turns
 -- the world's contrast inside out and holds a low rumble, off this
 -- two attributes of workspace: when the charge started and when it ends,
@@ -2100,8 +2315,15 @@ local SPIRIT_ORB_CHARGE_LINGER_SECONDS = 3
 -- Starts one of the charge streams at `cframe`. Returns what stops it
 -- (its emitters go off, and the part is removed once they have died out).
 -- `scale`: its particles (size, speed, where its emitters hang) this many
--- times as made. `rateScale`: this many times as many of them.
-local function startChargeStream(name: string, cframe: CFrame, scale: number, rateScale: number): () -> ()
+-- times as made. `rateScale`: this many times as many of them. `tint`:
+-- every particle this colour (the Runic Puppeteer's red channel).
+local function startChargeStream(
+	name: string,
+	cframe: CFrame,
+	scale: number,
+	rateScale: number,
+	tint: Color3?
+): () -> ()
 	local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
 	local vfx = gameAssets and gameAssets:FindFirstChild("VFX")
 	local folder = vfx and vfx:FindFirstChild(SPIRIT_ORB_CHARGE_FOLDER)
@@ -2129,6 +2351,9 @@ local function startChargeStream(name: string, cframe: CFrame, scale: number, ra
 			descendant.Size = NumberSequence.new(sizes)
 			descendant.Speed = NumberRange.new(descendant.Speed.Min * scale, descendant.Speed.Max * scale)
 			descendant.Rate = descendant.Rate * rateScale
+			if tint then
+				descendant.Color = ColorSequence.new(tint)
+			end
 		end
 	end
 	local ignoreInstances = workspace:FindFirstChild("IgnoreInstances")
@@ -2206,6 +2431,9 @@ function MobService.RunOrbSpiral(self: typeof(MobService), mobModel: Model, conf
 			or mobModel:GetAttribute(Attributes.Jailed) == true
 	end
 	local ground = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	-- `move` (2026-12-16): his charge and spin, paced to the charge and the
+	-- shots.
+	self:PlayMobMove(mobModel, config.move)
 	-- The charge round his feet, for the charge and the cast (the Spirit
 	-- Orb's floor stream, at its own size).
 	local stopCharge = startChargeStream(
@@ -2323,7 +2551,7 @@ end
 --
 -- config: chargeSeconds, safeRadius, maxZones, minFromCentre, arenaInset,
 -- damageFraction?, lethal?, hitFrameDuration
-function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, config: any)
+function MobService.RunSpiritOrb(self: typeof(MobService), mobModel: Model, config: any)
 	local root = getRoot(mobModel)
 	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
 	if not root or not humanoid then
@@ -2355,11 +2583,29 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 		Combat.MobFade.FireAll({ Mob = mobModel, Phase = "In", Duration = SPIRIT_ORB_FADE_SECONDS })
 		return
 	end
-	mobModel:PivotTo(arenaCFrame + Vector3.new(0, rootHeight, 0))
+	-- BY THE EXIT GATE, FACING THE CENTRE (2026-12-15; at the centre
+	-- before): see SPIRIT_ORB_GATE_INSET_STUDS.
+	local centre = arenaCFrame.Position
+	local arrival = spiritOrbStandOf(mobModel, centre)
+	local facing = (centre - arrival) * Vector3.new(1, 0, 1)
+	local standCFrame = if facing.Magnitude > 0.1
+		then CFrame.lookAt(arrival, arrival + facing)
+		else arenaCFrame.Rotation + arrival
+	mobModel:PivotTo(standCFrame + Vector3.new(0, rootHeight, 0))
 	Combat.MobFade.FireAll({ Mob = mobModel, Phase = "In", Duration = SPIRIT_ORB_FADE_SECONDS })
-	-- And arrives as he lands: his landing burst, dust and sound at the
-	-- arena's centre.
-	local arrival = arenaCFrame.Position
+	-- `move` (2026-12-16): his charge and throw. `moveFireAt`, the throw's
+	-- moment in it, lands as the orb leaves him (the charge less its flight).
+	local move = config.move
+	if move and config.moveFireAt then
+		local release = config.chargeSeconds - math.min(SPIRIT_ORB_FLIGHT_SECONDS, config.chargeSeconds)
+		local beats = table.clone(move.beats or {})
+		table.insert(beats, { at = config.moveFireAt, seconds = release })
+		move = table.clone(move)
+		move.beats = beats
+	end
+	self:PlayMobMove(mobModel, move)
+	-- And arrives as he lands: his landing burst, dust and sound where he
+	-- stands.
 	emitVFXPart(MIST_LANDING_VFX, CFrame.new(arrival + Vector3.new(0, MIST_LANDING_LIFT, 0)))
 	emitVFXPart(MIST_DUST_VFX, CFrame.new(arrival + Vector3.new(0, rootHeight, 0)), nil, {
 		GroundSnapDistance = MIST_DUST_GROUND_SNAP_STUDS,
@@ -2370,7 +2616,6 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 
 	-- The safe zones.
 	local radius: number = config.safeRadius
-	local centre = arenaCFrame.Position
 	local halfX = math.max(arenaSize.X / 2 - config.arenaInset - radius, 0)
 	local halfZ = math.max(arenaSize.Y / 2 - config.arenaInset - radius, 0)
 	local zones: { Vector3 } = {}
@@ -2385,7 +2630,9 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 			end
 			-- The last few tries take any floor point at all.
 			local strict = attempt <= SPIRIT_ORB_PLACE_TRIES - 5
+			-- Clear of the blast's centre and of where he stands (2026-12-15).
 			local clear = ((ground - centre) * Vector3.new(1, 0, 1)).Magnitude >= config.minFromCentre
+				and ((ground - arrival) * Vector3.new(1, 0, 1)).Magnitude >= config.minFromCentre
 			for _, other in zones do
 				if ((ground - other) * Vector3.new(1, 0, 1)).Magnitude < radius * 2.5 then
 					clear = false
@@ -2447,18 +2694,18 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 	-- The charge: the stream on the floor round him, and the orb growing
 	-- over him with its own stream on it (see SPIRIT_ORB_CHARGE_*).
 	local floorCentre = arenaCFrame.Position
-	local chargeSound = playSoundAt(
-		SPIRIT_ORB_CHARGE_SOUND_ID,
-		floorCentre + Vector3.new(0, rootHeight, 0),
-		SPIRIT_ORB_CHARGE_SOUND_SPEED
-	)
+	local chargeSound =
+		playSoundAt(SPIRIT_ORB_CHARGE_SOUND_ID, arrival + Vector3.new(0, rootHeight, 0), SPIRIT_ORB_CHARGE_SOUND_SPEED)
 	workspace:SetAttribute(SPIRIT_ORB_CHARGE_START_ATTRIBUTE, startedAt)
 	workspace:SetAttribute(SPIRIT_ORB_CHARGE_END_ATTRIBUTE, startedAt + chargeSeconds)
-	local orbCentre = floorCentre + Vector3.new(0, rootHeight + SPIRIT_ORB_HEIGHT_STUDS, 0)
+	-- The orb in front of him (over him at the centre before 2026-12-15).
+	local orbCentre = arrival
+		+ standCFrame.LookVector * SPIRIT_ORB_FORWARD_STUDS
+		+ Vector3.new(0, rootHeight + SPIRIT_ORB_HEIGHT_STUDS, 0)
 	local floorStreamLift = SPIRIT_ORB_CHARGE_FLOOR_STUDS * SPIRIT_ORB_FLOOR_STREAM_SCALE
 	local stopFloorStream = startChargeStream(
 		SPIRIT_ORB_CHARGE_FLOOR_VFX,
-		CFrame.new(floorCentre + Vector3.new(0, floorStreamLift, 0)),
+		CFrame.new(arrival + Vector3.new(0, floorStreamLift, 0)),
 		SPIRIT_ORB_FLOOR_STREAM_SCALE,
 		SPIRIT_ORB_FLOOR_STREAM_RATE_SCALE
 	)
@@ -2483,9 +2730,18 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 		Size = Vector3.one * SPIRIT_ORB_FULL_STUDS,
 	}):Play()
 
-	local charged = waitUnless(chargeSeconds, cancelled)
-	stopFloorStream()
+	-- THE SHOT (2026-12-15): he holds it for the charge less its flight,
+	-- then fires it at the arena's centre, where it lands as the charge ends.
+	local flight = math.min(SPIRIT_ORB_FLIGHT_SECONDS, chargeSeconds)
+	local charged = waitUnless(chargeSeconds - flight, cancelled)
 	stopOrbStream()
+	if charged then
+		GameClock.Tween(orb, TweenInfo.new(flight, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+			CFrame = CFrame.new(floorCentre + Vector3.new(0, SPIRIT_ORB_FULL_STUDS / 2, 0)),
+		}):Play()
+		charged = waitUnless(flight, cancelled)
+	end
+	stopFloorStream()
 	workspace:SetAttribute(SPIRIT_ORB_CHARGE_END_ATTRIBUTE, nil)
 	if not charged then
 		-- CALLED OFF (he died, or was otherwise interrupted, mid-charge): the
@@ -2502,9 +2758,9 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 	orb:Destroy()
 	chargeSound.Volume = SPIRIT_ORB_EXPLOSION_VOLUME
 	if not cancelled() then
-		-- The blast (GameAssets.VFX.Ninetails.SpiritBomb, 2026-12-03): he
-		-- throws the orb down at his feet, so it goes off ON THE FLOOR at the
-		-- arena's centre (at his root's height at first), and every screen
+		-- The blast (GameAssets.VFX.Ninetails.SpiritBomb, 2026-12-03): the
+		-- orb goes off ON THE FLOOR at the arena's centre, where his shot
+		-- lands (at his feet there before 2026-12-15), and every screen
 		-- shakes.
 		emitVFXPart(
 			SPIRIT_ORB_BLAST_VFX,
@@ -2556,6 +2812,628 @@ function MobService.RunSpiritOrb(_self: typeof(MobService), mobModel: Model, con
 		end
 	end
 	waitUnless(hitFrame, cancelled)
+	-- `spentMove`: worn out after it (his recovery, MobData).
+	if not cancelled() then
+		self:PlayMobMove(mobModel, config.spentMove)
+	end
+end
+
+--[ Runic Puppeteer ]--
+
+-- THE RUNIC PUPPETEER, REWORKED (2026-12-20, the user's design): a ranged
+-- summoner who keeps his distance (MobData keepAway) and fights through
+-- his moves:
+--   Puppet Theater  his gimmick (RunPuppetTheater), on his health
+--   Senbon Storm    a cone welded to his front, hit after hit while he
+--                   turns to track his target (RunSenbonStorm)
+--   Summon          floor mobs out of rune signs (RunSummon)
+--   Chakra Pulse    rings rolling out from him (RunChakraPulse)
+--   Puppet Clones   copies of him that fire the Senbon Storm with him
+--                   (RunPuppetClones)
+--   Hidden Blade    a plain MobData box (his answer to a player close up)
+-- Each is told its numbers by MobData; nothing here is his alone except
+-- the looks.
+
+-- Shared looks.
+-- The chains (2026-12-20): the exit gate's chain (GameAssets.VFX.
+-- ExitGateParticlePart.Chain*.Top: its texture, length and glow), red.
+local PUPPET_CHAIN_TEXTURE = "rbxassetid://11729593148"
+local PUPPET_CHAIN_TEXTURE_LENGTH = 2
+local PUPPET_CHAIN_TEXTURE_SPEED = 0.75
+local PUPPET_CHAIN_COLOR = Color3.fromRGB(255, 60, 60)
+local PUPPET_CHAIN_WIDTH = 0.8
+local PUPPET_CHAIN_BRIGHTNESS = 2.5
+local PUPPET_CHAIN_LIGHT_EMISSION = 0.1
+local PUPPET_CHAIN_HAND_LIFT = 3
+local PUPPET_CHAIN_ATTACHMENT = "PuppetChain"
+-- How long a chain takes to fade and thin away as it snaps.
+local PUPPET_CHAIN_SNAP_SECONDS = 0.35
+-- The channel (the Nine Tailed Beast's charge stream on the floor round
+-- him), red.
+local PUPPET_CHANNEL_TINT = Color3.fromRGB(255, 70, 70)
+local PUPPET_CHANNEL_STREAM_SCALE = 1.5
+local PUPPET_CHANNEL_STREAM_RATE_SCALE = 1
+-- Each puppet's drop circle.
+local PUPPET_DROP_RADIUS = 4.5
+-- How often the Theater checks its puppets.
+local PUPPET_THEATER_POLL_SECONDS = 0.2
+local PUPPET_THEATER_HINT = "Destroy his puppets!"
+local PUPPET_THEATER_BROKEN = "Strings Cut!"
+-- The summon's rune sign (GameAssets.VFX.ArcaneSigil, the Mystical
+-- Staff's floor runes), red.
+local SUMMON_SIGN_VFX = "ArcaneSigil"
+local SUMMON_SIGN_SCALE = 1.2
+local SUMMON_SIGN_TINT = Color3.fromRGB(255, 70, 70)
+local SUMMON_SIGN_FLOOR_LIFT = 0.25
+local SUMMON_SIGN_LINGER_SECONDS = 2
+-- Where summons appear: this far from a player, at most.
+local SUMMON_SPOT_MIN_STUDS = 6
+local SUMMON_SPOT_MAX_STUDS = 14
+local SUMMON_SPOT_TRIES = 8
+
+-- His Senbon Storm's sound on each volley (the Shaman's cast).
+local SENBON_SOUND_ID = 130293516985070
+
+-- A Beam's look while it fades: Transparency is a NumberSequence, which a
+-- tween cannot drive, so the chain is stepped by hand.
+local function snapChain(beam: Beam)
+	local startedAt = GameClock.Now()
+	local connection: RBXScriptConnection? = nil
+	connection = RunService.Heartbeat:Connect(function()
+		local share = math.clamp((GameClock.Now() - startedAt) / PUPPET_CHAIN_SNAP_SECONDS, 0, 1)
+		if not beam.Parent or share >= 1 then
+			if connection then
+				connection:Disconnect()
+			end
+			if beam.Parent then
+				beam:Destroy()
+			end
+			return
+		end
+		beam.Transparency = NumberSequence.new(share)
+		beam.Width0 = PUPPET_CHAIN_WIDTH * (1 - share)
+		beam.Width1 = PUPPET_CHAIN_WIDTH * (1 - share)
+	end)
+end
+
+-- Ties a red chain from the master's hands to `puppet`. The Beam lives on
+-- the master, so it can snap on its own when the puppet falls.
+local function tieChain(handAttachment: Attachment, puppet: Model): Beam?
+	local puppetRoot = getRoot(puppet)
+	if not puppetRoot then
+		return nil
+	end
+	local end1 = Instance.new("Attachment")
+	end1.Name = PUPPET_CHAIN_ATTACHMENT
+	end1.Parent = puppetRoot
+	local beam = Instance.new("Beam")
+	beam.Name = "PuppetChain"
+	beam.Attachment0 = handAttachment
+	beam.Attachment1 = end1
+	beam.Texture = PUPPET_CHAIN_TEXTURE
+	beam.TextureMode = Enum.TextureMode.Static
+	beam.TextureLength = PUPPET_CHAIN_TEXTURE_LENGTH
+	beam.TextureSpeed = PUPPET_CHAIN_TEXTURE_SPEED
+	beam.Color = ColorSequence.new(PUPPET_CHAIN_COLOR)
+	beam.Brightness = PUPPET_CHAIN_BRIGHTNESS
+	beam.LightEmission = PUPPET_CHAIN_LIGHT_EMISSION
+	beam.LightInfluence = 0
+	beam.Width0 = PUPPET_CHAIN_WIDTH
+	beam.Width1 = PUPPET_CHAIN_WIDTH
+	beam.FaceCamera = true
+	beam.Segments = 8
+	beam.Transparency = NumberSequence.new(0)
+	beam.Parent = handAttachment
+	return beam
+end
+
+local function puppetStands(puppet: Model): boolean
+	local humanoid = puppet.Parent and puppet:FindFirstChildOfClass("Humanoid")
+	return humanoid ~= nil and humanoid.Health > 0
+end
+
+-- Every living player sees `text` over `anchor`.
+local function announceOver(anchor: BasePart, text: string)
+	for _, alive in alivePlayers() do
+		TextIndicatorService:ShowIndicator(alive.player, anchor, text)
+	end
+end
+
+-- The room a mob fights in (DungeonService), or nil.
+local function roomOf(mobModel: Model): any
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	local dungeon = dungeonService and dungeonService:GetActiveDungeon()
+	local roomId = mobModel:GetAttribute(TIDAL_ROOM_ATTRIBUTE)
+	return dungeon and type(roomId) == "number" and dungeon.roomsById[roomId] or nil
+end
+
+-- How many players are in the fight, 1 at least.
+local function partySize(): number
+	return math.max(#alivePlayers(), 1)
+end
+
+-- The hand attachment the chains run from.
+local function handOf(root: BasePart): Attachment
+	local hand = root:FindFirstChild(PUPPET_CHAIN_ATTACHMENT)
+	if hand and hand:IsA("Attachment") then
+		return hand
+	end
+	local made = Instance.new("Attachment")
+	made.Name = PUPPET_CHAIN_ATTACHMENT
+	made.Position = Vector3.new(0, PUPPET_CHAIN_HAND_LIFT, 0)
+	made.Parent = root
+	return made
+end
+
+-- Vanishes `mobModel` where it stands and brings it back at `arrival`
+-- (the Spirit Orb's way: dust, the dodge burst, the sounds, a fade).
+-- false when he died on the way.
+local function blinkTo(mobModel: Model, root: BasePart, arrival: Vector3, cancelled: () -> boolean): boolean
+	local startGround = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	local rootHeight = root.Position.Y - startGround.Y
+	emitVFXPart(MIST_DUST_VFX, root.CFrame, nil, { GroundSnapDistance = MIST_DUST_GROUND_SNAP_STUDS })
+	emitVanishBurst(mobModel, root)
+	for _, soundId in MIST_JUMP_SOUND_IDS do
+		playSoundAt(soundId, root.Position, nil, true)
+	end
+	Combat.MobFade.FireAll({ Mob = mobModel, Phase = "Out", Duration = SPIRIT_ORB_FADE_SECONDS })
+	if not waitUnless(SPIRIT_ORB_FADE_SECONDS, cancelled) then
+		Combat.MobFade.FireAll({ Mob = mobModel, Phase = "In", Duration = SPIRIT_ORB_FADE_SECONDS })
+		return false
+	end
+	local look = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+	local facing = if look.Magnitude > 0.01 then look.Unit else Vector3.new(0, 0, -1)
+	mobModel:PivotTo(CFrame.lookAt(arrival, arrival + facing) + Vector3.new(0, rootHeight, 0))
+	Combat.MobFade.FireAll({ Mob = mobModel, Phase = "In", Duration = SPIRIT_ORB_FADE_SECONDS })
+	emitVFXPart(MIST_LANDING_VFX, CFrame.new(arrival + Vector3.new(0, MIST_LANDING_LIFT, 0)))
+	emitVFXPart(MIST_DUST_VFX, CFrame.new(arrival + Vector3.new(0, rootHeight, 0)), nil, {
+		GroundSnapDistance = MIST_DUST_GROUND_SNAP_STUDS,
+	})
+	for _, soundId in MIST_LANDING_SOUND_IDS do
+		playSoundAt(soundId, arrival + Vector3.new(0, rootHeight, 0))
+	end
+	return true
+end
+
+-- PUPPET THEATER (2026-12-20, the user's design): his gimmick, at the
+-- health marks MobData gives. He vanishes and reappears at the arena's
+-- centre, IMMUNE (an InvulnerabilityService "Combat" window: the white
+-- outline shows and a hit on him says "Invulnerable!"), channelling (the
+-- Beast's charge stream on the floor round him, red). `count` puppets
+-- drop in round him (one more than the party, `minCount` to `maxCount`),
+-- each tied to his hands by a red chain. A puppet's chain snaps as it
+-- falls; when the last one falls the channel ends, "Strings Cut!", and he
+-- can be hit again. No timer. Blocks for the whole Theater.
+--
+-- config: radius, puppetName, minCount, maxCount, dropDamage,
+-- windUpDuration, hitFrameDuration
+function MobService.RunPuppetTheater(self: typeof(MobService), mobModel: Model, config: any)
+	local root = getRoot(mobModel)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	local room = roomOf(mobModel)
+	if not root or not humanoid or not room then
+		return
+	end
+	local function gone(): boolean
+		return not mobModel.Parent or humanoid.Health <= 0
+	end
+
+	-- To the centre.
+	local arenaCFrame = arenaOf(mobModel)
+	if arenaCFrame then
+		local centre = floorUnder(arenaCFrame.Position + Vector3.new(0, 6, 0)) or arenaCFrame.Position
+		if not blinkTo(mobModel, root, centre, gone) then
+			return
+		end
+	end
+
+	-- Immune, channelling.
+	local InvulnerabilityService = require(ServerScriptService.Services.InvulnerabilityService) :: any
+	local window = InvulnerabilityService:OpenWindow(mobModel, "Combat")
+	local ground = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	local stopChannel = startChargeStream(
+		SPIRIT_ORB_CHARGE_FLOOR_VFX,
+		CFrame.new(ground + Vector3.new(0, SPIRIT_ORB_CHARGE_FLOOR_STUDS * PUPPET_CHANNEL_STREAM_SCALE, 0)),
+		PUPPET_CHANNEL_STREAM_SCALE,
+		PUPPET_CHANNEL_STREAM_RATE_SCALE,
+		PUPPET_CHANNEL_TINT
+	)
+	announceOver(root, PUPPET_THEATER_HINT)
+
+	-- The puppets drop in, evenly round him from a random start.
+	local hand = handOf(root)
+	local count = math.clamp(partySize() + 1, config.minCount, config.maxCount)
+	local spawner = (require :: any)(ServerScriptService.Services.MobSpawnService)
+	local chains: { [Model]: Beam } = {}
+	local puppets: { Model } = {}
+	local pending = 0
+	local startAngle = math.random() * math.pi * 2
+	for index = 1, count do
+		local angle = startAngle + (index - 1) / count * math.pi * 2
+		local spot = root.Position + Vector3.new(math.cos(angle), 0, math.sin(angle)) * config.radius
+		local landing = floorUnder(spot + Vector3.new(0, 6, 0)) or floorUnder(spot)
+		if not landing then
+			continue
+		end
+		local at = landing :: Vector3
+		pending += 1
+		task.spawn(self.SpawnHitbox, self, mobModel, {
+			hitbox = { shape = "circle", size = Vector3.new(PUPPET_DROP_RADIUS * 2, 0, PUPPET_DROP_RADIUS * 2) },
+			cframe = CFrame.new(at),
+			damage = config.dropDamage,
+			canRagdoll = false,
+			windUpDuration = config.windUpDuration,
+			hitFrameDuration = config.hitFrameDuration,
+			rangedTelegraph = true,
+			onHitStart = function()
+				pending -= 1
+				if gone() then
+					return
+				end
+				emitVFXPart(MIST_LANDING_VFX, CFrame.new(at + Vector3.new(0, MIST_LANDING_LIFT, 0)))
+				for _, soundId in MIST_LANDING_SOUND_IDS do
+					playSoundAt(soundId, at)
+				end
+				local puppet = spawner:SpawnNamedMobAt(room, config.puppetName, at + Vector3.new(0, 3, 0))
+				if puppet then
+					table.insert(puppets, puppet)
+					local chain = tieChain(hand, puppet)
+					if chain then
+						chains[puppet] = chain
+					end
+				end
+			end,
+		})
+	end
+
+	-- Until every puppet has fallen (or he is gone, or none could land).
+	local landBy = GameClock.Now() + config.windUpDuration + config.hitFrameDuration + 1
+	while not gone() do
+		GameClock.Wait(PUPPET_THEATER_POLL_SECONDS)
+		local standing = 0
+		for _, puppet in puppets do
+			if puppetStands(puppet) then
+				standing += 1
+			elseif chains[puppet] then
+				snapChain(chains[puppet])
+				chains[puppet] = nil
+			end
+		end
+		if standing == 0 and (pending <= 0 or GameClock.Now() > landBy) then
+			break
+		end
+	end
+
+	-- The strings are cut.
+	for puppet, chain in chains do
+		snapChain(chain)
+		chains[puppet] = nil
+		if gone() then
+			local puppetHumanoid = puppet:FindFirstChildOfClass("Humanoid")
+			if puppetHumanoid then
+				puppetHumanoid.Health = 0
+			end
+		end
+	end
+	stopChannel()
+	InvulnerabilityService:CloseWindow(window)
+	if not gone() then
+		emitVanishBurst(mobModel, root)
+		announceOver(root, PUPPET_THEATER_BROKEN)
+	end
+end
+
+-- Turns a rooted mob (its `root`) towards the player nearest it, at most
+-- `degreesPerSecond`, until the returned stop is called.
+local function trackNearest(root: BasePart, degreesPerSecond: number): () -> ()
+	local connection = RunService.Heartbeat:Connect(function(deltaTime: number)
+		if not root.Parent then
+			return
+		end
+		local nearest: Vector3? = nil
+		local nearestDistance = math.huge
+		for _, alive in alivePlayers() do
+			local distance = (alive.root.Position - root.Position).Magnitude
+			if distance < nearestDistance then
+				nearest, nearestDistance = alive.root.Position, distance
+			end
+		end
+		if not nearest then
+			return
+		end
+		local want = ((nearest :: Vector3) - root.Position) * Vector3.new(1, 0, 1)
+		local look = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+		if want.Magnitude < 0.1 or look.Magnitude < 0.01 then
+			return
+		end
+		local current = math.atan2(-look.X, -look.Z)
+		local target = math.atan2(-want.X, -want.Z)
+		local delta = (target - current + math.pi) % (math.pi * 2) - math.pi
+		local step = math.rad(degreesPerSecond) * deltaTime
+		local yaw = current + math.clamp(delta, -step, step)
+		root.CFrame = CFrame.new(root.Position) * CFrame.fromEulerAnglesYXZ(0, yaw, 0)
+	end)
+	return function()
+		connection:Disconnect()
+	end
+end
+
+-- SENBON STORM (2026-12-20, the user's design): he plants his feet and
+-- fires `hits` volleys of needles down a cone WELDED to his front: each
+-- volley's telegraph rides on him and turns as he does (SpawnHitbox
+-- `follow` on the mob itself), and he turns towards the nearest player at
+-- `turnDegreesPerSecond` the whole time. Each volley tweens its own cone,
+-- like any hitbox. Blocks until the last volley is over.
+--
+-- config: hits, angle, radius, damage, windUpDuration, hitFrameDuration,
+-- turnDegreesPerSecond
+function MobService.RunSenbonStorm(self: typeof(MobService), mobModel: Model, config: any)
+	local root = getRoot(mobModel)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid then
+		return
+	end
+	local stopTurning = trackNearest(root, config.turnDegreesPerSecond)
+	for _ = 1, config.hits do
+		if not mobModel.Parent or humanoid.Health <= 0 or mobModel:GetAttribute("AttackInterrupted") == true then
+			break
+		end
+		local ground = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+		self:SpawnHitbox(mobModel, {
+			hitbox = { shape = "cone", size = Vector3.new(config.angle, 0, config.radius) },
+			cframe = CFrame.new(ground) * root.CFrame.Rotation,
+			follow = mobModel,
+			followLockSeconds = 0,
+			damage = config.damage,
+			canRagdoll = false,
+			windUpDuration = config.windUpDuration,
+			hitFrameDuration = config.hitFrameDuration,
+			rangedTelegraph = true,
+			soundId = SENBON_SOUND_ID,
+		})
+	end
+	stopTurning()
+end
+
+-- Lights a red rune sign on the floor at `ground` for `seconds`.
+local function runeSign(ground: Vector3, seconds: number)
+	local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
+	local vfx = gameAssets and gameAssets:FindFirstChild("VFX")
+	local folder = vfx and vfx:FindFirstChild(SUMMON_SIGN_VFX)
+	local model = folder and folder:FindFirstChild("Model")
+	if not model or not model:IsA("Model") then
+		return
+	end
+	local sign = model:Clone()
+	sign:ScaleTo(sign:GetScale() * SUMMON_SIGN_SCALE)
+	local main: Attachment? = nil
+	for _, descendant in sign:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			descendant.Anchored = true
+			descendant.CanCollide = false
+			descendant.CanQuery = false
+			descendant.CanTouch = false
+		elseif descendant:IsA("ParticleEmitter") or descendant:IsA("Beam") then
+			descendant.Color = ColorSequence.new(SUMMON_SIGN_TINT)
+		elseif descendant:IsA("Attachment") and descendant.Name == "Main" then
+			main = descendant
+		end
+	end
+	local lift = SUMMON_SIGN_FLOOR_LIFT - (if main then main.Position.Y else 0)
+	sign:PivotTo(CFrame.new(ground + Vector3.new(0, lift, 0)))
+	local ignoreInstances = workspace:FindFirstChild("IgnoreInstances")
+	sign.Parent = (ignoreInstances and ignoreInstances:FindFirstChild("ArcaneSpells")) or workspace
+	for _, descendant in sign:GetDescendants() do
+		if descendant:IsA("ParticleEmitter") then
+			descendant:Emit(1)
+		end
+	end
+	GameClock.Delay(seconds, function()
+		for _, descendant in sign:GetDescendants() do
+			if descendant:IsA("ParticleEmitter") or descendant:IsA("Beam") then
+				descendant.Enabled = false
+			end
+		end
+	end)
+	GameClock.Debris(sign, seconds + SUMMON_SIGN_LINGER_SECONDS)
+end
+
+-- Each boss's living summons (weak keys).
+local summonedBy: { [Model]: { Model } } = setmetatable({}, { __mode = "k" }) :: any
+
+-- SUMMON (2026-12-20, the user's design): a red rune sign opens on the
+-- floor near each player in turn and, `signSeconds` later, a mob from the
+-- floor's own pool fades in on it (MobSpawnService.SpawnMobsAt; every mob
+-- fades in as it spawns). `perCastBase` + one per player a cast (at most
+-- `perCastMax`), never more than `aliveBase` + `alivePerPlayer` per player
+-- of his alive at once (at most `aliveMax`). Blocks through the signs.
+--
+-- config: perCastBase, perCastMax, aliveBase, alivePerPlayer, aliveMax,
+-- signSeconds
+function MobService.RunSummon(_self: typeof(MobService), mobModel: Model, config: any)
+	local root = getRoot(mobModel)
+	local room = roomOf(mobModel)
+	if not root or not room then
+		return
+	end
+	local living: { Model } = {}
+	local before: { Model } = summonedBy[mobModel] or {}
+	for _, mob in before do
+		if puppetStands(mob) then
+			table.insert(living, mob)
+		end
+	end
+	summonedBy[mobModel] = living
+	local party = partySize()
+	local cap = math.min(config.aliveBase + config.alivePerPlayer * party, config.aliveMax)
+	local wanted = math.min(config.perCastBase + party, config.perCastMax, cap - #living)
+	if wanted <= 0 then
+		return
+	end
+	local players = alivePlayers()
+	local spots: { Vector3 } = {}
+	for index = 1, wanted do
+		local anchor = if #players > 0 then players[(index - 1) % #players + 1].root.Position else root.Position
+		for _ = 1, SUMMON_SPOT_TRIES do
+			local angle = math.random() * math.pi * 2
+			local distance = SUMMON_SPOT_MIN_STUDS + math.random() * (SUMMON_SPOT_MAX_STUDS - SUMMON_SPOT_MIN_STUDS)
+			local spot = anchor + Vector3.new(math.cos(angle), 0, math.sin(angle)) * distance
+			local ground = floorUnder(spot + Vector3.new(0, 6, 0))
+			if ground then
+				table.insert(spots, ground)
+				break
+			end
+		end
+	end
+	for _, spot in spots do
+		runeSign(spot, config.signSeconds)
+	end
+	GameClock.Wait(config.signSeconds)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	if not mobModel.Parent or not humanoid or humanoid.Health <= 0 then
+		return
+	end
+	local spawner = (require :: any)(ServerScriptService.Services.MobSpawnService)
+	for _, spot in spots do
+		for _, mob in spawner:SpawnMobsAt(room, spot, 1) do
+			table.insert(living, mob)
+		end
+	end
+end
+
+-- CHAKRA PULSE (2026-12-20, the user's pick): `pulses` waves roll out
+-- from him one after another, `pulseGap` apart. Each is `bands` rings
+-- `bandWidth` wide, the next ring out `bandStep` seconds after the last,
+-- so the warning and the hit run outwards: get outside it, or roll
+-- through it. The Beast's Closing Rings' sounds on each wave.
+--
+-- config: pulses, bands, bandWidth, bandStep, pulseGap, damage,
+-- windUpDuration, hitFrameDuration
+function MobService.RunChakraPulse(self: typeof(MobService), mobModel: Model, config: any)
+	local root = getRoot(mobModel)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid then
+		return
+	end
+	local ground = snapToGround(root.Position) or (root.Position - Vector3.new(0, 3, 0))
+	local width: number = config.bandWidth
+	for pulse = 1, config.pulses do
+		for band = 1, config.bands do
+			if not mobModel.Parent or humanoid.Health <= 0 or mobModel:GetAttribute("AttackInterrupted") == true then
+				return
+			end
+			task.spawn(self.SpawnHitbox, self, mobModel, {
+				hitbox = {
+					shape = "circle",
+					size = Vector3.new(band * width * 2, (band - 1) * width * 2, band * width * 2),
+				},
+				cframe = CFrame.new(ground),
+				damage = config.damage,
+				canRagdoll = false,
+				windUpDuration = config.windUpDuration,
+				hitFrameDuration = config.hitFrameDuration,
+				rangedTelegraph = true,
+				sweepFrom = ground,
+				onHitStart = if band == 1
+					then function()
+						local pitch = MOB_SOUND_PITCH_MIN + math.random() * (MOB_SOUND_PITCH_MAX - MOB_SOUND_PITCH_MIN)
+						for _, soundId in CLOSING_RINGS_SOUND_IDS do
+							playSoundAt(soundId, ground, pitch)
+						end
+					end
+					else nil,
+			})
+			GameClock.Wait(config.bandStep)
+		end
+		if pulse < config.pulses then
+			GameClock.Wait(config.pulseGap)
+		end
+	end
+	-- The last ring lands before he moves on.
+	GameClock.Wait(config.windUpDuration + config.hitFrameDuration)
+end
+
+-- PUPPET CLONES (2026-12-20, the user's pick): `count` copies of him
+-- (`cloneName`, a MobData row on his rig) appear in a puff of dust either
+-- side of his target, and he and every copy fire the Senbon Storm at
+-- once. One hit pops a copy (dust, gone, its cone with it). Whatever is
+-- left vanishes once the storm is over. Blocks for the storm.
+--
+-- config: count, cloneName, spreadDegrees, appearSeconds, senbon (the
+-- Senbon Storm's config)
+function MobService.RunPuppetClones(self: typeof(MobService), mobModel: Model, target: Model, config: any)
+	local root = getRoot(mobModel)
+	local room = roomOf(mobModel)
+	local targetRoot = getRoot(target)
+	if not root or not room or not targetRoot then
+		return
+	end
+	local spawner = (require :: any)(ServerScriptService.Services.MobSpawnService)
+	local offset = (root.Position - targetRoot.Position) * Vector3.new(1, 0, 1)
+	if offset.Magnitude < 1 then
+		offset = Vector3.new(0, 0, 15)
+	end
+	local clones: { Model } = {}
+	local function pop(clone: Model)
+		local cloneRoot = getRoot(clone)
+		if cloneRoot and clone.Parent then
+			emitVFXPart(MIST_DUST_VFX, cloneRoot.CFrame, nil, { GroundSnapDistance = MIST_DUST_GROUND_SNAP_STUDS })
+			emitVanishBurst(clone, cloneRoot)
+		end
+		clone:SetAttribute("AttackInterrupted", true)
+		GameClock.Debris(clone, 0.05)
+	end
+	for index = 1, config.count do
+		-- Spread evenly round the target, starting either side of him.
+		local turn = math.rad(config.spreadDegrees) * (if index % 2 == 1 then 1 else -1) * math.ceil(index / 2)
+		local spot = targetRoot.Position + (CFrame.fromEulerAnglesYXZ(0, turn, 0) * offset)
+		local ground = floorUnder(spot + Vector3.new(0, 6, 0))
+		if not ground then
+			continue
+		end
+		emitVFXPart(MIST_DUST_VFX, CFrame.new(ground + Vector3.new(0, 3, 0)), nil, {
+			GroundSnapDistance = MIST_DUST_GROUND_SNAP_STUDS,
+		})
+		local clone = spawner:SpawnNamedMobAt(room, config.cloneName, ground + Vector3.new(0, 3, 0))
+		if clone then
+			table.insert(clones, clone)
+		end
+	end
+	for _, soundId in MIST_JUMP_SOUND_IDS do
+		playSoundAt(soundId, targetRoot.Position, nil, true)
+	end
+	-- They fade in, then all fire together. One hit pops a copy from here
+	-- on (armed only now: a spawning mob's health is set and scaled as it
+	-- appears, which is no hit).
+	GameClock.Wait(config.appearSeconds)
+	for _, clone in clones do
+		local cloneHumanoid = clone:FindFirstChildOfClass("Humanoid")
+		if cloneHumanoid then
+			cloneHumanoid.HealthChanged:Connect(function(health: number)
+				if health < cloneHumanoid.MaxHealth and clone.Parent then
+					pop(clone)
+				end
+			end)
+		end
+	end
+	for _, clone in clones do
+		if clone.Parent then
+			local cloneRoot = getRoot(clone)
+			if cloneRoot then
+				cloneRoot.CFrame = CFrame.lookAt(
+					cloneRoot.Position,
+					Vector3.new(targetRoot.Position.X, cloneRoot.Position.Y, targetRoot.Position.Z)
+				)
+			end
+			task.spawn(self.RunSenbonStorm, self, clone, config.senbon)
+		end
+	end
+	self:RunSenbonStorm(mobModel, config.senbon)
+	for _, clone in clones do
+		if clone.Parent then
+			pop(clone)
+		end
+	end
 end
 
 --[ Ranged attack pipeline ]--
