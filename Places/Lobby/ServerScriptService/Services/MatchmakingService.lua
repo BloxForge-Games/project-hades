@@ -465,10 +465,12 @@ function MatchmakingService.Refusal(
 	dungeonId: string,
 	difficulty: string
 ): string?
-	if not DungeonData[dungeonId] or not DifficultyData.IsValid(difficulty) then
+	local leader = players[1]
+	if not leader or not DungeonData[dungeonId] or not DifficultyData.IsValid(difficulty) then
 		return "That dungeon can't be played."
 	end
-	return refusal(players, dungeonId, difficulty)
+	-- The first player leads (the difficulty is the leader's, see refusal).
+	return refusal(players, leader, dungeonId, difficulty)
 end
 
 -- A queue pad's lobby (PadQueueService): `players` (this server, `leader`
@@ -491,7 +493,7 @@ function MatchmakingService.LaunchGroup(
 			return false
 		end
 	end
-	local refused = refusal(players, dungeonId, difficulty)
+	local refused = refusal(players, leader, dungeonId, difficulty)
 	if refused then
 		for _, member in players do
 			notify(member, "Can't Start", refused)
