@@ -14,6 +14,9 @@
 	  IDLE   every IDLE_MIN-IDLE_MAX seconds one NPC within IDLE_STUDS of
 	         the player says something to no one in particular.
 	  GAP    no NPC speaks within MIN_GAP_SECONDS of another's line.
+	  NEAR   (2026-12-22) while an NPC is within NEAR_STUDS the idle
+	         comes every NEAR_IDLE_MIN-NEAR_IDLE_MAX seconds and favours
+	         it (NEAR_IDLE_WEIGHT). Greets are certain since then too.
 
 	Silent while the player is dead, in a cutscene or talking to an NPC,
 	and the moment a conversation opens every bark still showing is
@@ -49,17 +52,29 @@ local NPC_FOLDER_NAME = "NPCs"
 local GREET_STUDS = 27
 -- The player must step this far away before the NPC can greet again.
 local GREET_RESET_STUDS = 28
-local GREET_CHANCE = 0.6
+-- Always since 2026-12-22 (was 85%).
+local GREET_CHANCE = 1
 -- Bark-only town folk (2026-12-20: no DialogueGraph, so no talk prompt)
 -- have nothing else to say, so they always greet and get this many
 -- tickets in the idle draw against a talkable NPC's one.
 local AMBIENT_GREET_CHANCE = 1
 local AMBIENT_IDLE_WEIGHT = 3
-local GREET_COOLDOWN_SECONDS = 25
+-- 12 s since 2026-12-22 (was 18).
+local GREET_COOLDOWN_SECONDS = 12
+-- How long an approach's greeting waits for another line to finish.
+local GREET_WAIT_SECONDS = 8
 local IDLE_STUDS = 61
-local IDLE_MIN_SECONDS = 15
-local IDLE_MAX_SECONDS = 25
-local MIN_GAP_SECONDS = 10
+-- Close by (2026-12-22, the user's call: not chatty enough up close).
+local NEAR_STUDS = 18
+local NEAR_IDLE_MIN_SECONDS = 4
+local NEAR_IDLE_MAX_SECONDS = 7
+local NEAR_IDLE_WEIGHT = 5
+-- Chattier (2026-12-21, the user's call): idle 8-14 s (was 15-25), a
+-- 6 s gap (was 10), greets 85% of the time (was 60%) every 18 s (was 25).
+local IDLE_MIN_SECONDS = 8
+local IDLE_MAX_SECONDS = 14
+-- 4 s since 2026-12-22 (was 6), so the close-by lines are not held back.
+local MIN_GAP_SECONDS = 4
 -- How often the approach check runs.
 local CHECK_SECONDS = 0.5
 
@@ -75,6 +90,8 @@ type Speaker = {
 	model: Model,
 	voice: HubNpcLines.NpcVoice,
 	near: boolean,
+	-- When the player came within GREET_STUDS; nil while away.
+	arrivedAt: number?,
 	lastGreetAt: number,
 }
 
@@ -95,8 +112,11 @@ local function voiceFor(model: Model): HubNpcLines.NpcVoice?
 	return nil
 end
 
-local function scheduleIdle()
-	nextIdleAt = os.clock() + IDLE_MIN_SECONDS + math.random() * (IDLE_MAX_SECONDS - IDLE_MIN_SECONDS)
+-- `near`: an NPC is within NEAR_STUDS, so the next line comes sooner.
+local function scheduleIdle(near: boolean?)
+	local low = if near then NEAR_IDLE_MIN_SECONDS else IDLE_MIN_SECONDS
+	local high = if near then NEAR_IDLE_MAX_SECONDS else IDLE_MAX_SECONDS
+	nextIdleAt = os.clock() + low + math.random() * (high - low)
 end
 
 local function canSpeak(): boolean
@@ -130,7 +150,7 @@ local function secondsFor(line: string): number
 	return lines.MinBubbleSeconds + (lines.MaxBubbleSeconds - lines.MinBubbleSeconds) * alpha
 end
 
-local function say(speaker: Speaker, pool: "greet" | "idle" | "ouch"): boolean
+local function say(speaker: Speaker, pool: "greet" | "idle"): boolean
 	local head = speaker.model:FindFirstChild("Head")
 	if not head or not head:IsA("BasePart") then
 		return false
@@ -153,8 +173,9 @@ local function say(speaker: Speaker, pool: "greet" | "idle" | "ouch"): boolean
 	return true
 end
 
+-- Bark-only town folk: no talk and no booth (LobbyNPCService).
 local function isAmbient(speaker: Speaker): boolean
-	return speaker.model:GetAttribute("DialogueGraph") == nil
+	return speaker.model:GetAttribute("DialogueGraph") == nil and speaker.model:GetAttribute("Booth") == nil
 end
 
 local function distanceTo(speaker: Speaker, position: Vector3): number
@@ -178,31 +199,47 @@ local function check()
 	for _, speaker in speakers do
 		local distance = distanceTo(speaker, position)
 		if not speaker.near and distance <= GREET_STUDS then
-			speaker.near = true
-			if
-				now - speaker.lastGreetAt >= GREET_COOLDOWN_SECONDS
-				and math.random() < (if isAmbient(speaker) then AMBIENT_GREET_CHANCE else GREET_CHANCE)
-				and canSpeak()
-				and say(speaker, "greet")
-			then
-				speaker.lastGreetAt = now
-			end
-		elseif speaker.near and distance > GREET_RESET_STUDS then
-			speaker.near = false
-		end
-	end
-	-- Idle: one NPC in earshot, now and then.
-	if now >= nextIdleAt then
-		scheduleIdle()
-		if canSpeak() then
-			local inRange = {}
-			for _, speaker in speakers do
-				if distanceTo(speaker, position) <= IDLE_STUDS then
-					for _ = 1, if isAmbient(speaker) then AMBIENT_IDLE_WEIGHT else 1 do
-						table.insert(inRange, speaker)
-					end
+			local arrivedAt = speaker.arrivedAt or now
+			speaker.arrivedAt = arrivedAt
+			-- Someone else is talking: wait, for up to GREET_WAIT_SECONDS
+			-- of the approach, rather than lose the greeting (2026-12-22).
+			local blocked = not canSpeak()
+			if not blocked or now - arrivedAt > GREET_WAIT_SECONDS then
+				speaker.near = true
+				if
+					not blocked
+					and now - speaker.lastGreetAt >= GREET_COOLDOWN_SECONDS
+					and math.random() < (if isAmbient(speaker) then AMBIENT_GREET_CHANCE else GREET_CHANCE)
+					and say(speaker, "greet")
+				then
+					speaker.lastGreetAt = now
 				end
 			end
+		elseif distance > GREET_RESET_STUDS then
+			speaker.near = false
+			speaker.arrivedAt = nil
+		end
+	end
+	-- Idle: one NPC in earshot, now and then; sooner, and most likely the
+	-- close one, while an NPC is within NEAR_STUDS.
+	if now >= nextIdleAt then
+		local anyNear = false
+		local inRange = {}
+		for _, speaker in speakers do
+			local distance = distanceTo(speaker, position)
+			if distance <= IDLE_STUDS then
+				local weight = if isAmbient(speaker) then AMBIENT_IDLE_WEIGHT else 1
+				if distance <= NEAR_STUDS then
+					anyNear = true
+					weight = math.max(weight, NEAR_IDLE_WEIGHT)
+				end
+				for _ = 1, weight do
+					table.insert(inRange, speaker)
+				end
+			end
+		end
+		scheduleIdle(anyNear)
+		if canSpeak() then
 			if #inRange > 0 then
 				say(inRange[math.random(#inRange)], "idle")
 			end
@@ -239,25 +276,6 @@ local function track(model: Model)
 end
 
 --[ Public ]--
-
--- `model` was just swung at or shot at (LobbyNpcFlinchController): it
--- yelps a line from its "ouch" pool at once, on every hit (2026-12-20),
--- replacing whatever it was saying and past the usual gap between lines.
--- The Spirit Companion gives way to it. Quiet only while the player is in
--- a conversation.
-function LobbyNpcBarkController.Yelp(_self: typeof(LobbyNpcBarkController), model: Model)
-	local character = Players.LocalPlayer.Character
-	if character and character:GetAttribute(Attributes.TalkingToNPC) == true then
-		return
-	end
-	ChatBubbleController:Hide(COMPANION_BUBBLE_KEY)
-	for _, speaker in speakers do
-		if speaker.model == model then
-			say(speaker, "ouch")
-			return
-		end
-	end
-end
 
 --[ Lifecycle ]--
 

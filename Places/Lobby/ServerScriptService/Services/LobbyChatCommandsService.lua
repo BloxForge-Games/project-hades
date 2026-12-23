@@ -24,6 +24,13 @@
 	rebuilds from the fresh profile on rejoin. Same command as the Dungeons
 	place's; the Lobby is where a fresh start is usually wanted.
 
+	--- /scroll <enchantment name | random> [1-3] [count] ---
+
+	Puts enchantment scrolls straight into YOUR scroll storage (the
+	profile's EnchantmentScrolls, the same +1 a Dungeons pickup writes;
+	there are no drops to pick up here). Any weapon or armor enchantment;
+	no tier rolls one per scroll at the scroll odds (60 / 30 / 10).
+
 	--- /level <level> ---
 
 	Sets YOUR level (ExperienceService:SetLevel), with 0 EXP into it.
@@ -127,6 +134,7 @@ local RangedWeaponData = require(ReplicatedStorage.Submodules.Core.Shared.Data.R
 local MeleeWeaponTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.MeleeWeaponTypes)
 local RangedWeaponTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RangedWeaponTypes)
 local EnchantmentNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.EnchantmentNames)
+local EnchantmentScrollData = require(ReplicatedStorage.Submodules.Core.Shared.Data.EnchantmentScrollData)
 local ItemRarity = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ItemRarity)
 local addAllGear = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.addAllGear)
 local addAllSpells = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Arcane.addAllSpells)
@@ -992,6 +1000,55 @@ COMMANDS = {
 			)
 		end,
 	},
+	scroll = {
+		usage = "/scroll <enchantment name | random> [1-3] [count]",
+		description = "Adds enchantment scrolls to YOUR storage: any weapon or armor enchantment by name, or random, at tier 1-3 (rolled 60/30/10 each when omitted), count 1-50 (default 1).",
+		handler = function(player: Player, args: { string }): string?
+			-- Up to two trailing numbers: the tier, then the count. Names can
+			-- hold spaces ("Weapon Mastery"), so the rest is the name.
+			local words = table.clone(args)
+			local numbers: { number } = {}
+			while #words > 0 and #numbers < 2 and tonumber(words[#words]) do
+				table.insert(numbers, 1, tonumber(table.remove(words)) :: number)
+			end
+			local query = table.concat(words, " ")
+			if query == "" then
+				return "Usage: /scroll <enchantment name | random> [1-3] [count]"
+			end
+			local tier = numbers[1]
+			if tier and tier ~= enchantmentTier.Clamp(tier) then
+				return "The tier must be 1, 2 or 3."
+			end
+			local count = math.clamp(math.floor(numbers[2] or 1), 1, 50)
+			local random = query == "random" or query == "roll"
+			local named: string? = nil
+			if not random then
+				named = EnchantmentScrollData.Find(query)
+				if not named then
+					return "Unknown enchantment. Try a weapon or armor enchantment's name, or random."
+				end
+			end
+			local profile = DataService:GetProfileData(player)
+			if next(profile) == nil then
+				return "Your data has not loaded yet."
+			end
+			local scrolls = profile[EnchantmentScrollData.ProfileKey]
+			if typeof(scrolls) ~= "table" then
+				scrolls = {}
+			end
+			local given: { string } = {}
+			for _ = 1, count do
+				local rolledEnchantment, rolledTier = EnchantmentScrollData.Roll()
+				local enchantment = named or rolledEnchantment
+				local scrollTier = tier or (if named then enchantmentTier.Roll() else rolledTier)
+				local key = EnchantmentScrollData.Key(enchantment, scrollTier)
+				scrolls[key] = math.max(0, math.floor(tonumber(scrolls[key]) or 0)) + 1
+				table.insert(given, EnchantmentScrollData.DisplayName(enchantment, scrollTier))
+			end
+			DataService:SetProfileValue(player, EnchantmentScrollData.ProfileKey, scrolls)
+			return "Added " .. table.concat(given, ", ") .. "."
+		end,
+	},
 	wipedata = {
 		usage = "/wipedata",
 		description = "Wipes YOUR player data back to defaults and kicks you so it reloads.",
@@ -1154,6 +1211,7 @@ local PANEL_PRESETS: { [string]: { string } } = {
 	allgear = { "all" },
 	bonusstat = { "roll", "clear" },
 	enchant = { "random", "clear" },
+	scroll = { "random" },
 }
 
 local function publishCatalogue()

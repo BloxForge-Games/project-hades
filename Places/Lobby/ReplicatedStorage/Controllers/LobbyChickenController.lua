@@ -7,6 +7,12 @@
 	pivot facing -Z); the original is destroyed on this client once it
 	has been cloned, and again if streaming ever sends it back.
 
+	The model (2026-12-21) is the group's own hen, made with Tripo from
+	four views and cut in Blender into the parts the motion below reads
+	by name: Primary (body and tail), Head (comb, beak, wattles), Left
+	and Right Thigh, Left and Right Foot. It has no separate wings, so a
+	flee hops without flapping.
+
 	Each SPOT is a home point, a wander radius and a count range; every
 	session it gets a fresh count in that range (MAX_CHICKENS in all).
 	Every part's offset from the pivot is recorded once, and each frame a
@@ -17,7 +23,10 @@
 	  * Idle: the head snaps to a new angle (turned, cocked) and holds
 	    it, as a chicken does.
 	  * Peck: the body tips forward round the hips and the head stoops
-	    to the ground, then bursts of two or three quick pecks.
+	    to the ground, then bursts of two or three quick pecks. The head
+	    is its own mesh with no neck, so it only ever turns, round a
+	    hinge inside the body (NECK_BELOW, NECK_BEHIND): it never slides
+	    off (2026-12-22).
 	  * Walk: the body bobs and waddles, legs step forward and back in
 	    turn, the feet lifted a little.
 	  * Flee: when the local player comes within FLEE_RADIUS it runs
@@ -107,11 +116,13 @@ local ACCELERATION = 8
 
 -- Behaviour: the chance the next spell is a walk or a pecking bout (the
 -- rest are idle), and how long each lasts (seconds).
+-- 2026-12-22: pecking was 0.35 of spells for 2-5 s, so they always
+-- seemed to be at it; now rarer and shorter.
 local WALK_CHANCE = 0.4
-local PECK_CHANCE = 0.35
+local PECK_CHANCE = 0.18
 local WALK_TIMEOUT = 6
-local PECK_MIN = 2
-local PECK_MAX = 5
+local PECK_MIN = 1.5
+local PECK_MAX = 3
 local IDLE_MIN = 1.5
 local IDLE_MAX = 4
 
@@ -139,35 +150,54 @@ local JERK_PITCH = 0.2
 local HEAD_SNAP = 24
 
 -- Pecking: the body's forward tip and the head's stoop at full lean
--- (radians), the length of one peck (seconds), its extra dip (radians)
--- and drop (studs), pecks a burst, and the pause between bursts.
-local PECK_BODY_PITCH = 0.35
-local PECK_HEAD_PITCH = 0.55
-local PECK_TIME = 0.2
-local PECK_DIP = 0.45
-local PECK_DROP = 0.22
+-- (radians), the length of one peck (seconds) and its extra dip
+-- (radians), how far the body squats (studs), pecks a burst, and the
+-- pause between bursts.
+-- 2026-12-22 (the head came off the body: it was slid 0.4 forward and
+-- 0.3 down on each peck): the head only turns now, round a hinge
+-- NECK_BELOW under and NECK_BEHIND behind its centre, inside the body
+-- where the head sits on it, so its back stays seated; the reach comes
+-- from the body tipping further instead.
+local PECK_BODY_PITCH = 0.72
+local PECK_HEAD_PITCH = 0.6
+local PECK_TIME = 0.24
+local PECK_DIP = 0.32
+local PECK_SQUAT = 0.14
+local NECK_BELOW = 0.28
+local NECK_BEHIND = 0.13
 local PECK_BURST_MIN = 2
 local PECK_BURST_MAX = 3
-local PECK_PAUSE_MIN = 0.4
-local PECK_PAUSE_MAX = 1.1
+local PECK_PAUSE_MIN = 0.8
+local PECK_PAUSE_MAX = 1.8
 -- How fast the lean eases in and out (1/s).
 local LEAN_RATE = 7
 
 -- Walking: studs a step cycle covers (walking, fleeing), the body's bob
 -- (studs) and waddle roll (radians), and the step's reach and lift
 -- (studs, at the foot; a thigh moves half as far).
-local STRIDE_WALK = 0.55
-local STRIDE_FLEE = 1.5
-local BOB = 0.05
-local WADDLE = 0.09
-local STEP_REACH = 0.14
-local STEP_LIFT = 0.08
+-- 2026-12-21 polish (it bounced: the feet rode the bob, eight bobs a
+-- second): the feet stay on the ground and only lift on their forward
+-- swing; the body dips softly once a step and sways over the standing
+-- foot (WADDLE roll, SWAY across, TWIST turn); the head does a
+-- chicken's bob, held back while the body walks under it, then thrust
+-- forward (HEAD_THRUST_SHARE of each step). 2026-12-22: a nod of
+-- HEAD_NOD radians round the neck hinge, not a slide (it came loose).
+local STRIDE_WALK = 0.8
+local STRIDE_FLEE = 1.6
+local BOB = 0.035
+local WADDLE = 0.07
+local SWAY = 0.04
+local TWIST = 0.08
+local STEP_REACH = 0.2
+local STEP_LIFT = 0.12
+local HEAD_NOD = 0.14
+local HEAD_THRUST_SHARE = 0.3
 
 -- Fleeing: the hop (studs), the body's forward lean (radians), the wing
 -- flap rate (beats a second) and its widest angle (radians), and how
 -- fast flapping eases in and out (1/s).
-local HOP = 0.28
-local FLEE_LEAN = 0.18
+local HOP = 0.16
+local FLEE_LEAN = 0.22
 local FLAP_HZ = 9
 local FLAP_ANGLE = 1.2
 local FLAP_EASE = 6
@@ -183,6 +213,20 @@ local GROUND_SMOOTH = 10
 
 -- Chickens farther than this from the camera are not updated.
 local SLEEP_DISTANCE = 150
+
+-- Terrain is drawn a little above where rays meet it: a chicken on
+-- terrain stands TERRAIN_LIFT higher (2026-12-21: feet sank into it).
+local TERRAIN_LIFT = 0.3
+-- Not walking into things (2026-12-21): a walk only heads for a point
+-- with a clear line to it at BODY_HEIGHT (TARGET_TRIES goes), and a
+-- moving chicken feels FEEL_AHEAD ahead every FEEL_SECONDS: a walk
+-- stops short, a flee swerves. Ground that rises more than STEP_UP in a
+-- step counts as in the way.
+local BODY_HEIGHT = 0.5
+local TARGET_TRIES = 6
+local FEEL_AHEAD = 0.9
+local FEEL_SECONDS = 0.15
+local STEP_UP = 0.6
 
 --[ Types ]--
 
@@ -240,6 +284,8 @@ type Chicken = {
 	burstPecks: number,
 	nextBurstAt: number,
 	phase: number,
+	-- When it next feels ahead.
+	nextFeelAt: number,
 }
 
 --[ Controller ]--
@@ -255,6 +301,8 @@ local pivotLift = DEFAULT_PIVOT_LIFT
 local playerRoot: BasePart? = nil
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
+-- Grass, flowers and other walk-through dressing are not ground or walls.
+rayParams.RespectCanCollide = true
 local BASEPLATES_NAME = "PlayerBaseplates"
 
 --[ Helpers ]--
@@ -312,7 +360,23 @@ end
 -- `fromY`.
 local function groundAt(x: number, z: number, fromY: number, length: number): number?
 	local result = workspace:Raycast(Vector3.new(x, fromY, z), Vector3.new(0, -length, 0), rayParams)
-	return if result then result.Position.Y else nil
+	if not result then
+		return nil
+	end
+	return result.Position.Y + (if result.Instance == workspace.Terrain then TERRAIN_LIFT else 0)
+end
+
+-- True if a chicken standing at `from` (on the ground at `groundY`) can
+-- walk `reach` studs along `direction`: nothing at body height and no
+-- step up too tall at the end.
+local function clearAhead(from: Vector3, groundY: number, direction: Vector3, reach: number): boolean
+	local body = Vector3.new(from.X, groundY + BODY_HEIGHT, from.Z)
+	if workspace:Raycast(body, direction * reach, rayParams) then
+		return false
+	end
+	local ending = body + direction * reach
+	local y = groundAt(ending.X, ending.Z, groundY + GROUND_RAY_UP, GROUND_RAY_LENGTH)
+	return y ~= nil and y - groundY <= STEP_UP
 end
 
 -- Places a chicken never goes, (x, z) and radius (2026-12-21: the plaza
@@ -421,7 +485,7 @@ local function buildRig(template: Model, parent: Instance): (Model, { RigPart },
 		end
 	end
 	local head = neckPosition or (if headCount > 0 then headSum / headCount else Vector3.new(0, 0.67, -0.4))
-	local neck = Vector3.new(0, head.Y - 0.3, head.Z + 0.12)
+	local neck = Vector3.new(0, head.Y - NECK_BELOW, head.Z + NECK_BEHIND)
 	local hip = if hipCount > 0 then hipSum / hipCount else Vector3.new(0, -0.5, 0.1)
 	model.Parent = parent
 	return model, rig, neck, Vector3.new(0, hip.Y, hip.Z)
@@ -481,17 +545,30 @@ local function newChicken(template: Model, spot: Spot, parent: Instance): Chicke
 		burstPecks = 0,
 		nextBurstAt = 0,
 		phase = rng:NextNumber(0, 100),
+		nextFeelAt = 0,
 	}
 end
 
 -- Picks the next calm spell: a walk, a pecking bout or an idle.
 local function nextSpell(chicken: Chicken, now: number)
 	local roll = rng:NextNumber()
+	local target: Vector3? = nil
 	if roll < WALK_CHANCE then
-		local angle = rng:NextNumber(0, 2 * math.pi)
-		local distance = chicken.radius * math.sqrt(rng:NextNumber())
-		local x, z = keepOut(chicken.home.X + math.cos(angle) * distance, chicken.home.Z + math.sin(angle) * distance)
-		chicken.target = Vector3.new(x, 0, z)
+		local here = Vector3.new(chicken.x, 0, chicken.z)
+		for _ = 1, TARGET_TRIES do
+			local angle = rng:NextNumber(0, 2 * math.pi)
+			local distance = chicken.radius * math.sqrt(rng:NextNumber())
+			local x, z =
+				keepOut(chicken.home.X + math.cos(angle) * distance, chicken.home.Z + math.sin(angle) * distance)
+			local offset = Vector3.new(x, 0, z) - here
+			if offset.Magnitude > 0.8 and clearAhead(here, chicken.ground, offset.Unit, offset.Magnitude) then
+				target = Vector3.new(x, 0, z)
+				break
+			end
+		end
+	end
+	if target then
+		chicken.target = target
 		chicken.state = "walk"
 		chicken.stateUntil = now + WALK_TIMEOUT
 	elseif roll < WALK_CHANCE + PECK_CHANCE then
@@ -564,6 +641,33 @@ local function think(chicken: Chicken, now: number, deltaTime: number, threat: V
 		wantedSpeed = FLEE_SPEED
 		wantedYaw = math.atan2(-direction.X, -direction.Z)
 		turnRate = FLEE_TURN_RATE
+	end
+
+	-- Something in the way: a walk ends there; a flee swerves.
+	if wantedSpeed > 0 and now >= chicken.nextFeelAt then
+		chicken.nextFeelAt = now + FEEL_SECONDS
+		local facing = Vector3.new(-math.sin(chicken.yaw), 0, -math.cos(chicken.yaw))
+		if not clearAhead(position, chicken.ground, facing, FEEL_AHEAD) then
+			if chicken.state == "walk" then
+				chicken.state = "idle"
+				chicken.stateUntil = now + rng:NextNumber(IDLE_MIN, IDLE_MAX)
+				wantedSpeed = 0
+			else
+				local swerve = if chicken.fleeJitter >= 0 then 1 else -1
+				chicken.fleeJitter = math.clamp(chicken.fleeJitter + swerve * 1.2, -2.6, 2.6)
+				wantedYaw = chicken.yaw + swerve * 1.4
+				if
+					not clearAhead(
+						position,
+						chicken.ground,
+						CFrame.Angles(0, swerve * 1.4, 0):VectorToWorldSpace(facing),
+						FEEL_AHEAD
+					)
+				then
+					wantedSpeed = 0
+				end
+			end
+		end
 	end
 
 	-- Turn smoothly, then move along the facing (slower mid-turn).
@@ -648,28 +752,41 @@ end
 local function pose(chicken: Chicken, now: number, parts: { BasePart }, frames: { CFrame })
 	local move = math.clamp(chicken.speed / WALK_SPEED, 0, 1)
 	local phase = chicken.stepPhase
-	local bob = math.abs(math.sin(phase)) * BOB * move
+	local walking = move * (1 - chicken.flap)
+	-- Lowest as a foot plants, twice a cycle, smooth.
+	local bob = (0.5 - 0.5 * math.cos(2 * phase)) * BOB * walking
 	local hop = math.abs(math.sin(phase)) * HOP * chicken.flap
-	local roll = math.sin(phase) * WADDLE * move * (1 - chicken.flap)
+	-- Over the standing foot: left foot back (sin < 0) is the right
+	-- stepping, and so on.
+	local sway = math.sin(phase)
+	local roll = sway * WADDLE * walking
+	local twist = sway * TWIST * walking
 	local pitch = chicken.lean * PECK_BODY_PITCH + chicken.flap * FLEE_LEAN
 	local dip = peckDip(chicken, now)
+	local squat = chicken.lean * PECK_SQUAT
 
-	local root = CFrame.new(chicken.x, chicken.ground + pivotLift + bob + hop, chicken.z)
-		* CFrame.Angles(0, chicken.yaw, 0)
+	local base = CFrame.new(chicken.x, chicken.ground + pivotLift, chicken.z) * CFrame.Angles(0, chicken.yaw, 0)
+	local root = base * CFrame.new(sway * SWAY * walking, bob + hop - squat, 0) * CFrame.Angles(0, twist, 0)
 	-- The upper body tips forward (negative X turn) round the hips.
 	local upper = root * chicken.hip * CFrame.Angles(-pitch, 0, roll) * chicken.hipInverse
-	local drop = dip * PECK_DROP
+	-- The head bob: two thrusts a cycle (one a step).
+	local stepT = (phase / math.pi) % 1
+	local thrust = if stepT < HEAD_THRUST_SHARE
+		then math.sin(stepT / HEAD_THRUST_SHARE * math.pi / 2)
+		else 1 - (stepT - HEAD_THRUST_SHARE) / (1 - HEAD_THRUST_SHARE)
+	local nod = (thrust - 0.5) * HEAD_NOD * walking
+	-- Turned only, round the neck hinge: the head stays on the body.
 	local head = upper
-		* CFrame.new(0, -drop, -drop * 0.5)
 		* chicken.neck
 		* CFrame.Angles(
-			-(chicken.headPitch + chicken.lean * PECK_HEAD_PITCH + dip * PECK_DIP),
-			chicken.headYaw,
-			chicken.headRoll
+			-(chicken.headPitch + chicken.lean * PECK_HEAD_PITCH + dip * PECK_DIP + nod),
+			chicken.headYaw - twist,
+			chicken.headRoll - roll
 		)
 		* chicken.neckInverse
 	local flap = (0.5 + 0.5 * math.sin(now * FLAP_HZ * 2 * math.pi + chicken.phase)) * FLAP_ANGLE * chicken.flap
 	local stepLeft = math.sin(phase)
+	-- A foot lifts only on its forward swing (moving toward -Z).
 	local liftLeft = math.max(0, math.cos(phase))
 	local liftRight = math.max(0, -math.cos(phase))
 
@@ -686,11 +803,14 @@ local function pose(chicken: Chicken, now: number, parts: { BasePart }, frames: 
 		elseif kind == "wingRight" then
 			frame = upper * rigPart.hinge * CFrame.Angles(0, 0, flap) * rigPart.hingeInverse * rigPart.offset
 		else
-			-- Legs step (forward is -Z) and lift, without the body's tip.
+			-- Legs step (forward is -Z) and lift from the ground, not the
+			-- bobbing body (a hop lifts them too); a thigh follows the
+			-- body halfway.
 			local left = kind == "legLeft"
 			local step = (if left then stepLeft else -stepLeft) * STEP_REACH * move * rigPart.reach
 			local lift = (if left then liftLeft else liftRight) * STEP_LIFT * move * rigPart.reach
-			frame = root * CFrame.new(0, lift, -step) * rigPart.offset
+			local follow = (1 - rigPart.reach) * (bob - squat)
+			frame = base * CFrame.new(0, lift + hop + follow, -step) * rigPart.offset
 		end
 		table.insert(parts, rigPart.part)
 		table.insert(frames, frame)

@@ -270,6 +270,8 @@ local REVIVE_PROMPT_POLL_SECONDS = 0.25
 
 LifeService._lives = {} :: { [number]: { current: number, max: number } }
 LifeService._deathState = {} :: { [number]: DeathEntry }
+-- Players a lethal hit can't down (SetUndying: the first-run tutorial).
+LifeService._undying = {} :: { [Player]: boolean? }
 -- Token per open revive window; the expiry callback aborts if a revive
 -- (or a leave) replaced or cleared it.
 LifeService._deathWindowTokens = {} :: { [number]: any }
@@ -297,6 +299,8 @@ LifeService._downedBodies = (setmetatable({}, { __mode = "k" }) :: any) :: { [Mo
 LifeService._lobbyTeleportToken = nil :: any
 
 LifeService.OnLifeLost = Signal.new() -- (player)
+-- An undying player's lethal hit was turned away (SetUndying).
+LifeService.OnUndyingSaved = Signal.new() -- (player)
 -- DOWNED: the player is out of lives and the revive window just opened.
 -- Listeners that treat the player as gone for good belong on
 -- OnPlayerFullyDied instead.
@@ -694,6 +698,12 @@ function LifeService.InitializePlayer(self: typeof(LifeService), player: Player,
 	self:_setLives(player, max, max)
 end
 
+-- An undying player is never downed: a lethal hit restores them instead
+-- and fires OnUndyingSaved. The first-run tutorial (TutorialService).
+function LifeService.SetUndying(self: typeof(LifeService), player: Player, undying: boolean)
+	self._undying[player] = if undying then true else nil
+end
+
 -- Returns (current, max). Both zero if the player isn't registered yet.
 function LifeService.GetLives(self: typeof(LifeService), player: Player): (number, number)
 	local entry = self._lives[player.UserId]
@@ -855,6 +865,20 @@ function LifeService.LoseLife(self: typeof(LifeService), player: Player, _fromPo
 
 	-- Already down — don't double-decrement on lingering hits.
 	if self._deathState[userId] then
+		return
+	end
+
+	-- Undying (the first-run tutorial): back to full health, no life spent.
+	if self._undying[player] then
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			humanoid.Health = humanoid.MaxHealth
+		end
+		if character then
+			InvulnerabilityService:ApplyTo(character, POST_LIFE_LOSS_INVULN_SECONDS, "Combat")
+		end
+		self.OnUndyingSaved:Fire(player)
 		return
 	end
 

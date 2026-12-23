@@ -28,6 +28,7 @@
 
 --[ Roblox Services ]--
 
+local ContentProvider = game:GetService("ContentProvider")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
@@ -76,24 +77,31 @@ local STROKE_EASE = 0.06
 
 -- Splashes (2026-12-21, softened the same day): a few fine droplets
 -- thrown up and falling back (DROPS), one faint foam puff (PUFFS), and
--- two thin rings spreading out (an outer one, then a smaller inner one a
--- beat later), drawn as a circle outline (UIStroke) on a flat SurfaceGui,
--- so the water stays clear inside them instead of a solid white disc.
+-- two rings spreading out (an outer one, then a smaller inner one a beat
+-- later).
+--
+-- RIPPLES (2026-12-21 polish: crisp white outlines read as fake). Each
+-- ring is RIPPLE_TEXTURE on a flat part: a soft wave train, a bright
+-- crest with a dark trough behind it and two fainter crests following,
+-- lit from one side and a little uneven round the ring, so the water
+-- stays clear inside. Every ring plays a little differently: turned at
+-- random (the light side moves), a touch oval (RING_OVAL), and its size
+-- and time varied by RING_VARY. It spreads fast then slows, and fades
+-- as it spreads.
 local SOFT_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 local WATER_WHITE = Color3.fromRGB(236, 246, 252)
 local DROPS = 7
 local PUFFS = 1
 -- Rings: each one's start and end width (studs), seconds, delay, and
--- starting see-through; the outline's thickness (pixels at RING_PPS
--- pixels a stud), thinning as it spreads.
+-- starting see-through.
 type RingStyle = { from: number, to: number, seconds: number, delay: number, alpha: number }
 local RINGS: { RingStyle } = {
-	{ from = 0.5, to = 3.6, seconds = 1.2, delay = 0, alpha = 0.3 },
-	{ from = 0.3, to = 2.1, seconds = 1, delay = 0.2, alpha = 0.45 },
+	{ from = 0.4, to = 4, seconds = 1.6, delay = 0, alpha = 0.25 },
+	{ from = 0.2, to = 2.3, seconds = 1.3, delay = 0.25, alpha = 0.55 },
 }
-local RING_PPS = 50
-local RING_THICK = 5
-local RING_THIN = 1.5
+local RIPPLE_TEXTURE = "rbxassetid://125946658324190"
+local RING_OVAL = 0.08
+local RING_VARY = 0.2
 -- SMOOTH RINGS (2026-12-21: they snapped in and out). A ring fades in
 -- over this share of its life instead of appearing at full strength, and
 -- it sits this far over the water. Every live ring is stepped each frame
@@ -132,7 +140,12 @@ export type Body = {
 
 export type Ring = {
 	part: BasePart,
-	stroke: UIStroke,
+	decal: Decal,
+	-- This play's turn, oval stretch and size and time factors.
+	yaw: number,
+	oval: number,
+	sizeBy: number,
+	timeBy: number,
 	-- The play under way (active), its style, size, rest spot (at the
 	-- water's rest height) and start (os.clock()).
 	active: boolean,
@@ -292,36 +305,22 @@ local function quietPart(name: string, parent: Instance): BasePart
 	return part
 end
 
--- A flat, see-through part with a circle outline drawn on its top.
+-- A flat, see-through part with the ripple texture on its top.
 local function makeRing(parent: Instance): Ring
 	local part = quietPart("SplashRing", parent)
 	part.Size = Vector3.new(1, 0.02, 1)
-	local gui = Instance.new("SurfaceGui")
-	gui.Face = Enum.NormalId.Top
-	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
-	gui.PixelsPerStud = RING_PPS
-	gui.LightInfluence = 0
-	gui.Brightness = 1
-	gui.ResetOnSpawn = false
-	gui.Adornee = part
-	gui.Parent = part
-	local circle = Instance.new("Frame")
-	circle.AnchorPoint = Vector2.new(0.5, 0.5)
-	circle.Position = UDim2.fromScale(0.5, 0.5)
-	circle.Size = UDim2.new(1, -RING_THICK * 2, 1, -RING_THICK * 2)
-	circle.BackgroundTransparency = 1
-	circle.Parent = gui
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0.5, 0)
-	corner.Parent = circle
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = WATER_WHITE
-	stroke.Thickness = RING_THICK
-	stroke.Transparency = 1
-	stroke.Parent = circle
+	local decal = Instance.new("Decal")
+	decal.Texture = RIPPLE_TEXTURE
+	decal.Face = Enum.NormalId.Top
+	decal.Transparency = 1
+	decal.Parent = part
 	return {
 		part = part,
-		stroke = stroke,
+		decal = decal,
+		yaw = 0,
+		oval = 1,
+		sizeBy = 1,
+		timeBy = 1,
 		active = false,
 		style = nil,
 		scale = 1,
@@ -338,7 +337,11 @@ local function playRing(ring: Ring, style: RingStyle, at: Vector3, scale: number
 	ring.scale = scale
 	ring.at = at
 	ring.startedAt = os.clock()
-	ring.stroke.Transparency = 1
+	ring.yaw = rng:NextNumber(0, 2 * math.pi)
+	ring.oval = 1 + rng:NextNumber(-RING_OVAL, RING_OVAL)
+	ring.sizeBy = 1 + rng:NextNumber(-RING_VARY, RING_VARY)
+	ring.timeBy = 1 + rng:NextNumber(-RING_VARY, RING_VARY)
+	ring.decal.Transparency = 1
 end
 
 -- One frame of a ring: its spread (eased out), its fade (in over
@@ -353,21 +356,23 @@ local function stepRing(ring: Ring, now: number, offset: number)
 	if t < 0 then
 		return
 	end
-	local share = t / style.seconds
+	local share = t / (style.seconds * ring.timeBy)
 	if share >= 1 then
 		ring.active = false
-		ring.stroke.Transparency = 1
+		ring.decal.Transparency = 1
 		ring.part.CFrame = PARK
 		return
 	end
-	local spread = 1 - (1 - share) * (1 - share)
+	-- Fast at first, slowing (a cubic ease out); fading as it spreads,
+	-- most of it in the second half.
+	local spread = 1 - (1 - share) ^ 3
 	local appear = math.min(share / RING_FADE_IN, 1)
 	appear = appear * appear * (3 - 2 * appear)
-	local width = (style.from + (style.to - style.from) * spread) * ring.scale
-	ring.part.Size = Vector3.new(width, 0.02, width)
-	ring.part.CFrame = CFrame.new(ring.at.X, ring.at.Y + offset + RING_LIFT, ring.at.Z)
-	ring.stroke.Thickness = RING_THICK + (RING_THIN - RING_THICK) * spread
-	ring.stroke.Transparency = 1 - (1 - style.alpha) * appear * (1 - spread)
+	local fade = 1 - share * share
+	local width = (style.from + (style.to - style.from) * spread) * ring.scale * ring.sizeBy
+	ring.part.Size = Vector3.new(width * ring.oval, 0.02, width / ring.oval)
+	ring.part.CFrame = CFrame.new(ring.at.X, ring.at.Y + offset + RING_LIFT, ring.at.Z) * CFrame.Angles(0, ring.yaw, 0)
+	ring.decal.Transparency = 1 - (1 - style.alpha) * appear * fade
 end
 
 -- Every pool made, and the one per-frame step that drives their rings.
@@ -472,6 +477,12 @@ function LobbyFishLooks.MakeSplashes(parent: Instance, count: number): SplashPoo
 	table.insert(pools, pool)
 	if not stepping then
 		stepping = RunService.RenderStepped:Connect(stepRings)
+		local first = list[1]
+		if first then
+			task.spawn(function()
+				ContentProvider:PreloadAsync({ first.rings[1].decal })
+			end)
+		end
 	end
 	return pool
 end
@@ -500,6 +511,58 @@ function LobbyFishLooks.RippleAt(pool: SplashPool, at: Vector3, scale: number)
 	for index, style in RINGS do
 		playRing(splash.rings[index], style, at, scale)
 	end
+end
+
+-- The soft wave-train texture the rings use (see RIPPLE_TEXTURE).
+LobbyFishLooks.RIPPLE_TEXTURE = RIPPLE_TEXTURE
+
+-- Settling after a leap (2026-12-21: fish snapped from the splash
+-- straight back into swimming). Back in the water a fish carries on
+-- down, slowing (SETTLE_DIVE s), hangs a moment, barely finning
+-- (SETTLE_HOVER s), then rises back to its depth and swims on
+-- (SETTLE_RISE s). Settle(t), t the seconds since it went in, gives how
+-- far under its depth it is (a share of SETTLE_DEPTH studs), how much of
+-- its nose-down entry pitch is left (0..1), a little nose-up while it
+-- rises (radians), its stroke (0..1 of a full swim) and its speed (a
+-- share of its swim); nil once it is done.
+local SETTLE_DIVE = 0.4
+local SETTLE_HOVER = 0.55
+local SETTLE_RISE = 1.1
+local SETTLE_RISE_PITCH = 0.12
+local SETTLE_HOVER_STROKE = 0.25
+local SETTLE_HOVER_SPEED = 0.3
+LobbyFishLooks.SETTLE_DEPTH = 0.7
+LobbyFishLooks.SETTLE_SECONDS = SETTLE_DIVE + SETTLE_HOVER + SETTLE_RISE
+-- When the rise starts (seconds in).
+LobbyFishLooks.SETTLE_RISE_AT = SETTLE_DIVE + SETTLE_HOVER
+
+local function smooth(t: number): number
+	t = math.clamp(t, 0, 1)
+	return t * t * (3 - 2 * t)
+end
+
+function LobbyFishLooks.Settle(t: number): (number?, number, number, number, number)
+	if t < 0 or t >= LobbyFishLooks.SETTLE_SECONDS then
+		return nil, 0, 0, 1, 1
+	end
+	local depth, rising = 0, 0
+	if t < SETTLE_DIVE then
+		local u = 1 - t / SETTLE_DIVE
+		depth = 1 - u * u
+	elseif t < SETTLE_DIVE + SETTLE_HOVER then
+		-- A slow drift while it hangs there.
+		depth = 1 + 0.06 * math.sin(math.pi * (t - SETTLE_DIVE) / SETTLE_HOVER)
+	else
+		rising = (t - SETTLE_DIVE - SETTLE_HOVER) / SETTLE_RISE
+		depth = 1 - smooth(rising)
+	end
+	local noseDown = math.exp(-t * 6)
+	local noseUp = math.sin(math.pi * math.clamp(rising, 0, 1)) * SETTLE_RISE_PITCH
+	local wake = smooth(rising)
+	local stroke = SETTLE_HOVER_STROKE + (1 - SETTLE_HOVER_STROKE) * wake
+	-- The leap's speed bleeds off in the dive, then it picks up again.
+	local speed = SETTLE_HOVER_SPEED + (1 - SETTLE_HOVER_SPEED) * wake + noseDown * (1 - SETTLE_HOVER_SPEED)
+	return depth, noseDown, noseUp, stroke, speed
 end
 
 -- Out of sight.

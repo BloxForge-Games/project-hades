@@ -24,6 +24,7 @@ local DataService = require(ServerScriptService.Submodules.Core.Source.Services.
 local PlayerEventService = require(ServerScriptService.Submodules.Core.Source.Services.PlayerEventService)
 local UserNotificationService = require(ServerScriptService.Submodules.Core.Source.Services.UserNotificationService)
 local NotificationColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.NotificationColors)
+local TutorialData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TutorialData)
 
 --[ Service ]--
 
@@ -62,6 +63,11 @@ local CARDS = {
 function ExtractionIntroService._check(_self: typeof(ExtractionIntroService), player: Player)
 	local profile = DataService:GetProfileData(player)
 	if not profile or next(profile) == nil or profile[SEEN_KEY] == true then
+		return
+	end
+	-- Heading into the first-run tutorial (FirstRunService): the cards
+	-- wait for their first time back in the hub.
+	if TutorialData.NeedsTutorial(profile) then
 		return
 	end
 	DataService:SetProfileValue(player, SEEN_KEY, true)

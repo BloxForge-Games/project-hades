@@ -35,6 +35,7 @@ local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
 local dungeonContent = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dungeon.dungeonContent)
 local Planner = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dungeon.Planner)
+local TutorialData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TutorialData)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
 local EventWeights = require(ReplicatedStorage.Submodules.Core.Shared.Data.EventWeights)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
@@ -606,7 +607,11 @@ function DungeonGenerator.Generate(self: typeof(DungeonGenerator), descriptor: G
 
 	self._generatingDungeonId = dungeonId
 
-	local plan = Planner.Plan(dungeonId, difficulty, resolvedSeed, DungeonService:GetFloor())
+	-- The first-run tutorial's layout (TutorialService sets the attribute
+	-- before the run generates).
+	local plan = Planner.Plan(dungeonId, difficulty, resolvedSeed, DungeonService:GetFloor(), {
+		tutorial = workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true,
+	})
 	local rng = Random.new(resolvedSeed)
 	local runtimeFolder = self:_ensureRuntimeFolder()
 

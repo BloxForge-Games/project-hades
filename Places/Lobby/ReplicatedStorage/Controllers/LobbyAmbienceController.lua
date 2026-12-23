@@ -16,9 +16,14 @@
 	(SfxVolume), so the ambience turns down with the other effects.
 	The sounds are preloaded in Start so they are ready by the reveal.
 
+	WIND (2026-12-21): a general wind loop (WIND_SOUND) is added to the
+	group from code. Its recording is very quiet, so its level
+	(WIND_VOLUME) is above the place file's ambience.
+
 	HAZE: the hub's Lighting.Atmosphere.Density range is lighter than the
 	dungeons' (2026-12-19): the camera's zoom->haze defaults (0.55 out,
-	0.65 in, 0.75 paused) each less HAZE_REDUCTION, set once at Start
+	0.65 in, 0.75 paused) each less HAZE_REDUCTION (0.375 out, 0.475
+	in, 0.575 paused since 2026-12-21; 0.4 out before), set once at Start
 	through IsometricCameraController.SetAtmosphereDensityRange.
 ]]
 
@@ -38,6 +43,10 @@ local LobbyLandingController = require(script.Parent.LobbyLandingController)
 
 --[ Constants ]--
 
+-- The wind loop added to the group, and its level.
+local WIND_SOUND = "rbxassetid://90516600303189"
+local WIND_VOLUME = 3
+
 local GROUP_NAME = "Ambience"
 local TARGET_VOLUME_ATTRIBUTE = "TargetVolume"
 local SFX_SETTING = "SfxVolume"
@@ -45,7 +54,7 @@ local SFX_SETTING = "SfxVolume"
 local GROUP_WAIT_SECONDS = 15
 local FADE_IN_SECONDS = 4
 -- Taken off every level of the camera's default haze range in the hub.
-local HAZE_REDUCTION = 0.15
+local HAZE_REDUCTION = 0.175
 
 --[ Controller ]--
 
@@ -112,6 +121,11 @@ function LobbyAmbienceController.Start(self: typeof(LobbyAmbienceController))
 				group.Volume = value
 			end
 		end)
+		local wind = Instance.new("Sound")
+		wind.Name = "Wind"
+		wind.SoundId = WIND_SOUND
+		wind:SetAttribute(TARGET_VOLUME_ATTRIBUTE, WIND_VOLUME)
+		wind.Parent = group
 		ContentProvider:PreloadAsync(group:GetChildren())
 
 		if LobbyLandingController:IsRevealed() then

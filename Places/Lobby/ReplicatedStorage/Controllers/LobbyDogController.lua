@@ -8,17 +8,22 @@
 	black-and-tan one). Each is one skinned MeshPart facing -X with bones
 	Root > Body > Neck > Head > Jaw, EarL and EarR; Body > Tail1 > Tail2;
 	and two a leg, FLUpper > FLLower and so on. The head is weighted as
-	one rigid piece (only the ruff blends into the body), so a nod turns
-	the whole face and never squashes it; the nod is the Head bone's, the
-	Neck only turns it side to side.
+	one rigid piece, so a nod turns the whole face and never squashes it;
+	the nod is the Head bone's. The ruff between head and body is the
+	Neck's (2026-12-22, mesh asset 95693651991386, whose snout no longer
+	stretches the eyes: the ruff had no weights and
+	a turn stretched one thin band), and a side-to-side turn is split
+	between the two (NECK_TURN_SHARE), as is a nod (NECK_NOD_SHARE), so it
+	spreads across the ruff.
 
 	Its legs step (a trot of diagonal pairs, a gallop of front and back
 	pairs), its tail wags (lazily when calm, fast when excited), its ears
 	perk up when it notices someone, fold back on a run and flick now and
 	then, its jaw opens with each bark and pants when it is excited, and
 	its head looks about, tilts, sniffs and tosses with each bark; the
-	body bobs and rocks with the gait. Every value eases toward its
-	target, so nothing snaps. The dogs keep a little apart.
+	body bobs and rocks with the gait. Every value follows its target on
+	a spring (the springs, below), so nothing starts or stops with a jerk.
+	The dogs keep a little apart.
 
 	Behaviour, within its radius of its home (DOGS: the black-and-tan
 	one round Xan, the orange one round the plaza fountain):
@@ -40,8 +45,13 @@
 	chest height feel LOOK_AHEAD past its nose every WHISKER_GAP s, and
 	it only steps where the ground is within STEP_HEIGHT of where it
 	stands (no climbing walls, steps or NPCs). Rays respect CanCollide,
-	so grass and flowers do not stop it. Nothing moves while the camera
-	is farther than SLEEP_DISTANCE.
+	so grass and flowers do not stop it. If it barely moves for
+	STUCK_SECONDS while trying to, it gives up and picks something else.
+	On terrain its paws are lifted TERRAIN_LIFT (terrain is drawn above
+	where rays meet it), and its body pitches with the slope under its
+	feet. An idle dog watches a player passing close. It blinks now and
+	then, the lids coming down and up (BLINK_FRAMES). Nothing moves while the camera is farther than
+	SLEEP_DISTANCE.
 ]]
 
 --[ Roblox Services ]--
@@ -92,8 +102,9 @@ local DOG_SPACE = 2.4
 -- Body: half its length and width (studs), for lifting it clear of the
 -- ground when it pitches or rolls (its pivot's height over its feet is
 -- half its height, read from the model). The mesh faces -X; FIX turns
--- it to face -Z.
-local HALF_LENGTH = 1.25
+-- it to face -Z. 2026-12-22: the longer snout (mesh 108922353552875,
+-- 2.65 long, was 2.5) made it 1.325.
+local HALF_LENGTH = 1.325
 local HALF_WIDTH = 0.79
 local FIX = CFrame.Angles(0, -math.pi / 2, 0)
 
@@ -111,16 +122,23 @@ local TILT_AXIS = Vector3.new(1, 0, 0)
 local EAR_BACK_AXIS = Vector3.new(0, 0, -1)
 local EAR_OUT_AXIS = Vector3.new(1, 0, 0)
 
--- Ears (radians): perked (forward), back on a run, a flick's size and
--- how often (s between, each ear).
+-- Ears (radians): perked (forward), back on a run, a flick's size, how
+-- long it lasts and how often (s between, each ear).
 local EAR_PERK = -0.15
 local EAR_RUN_BACK = 0.55
-local EAR_FLICK = 0.35
-local EAR_FLICK_GAP_MIN = 2
-local EAR_FLICK_GAP_MAX = 6
+local EAR_FLICK = 0.28
+local EAR_FLICK_SECONDS = 0.45
+local EAR_FLICK_GAP_MIN = 3
+local EAR_FLICK_GAP_MAX = 8
 -- Jaw (radians): open on a bark; panting (Hz, size, rest open).
-local JAW_BARK = 0.32
-local PANT_HZ = 3.2
+local JAW_BARK = 0.38
+-- The jaw opens round the back of the mouth, not the Jaw bone's own
+-- origin (mid-muzzle, where the rig put it): JAW_HINGE in the mesh's
+-- space (2026-12-21; round the bone, the back of the jaw rose into the
+-- face and flattened it). 2026-12-22: the longer snout moved the
+-- mesh's centre 0.075 toward the nose, so the same spot is now -0.545.
+local JAW_HINGE = Vector3.new(-0.545, 0.06, 0)
+local PANT_HZ = 2.6
 local PANT = 0.07
 local PANT_OPEN = 0.1
 -- Sitting: the body tips nose-up round its front feet (radians), the hind
@@ -137,7 +155,7 @@ local BOW_SECONDS = 1.3
 local BOW_CHANCE = 0.6
 -- Shake: seconds, rate (Hz) and roll (radians) of the shake.
 local SHAKE_SECONDS = 1.1
-local SHAKE_HZ = 7
+local SHAKE_HZ = 6
 local SHAKE_ROLL = 0.22
 local SHAKE_CHANCE = 0.45
 -- Zoomies: lap radius (studs), seconds, speed against a run.
@@ -146,41 +164,54 @@ local ZOOM_SECONDS = 4.5
 local ZOOM_SPEED = 0.8
 
 -- Legs: the swing (radians) and knee fold walking and galloping.
-local WALK_LEG_SWING = 0.42
-local WALK_KNEE = 0.55
-local RUN_LEG_SWING = 0.7
-local RUN_KNEE = 0.85
+-- 2026-12-22: about 30% less (was 0.42 / 0.55 / 0.7 / 0.85): a full
+-- gallop stretched the belly and thighs into flat triangles. The strides
+-- shrink to match, so the paws still plant.
+local WALK_LEG_SWING = 0.32
+local WALK_KNEE = 0.45
+local RUN_LEG_SWING = 0.5
+local RUN_KNEE = 0.65
 -- Tail: wag rate (Hz) and size (radians) calm and excited; how the tip
 -- trails the base (radians behind, and its share).
-local WAG_CALM_HZ = 1.1
+local WAG_CALM_HZ = 0.8
 local WAG_CALM = 0.22
-local WAG_HAPPY_HZ = 4
+local WAG_HAPPY_HZ = 3.2
 local WAG_HAPPY = 0.5
 local TAIL_TIP_LAG = 0.7
 local TAIL_TIP_SHARE = 1.3
 
--- Speeds (studs/s): walk, sniff creep, run; how fast speed eases (per s).
-local WALK_SPEED = 2.6
-local SNIFF_SPEED = 0.55
-local RUN_SPEED = 7
-local SPEED_EASE = 4
--- Turning (radians/s) walking and running, and how fast the turn rate
--- eases (per s).
-local TURN_WALK = 3
-local TURN_RUN = 5
-local TURN_EASE = 6
+-- Speeds (studs/s): walk, sniff creep, run.
+local WALK_SPEED = 2.1
+local SNIFF_SPEED = 0.45
+local RUN_SPEED = 6.2
+-- Turning (radians/s) walking and running.
+local TURN_WALK = 2.2
+local TURN_RUN = 4
 
 -- Gait: stride length (studs per step cycle) walking and galloping; the
 -- trot's bob and waddle, the gallop's bound and rock (studs, radians).
-local WALK_STRIDE = 0.85
-local RUN_STRIDE = 1.7
+local WALK_STRIDE = 0.72
+local RUN_STRIDE = 1.21
 local WALK_BOB = 0.045
 local WALK_WADDLE = 0.035
 local WALK_ROCK = 0.02
 local RUN_BOUND = 0.17
 local RUN_ROCK = 0.09
--- Pose easing (per s): how fast pitch, roll, look and bob follow.
-local POSE_EASE = 10
+-- Springs (2026-12-21, for smoothness): each value follows its target
+-- on a critically damped spring of this stiffness (rad/s; higher is
+-- quicker), so it speeds up and slows down into every change instead of
+-- starting at full rate: speed and turning, the ground under it (a step
+-- is a rise, not a pop), the slope, the body's pitch and roll, the head,
+-- looking about, the ears, sitting.
+local SPEED_SPRING = 3.2
+local TURN_SPRING = 4.5
+local GROUND_SPRING = 12
+local SLOPE_SPRING = 6
+local POSTURE_SPRING = 6
+local HEAD_SPRING = 6.5
+local LOOK_SPRING = 3.2
+local EAR_SPRING = 7
+local SIT_SPRING = 3.2
 
 -- Calm spells: chances (walk, sniff, sit, zoomies; the rest idle) and
 -- lengths (s).
@@ -198,29 +229,43 @@ local WALK_TIMEOUT = 9
 -- While idle, the chance a second of a bark bout starting.
 local IDLE_BARK_CHANCE = 0.04
 -- Sniffing: the neck and head nod down (radians), and the little sniffs
--- (Hz, radians).
-local SNIFF_NECK = 0.35
-local SNIFF_HEAD = 0.25
-local SNIFF_HZ = 7
+-- (Hz, radians). 0.45 in all since 2026-12-22 (was 0.6): it stretched.
+local SNIFF_NECK = 0.25
+local SNIFF_HEAD = 0.2
+local SNIFF_HZ = 4.5
 local SNIFF_NOD = 0.06
--- Idle: breathing (Hz, studs), looking about with the neck (radians,
--- every s), and a curious head tilt.
-local BREATH_HZ = 0.45
-local BREATH = 0.012
-local LOOK_MAX = 0.6
-local LOOK_GAP_MIN = 1.2
-local LOOK_GAP_MAX = 3
+-- Idle: breathing (Hz; the chest's lift in studs and nose-up in
+-- radians), looking about with the neck (radians, every s), and a curious
+-- head tilt.
+local BREATH_HZ = 0.32
+local BREATH = 0.016
+local BREATH_PITCH = 0.012
+-- 0.45 since 2026-12-22 (was 0.6): the turn stretched the ruff.
+local LOOK_MAX = 0.45
+-- How much of a side-to-side turn the Neck takes; the Head takes the rest
+-- on top of it, so the ruff turns about half as far as the face.
+local NECK_TURN_SHARE = 0.55
+-- The same for a nod (2026-12-22): the Neck takes this share of it, so the
+-- ruff dips with the head instead of the band between them stretching.
+local NECK_NOD_SHARE = 0.4
+local LOOK_GAP_MIN = 2
+local LOOK_GAP_MAX = 5
 local TILT = 0.3
 
 -- Barks: how many in a bout, seconds each and between, and the toss.
 local BARKS_MIN = 2
 local BARKS_MAX = 3
-local BARK_SECONDS = 0.42
-local BARK_GAP = 0.2
-local BARK_PITCH = 0.05
-local BARK_HEAD = 0.45
-local BARK_HOP = 0.08
-local BARK_RECOIL = 0.07
+local BARK_SECONDS = 0.5
+local BARK_GAP = 0.28
+-- A bark opens in BARK_ATTACK s and eases shut over the rest. The
+-- head lifts only a little (BARK_HEAD; 2026-12-21: at 0.45 the muzzle
+-- pointed at the sky and the face sank into the ruff) and thrusts
+-- forward with the chest (BARK_THRUST); the ears perk.
+local BARK_ATTACK = 0.1
+local BARK_PITCH = 0.04
+local BARK_HEAD = 0.14
+local BARK_HOP = 0.045
+local BARK_THRUST = 0.06
 -- The bark: a short Pro Sound Effects bark pitched up to a yap.
 local BARK_SOUND = "rbxassetid://9113955748"
 local BARK_VOLUME = 0.45
@@ -239,7 +284,7 @@ local ATTEND_MIN = 4
 local ATTEND_MAX = 8
 local ATTEND_DISTANCE = 9
 local NOTICE_COOLDOWN = 20
-local WIGGLE_HZ = 4.5
+local WIGGLE_HZ = 3.5
 local WIGGLE = 0.035
 
 -- Feeling ahead: whisker reach past the nose, side angle, how often; the
@@ -252,6 +297,37 @@ local STEP_HEIGHT = 0.7
 local TARGET_TRIES = 14
 
 local SLEEP_DISTANCE = 140
+
+-- Blinking (2026-12-21): each model holds two more SurfaceAppearances,
+-- the same texture with the eyes half shut (BLINK_HALF_LOOK) and shut
+-- (BLINK_LOOK). A blink shows them in turn, BLINK_FRAMES (look, seconds):
+-- half, shut, half, then open, so the lid comes down and goes up rather
+-- than popping. Every BLINK_GAP s (random), sometimes a double blink.
+local BLINK_LOOK = "BlinkLook"
+local BLINK_HALF_LOOK = "BlinkHalf"
+local BLINK_FRAMES: { { half: boolean, seconds: number } } = {
+	{ half = true, seconds = 0.05 },
+	{ half = false, seconds = 0.09 },
+	{ half = true, seconds = 0.07 },
+}
+local BLINK_GAP = NumberRange.new(3, 7)
+local BLINK_DOUBLE_ODDS = 0.15
+
+-- Terrain is drawn a little above where rays meet it, so a dog standing
+-- on terrain is lifted TERRAIN_LIFT to keep its paws on the drawn ground
+-- (2026-12-21: they sank to the ankles).
+local TERRAIN_LIFT = 0.35
+-- The body follows the slope: the ground under the front and hind feet
+-- (FEET_SPAN apart) is read every SLOPE_GAP s; the most it pitches.
+local FEET_SPAN = 1.5
+local SLOPE_GAP = 0.1
+local SLOPE_MAX = 0.3
+-- Stuck: if it has gone less than STUCK_DISTANCE in STUCK_SECONDS while
+-- trying to move, it gives up on where it was going.
+local STUCK_SECONDS = 1.5
+local STUCK_DISTANCE = 0.4
+-- An idle or sitting dog watches a player passing within WATCH_DISTANCE.
+local WATCH_DISTANCE = 12
 
 --[ Types ]--
 
@@ -283,6 +359,25 @@ local function ease(current: number, target: number, rate: number, dt: number): 
 	return current + (target - current) * (1 - math.exp(-rate * dt))
 end
 
+-- 0..1 to 0..1, starting and ending at rest.
+local function smooth(t: number): number
+	t = math.clamp(t, 0, 1)
+	return t * t * (3 - 2 * t)
+end
+
+-- A critically damped spring (position and velocity), moved toward
+-- `target` at stiffness `rate` (rad/s) over `dt`, solved exactly (stable
+-- at any frame time). Returns the new position.
+type Spring = { x: number, v: number }
+local function follow(spring: Spring, target: number, rate: number, dt: number): number
+	local offset = spring.x - target
+	local decay = math.exp(-rate * dt)
+	local lean = spring.v + rate * offset
+	spring.x = target + (offset + lean * dt) * decay
+	spring.v = (spring.v - lean * rate * dt) * decay
+	return spring.x
+end
+
 local function flat(v: Vector3): Vector3
 	return Vector3.new(v.X, 0, v.Z)
 end
@@ -299,12 +394,17 @@ end
 
 -- The ground's height at (x, z) near `fromY`, or nil if none or too far
 -- up or down from it (a wall, a step, a drop).
+-- Heights are where the paws go: terrain's are TERRAIN_LIFT up.
 local function groundAt(x: number, z: number, fromY: number): number?
 	local hit = workspace:Raycast(Vector3.new(x, fromY + 3, z), Vector3.new(0, -6, 0), rayParams)
-	if not hit or math.abs(hit.Position.Y - fromY) > STEP_HEIGHT then
+	if not hit then
 		return nil
 	end
-	return hit.Position.Y
+	local y = hit.Position.Y + (if hit.Instance == workspace.Terrain then TERRAIN_LIFT else 0)
+	if math.abs(y - fromY) > STEP_HEIGHT then
+		return nil
+	end
+	return y
 end
 
 -- True if nothing is in the way from `from` (on the ground) along
@@ -337,11 +437,23 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 	body.CanTouch = false
 	body.CastShadow = true
 	body.Parent = holder
+	-- The two looks a blink swaps between (see BLINK_LOOK).
+	local openLook = body:FindFirstChildOfClass("SurfaceAppearance")
+	local blinkLook = model:FindFirstChild(BLINK_LOOK)
+	local halfLook = model:FindFirstChild(BLINK_HALF_LOOK) or blinkLook
+	if blinkLook then
+		blinkLook.Parent = nil
+	end
+	if halfLook then
+		halfLook.Parent = nil
+	end
 	model:Destroy()
 	local lift = body.Size.Y / 2
+	local startGround = groundAt(spec.start.X, spec.start.Z, spec.start.Y)
+	local start = if startGround then Vector3.new(spec.start.X, startGround, spec.start.Z) else spec.start
 	-- At its start until it first moves (it sleeps while the camera is
 	-- far, and the model's own place is wherever it was saved).
-	body.CFrame = CFrame.new(spec.start) * CFrame.Angles(0, spec.heading, 0) * CFrame.new(0, lift, 0) * FIX
+	body.CFrame = CFrame.new(start) * CFrame.Angles(0, spec.heading, 0) * CFrame.new(0, lift, 0) * FIX
 
 	-- The bones, and each turn axis in its own space (read at rest).
 	local function axisIn(bone: Bone, axis: Vector3): Vector3
@@ -369,9 +481,14 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 		joint(leg .. "Upper", SWING_AXIS)
 		joint(leg .. "Lower", FOLD_AXIS)
 	end
-	joint("Neck", TURN_AXIS)
-	joint("Head", NOD_AXIS, TILT_AXIS)
+	joint("Neck", TURN_AXIS, NOD_AXIS)
+	joint("Head", NOD_AXIS, TILT_AXIS, TURN_AXIS)
 	joint("Jaw", NOD_AXIS)
+	-- The jaw's hinge in its bone's space (see JAW_HINGE).
+	local jawBone = bones.Jaw
+	local jawHinge = if jawBone
+		then jawBone.WorldCFrame:PointToObjectSpace(body.CFrame:PointToWorldSpace(JAW_HINGE))
+		else Vector3.zero
 	joint("EarL", EAR_BACK_AXIS, EAR_OUT_AXIS)
 	joint("EarR", EAR_BACK_AXIS, -EAR_OUT_AXIS)
 	joint("Tail1", TURN_AXIS)
@@ -404,10 +521,11 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 	end)
 
 	-- The dog's state.
-	local position = spec.start
+	local position = start
 	local heading = spec.heading
-	local speed = 0
-	local turnSpeed = 0
+	local speedS: Spring = { x = 0, v = 0 }
+	local turnS: Spring = { x = 0, v = 0 }
+	local groundS: Spring = { x = start.Y, v = 0 }
 	local avoid = 0
 	local nextWhisker = 0
 	local state: State = "idle"
@@ -435,13 +553,27 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 	local flickAt = { -10, -10 }
 	-- Panting after a run (until).
 	local pantUntil = 0
-	-- The eased pose: the body's pitch, roll, turn, bob and shift; the
-	-- neck's turn, the head's nod and tilt; the ears, the jaw; sitting and
-	-- bowing (0..1); the tail's wag.
-	local pitch, roll, look, bob, shift = 0, 0, 0, 0, 0
-	local neckTurn, headNod, headTilt = 0, 0, 0
-	local earBack, jaw = 0, 0
-	local sit, bow = 0, 0
+	-- The slope under it (eased pitch, and when next read), and the
+	-- stuck check (where it was, and when).
+	local slopeTarget, nextSlope = 0, 0
+	local stuckFrom, stuckAt = start, os.clock()
+	-- The posture's springs: the slope, the body's pitch and roll; the
+	-- neck's turn, the head's nod and tilt; the ears; sitting and bowing
+	-- (0..1).
+	local slopeS: Spring = { x = 0, v = 0 }
+	local pitchS: Spring = { x = 0, v = 0 }
+	local rollS: Spring = { x = 0, v = 0 }
+	local neckS: Spring = { x = 0, v = 0 }
+	local nodS: Spring = { x = 0, v = 0 }
+	local tiltS: Spring = { x = 0, v = 0 }
+	local earS: Spring = { x = 0, v = 0 }
+	local sitS: Spring = { x = 0, v = 0 }
+	local bowS: Spring = { x = 0, v = 0 }
+	-- The rhythms: breathing and panting (phases), how much it pants,
+	-- sniffs and wiggles (0..1), the tail's wag.
+	local breathPhase = rng:NextNumber(0, 2 * math.pi)
+	local pantPhase = 0
+	local pantWeight, sniffWeight, wiggleWeight = 0, 0, 0
 	local wagSize, wagRate, wagPhase = WAG_CALM, WAG_CALM_HZ, 0
 
 	local function pickTarget(): Vector3?
@@ -511,6 +643,50 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 		setState("idle", now, rng:NextNumber(IDLE_MIN, IDLE_MAX))
 	end
 
+	-- Blinking: the frame shown (0 open) and when it ends.
+	local blinkAt = os.clock() + math.random() * BLINK_GAP.Max
+	local blinkFrame = 0
+	local frameEnds = 0
+	local shown: Instance? = openLook
+	local function show(look: Instance?)
+		if look ~= shown then
+			if shown then
+				shown.Parent = nil
+			end
+			if look then
+				look.Parent = body
+			end
+			shown = look
+		end
+	end
+	local function stepBlink(now: number)
+		if not (openLook and blinkLook and halfLook) then
+			return
+		end
+		if blinkFrame == 0 then
+			if now < blinkAt then
+				return
+			end
+			blinkFrame = 1
+			frameEnds = now + BLINK_FRAMES[1].seconds
+		elseif now >= frameEnds then
+			blinkFrame += 1
+			if blinkFrame > #BLINK_FRAMES then
+				blinkFrame = 0
+				show(openLook)
+				blinkAt = now
+					+ if math.random() < BLINK_DOUBLE_ODDS
+						then 0.15
+						else BLINK_GAP.Min + math.random() * (BLINK_GAP.Max - BLINK_GAP.Min)
+				return
+			end
+			frameEnds = now + BLINK_FRAMES[blinkFrame].seconds
+		else
+			return
+		end
+		show(if BLINK_FRAMES[blinkFrame].half then halfLook else blinkLook)
+	end
+
 	local function playerRoot(): BasePart?
 		local character = Players.LocalPlayer.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -528,6 +704,7 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 		local now = os.clock()
 		local dt = math.min(deltaTime, 0.1)
 		local inState = now - stateStart
+		stepBlink(now)
 
 		-- The player.
 		local root = playerRoot()
@@ -547,16 +724,23 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 			pantUntil = now + 14
 		end
 
-		-- What it wants: a speed and a heading; the pose's targets.
+		-- What it wants: a speed and a heading; the posture it settles into
+		-- (springs); and the rhythms laid over it as they are (the gait,
+		-- breathing, panting, a wiggle, a shake, a bark), each already a
+		-- smooth curve faded in and out by its weight.
 		local wantSpeed = 0
 		local wantHeading = heading
 		local turnMax = TURN_WALK
-		local wantPitch, wantRoll, wantLook, wantBob, wantShift = 0, 0, 0, 0, 0
+		local wantPitch, wantRoll = 0, 0
 		local wantNeckTurn, wantHeadNod, wantHeadTilt = 0, 0, 0
-		local wantEarBack, wantJaw = 0, 0
+		local wantEarBack = 0
 		local wantSit, wantBow = 0, 0
+		local rPitch, rRoll, rLook, rBob, rShift = 0, 0, 0, 0, 0
+		local rNeckTurn, rHeadNod, rHeadTilt, rEarBack, rJaw = 0, 0, 0, 0, 0
+		local wantSniff, wantWiggle = 0, 0
 		local happy = false
 		local alert = false
+		local barking = false
 
 		if state == "run" then
 			if not (playerNear and toPlayer) or now > stateUntil then
@@ -595,11 +779,12 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 				wantSpeed *= math.clamp(toTarget.Magnitude / 2, 0.3, 1)
 			end
 			if state == "sniff" then
-				wantHeadNod = SNIFF_NECK + SNIFF_HEAD + math.sin(now * SNIFF_HZ * 2 * math.pi) * SNIFF_NOD
-				wantNeckTurn = math.sin(now * 0.7) * 0.25
+				wantHeadNod = SNIFF_NECK + SNIFF_HEAD
+				wantSniff = 1
+				wantNeckTurn = math.sin(now * 0.5) * 0.25
 				wantEarBack = 0.15
 				-- Little pauses between creeps.
-				wantSpeed *= math.clamp(math.sin(now * 1.3) * 1.5 + 0.5, 0, 1)
+				wantSpeed *= math.clamp(math.sin(now * 1.1) * 1.5 + 0.5, 0, 1)
 			end
 		elseif state == "idle" or state == "sit" then
 			if now > stateUntil then
@@ -611,10 +796,16 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 				nextLook = now + rng:NextNumber(LOOK_GAP_MIN, LOOK_GAP_MAX)
 				lookTarget = rng:NextNumber(-LOOK_MAX, LOOK_MAX)
 				tiltTarget = if rng:NextNumber() < 0.3 then rng:NextNumber(-TILT, TILT) else 0
+				-- A player passing close: it watches them instead.
+				if toPlayer and toPlayer.Magnitude <= WATCH_DISTANCE and toPlayer.Magnitude > 0.1 then
+					local toward = wrap(math.atan2(-toPlayer.X, -toPlayer.Z) - heading)
+					if math.abs(toward) < 1.6 then
+						lookTarget = math.clamp(toward, -LOOK_MAX * 1.3, LOOK_MAX * 1.3)
+					end
+				end
 			end
 			wantNeckTurn = lookTarget
 			wantHeadTilt = tiltTarget
-			wantBob = math.sin(now * BREATH_HZ * 2 * math.pi) * BREATH
 			-- A curious tilt pricks the ears.
 			alert = tiltTarget ~= 0
 			if state == "sit" then
@@ -625,14 +816,15 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 			if now > stateUntil then
 				calmSpell(now)
 			else
-				-- A shake: fast, swelling then dying away; ears flap.
-				local k = math.sin(math.pi * inState / SHAKE_SECONDS)
+				-- A shake: swelling then dying away (its own envelope, so it
+				-- starts and ends at rest); ears flap.
+				local k = math.sin(math.pi * inState / SHAKE_SECONDS) ^ 2
 				local wave = math.sin(inState * SHAKE_HZ * 2 * math.pi)
-				wantRoll = wave * SHAKE_ROLL * k
-				wantNeckTurn = -wave * 0.35 * k
-				wantHeadTilt = wave * 0.3 * k
-				wantEarBack = -0.2 + math.abs(wave) * 0.5 * k
-				wantBob = 0.04 * k
+				rRoll = wave * SHAKE_ROLL * k
+				rNeckTurn = -wave * 0.35 * k
+				rHeadTilt = wave * 0.3 * k
+				rEarBack = math.abs(wave) * 0.4 * k
+				rBob = 0.04 * k
 			end
 		elseif state == "zoom" then
 			if now > stateUntil then
@@ -674,21 +866,19 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 				if toPlayer.Magnitude > STOP_DISTANCE + 1.5 then
 					wantSpeed = WALK_SPEED * 0.8
 				end
-				local wiggle = math.sin(now * WIGGLE_HZ * 2 * math.pi)
-				wantRoll = wiggle * WIGGLE
-				wantLook = wiggle * WIGGLE * 1.2
-				wantBob = math.abs(wiggle) * 0.02
+				wantWiggle = 1
 				-- Looking up at them, head cocked, ears up.
 				wantHeadNod = -0.22
-				wantHeadTilt = math.sin(now * 0.6) * TILT * 0.6
+				wantHeadTilt = math.sin(now * 0.5) * TILT * 0.6
 				happy = true
 				alert = true
 			end
 		end
 
 		-- Barking holds it still; each bark tosses the head, opens the
-		-- jaw and hops.
+		-- jaw and lifts the chest.
 		if state == "bark" then
+			barking = true
 			local t = now - barkAt
 			if t >= BARK_SECONDS + BARK_GAP then
 				barksLeft -= 1
@@ -705,12 +895,16 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 					playBark()
 				end
 			else
-				local k = if t < BARK_SECONDS then math.sin(math.pi * t / BARK_SECONDS) else 0
-				wantPitch = BARK_PITCH * k
-				wantBob = BARK_HOP * k
-				wantShift = BARK_RECOIL * k
-				wantHeadNod = -BARK_HEAD * k
-				wantJaw = JAW_BARK * k
+				-- Opens quickly, closes slowly, both ends at rest.
+				local k = if t < BARK_ATTACK
+					then smooth(t / BARK_ATTACK)
+					elseif t < BARK_SECONDS then 1 - smooth((t - BARK_ATTACK) / (BARK_SECONDS - BARK_ATTACK))
+					else 0
+				rPitch = BARK_PITCH * k
+				rBob = BARK_HOP * k
+				rShift = -BARK_THRUST * k
+				rHeadNod = -BARK_HEAD * k
+				rJaw = JAW_BARK * k
 				wantSit = if afterBark == "sit" then 1 else 0
 				happy = afterBark == "attend"
 				alert = true
@@ -752,14 +946,15 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 			wantSpeed *= 0.6
 		end
 
-		-- Turn and move.
+		-- Turn and move (both on springs: it leans into a start and eases
+		-- out of a stop, never jerks).
 		local diff = wrap(wantHeading - heading)
-		local wantTurn = math.clamp(diff * 4, -turnMax, turnMax)
-		turnSpeed = ease(turnSpeed, wantTurn, TURN_EASE, dt)
+		local wantTurn = math.clamp(diff * 3, -turnMax, turnMax)
+		local turnSpeed = follow(turnS, wantTurn, TURN_SPRING, dt)
 		heading = wrap(heading + turnSpeed * dt)
 		-- Slower while turning hard.
 		wantSpeed *= math.clamp(1 - math.abs(diff) / math.pi, 0.25, 1)
-		speed = ease(speed, wantSpeed, SPEED_EASE, dt)
+		local speed = math.max(0, follow(speedS, wantSpeed, SPEED_SPRING, dt))
 		-- The other dogs: a nudge apart if too close.
 		local push = Vector3.zero
 		for other, at in dogPositions do
@@ -789,29 +984,82 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 			if ground and not blocked and flat(nextPosition - spec.home).Magnitude <= leash then
 				position = Vector3.new(nextPosition.X, ground, nextPosition.Z)
 			else
-				speed *= 0.5
+				speedS.x *= 0.5
+				speedS.v = 0
 				if avoid == 0 then
 					avoid = if rng:NextNumber() < 0.5 then 1 else -1
 				end
 			end
 		end
 		dogPositions[index] = position
+		-- The body rides the ground on a spring: a step up or down is a
+		-- smooth rise, not a pop.
+		local groundY = follow(groundS, position.Y, GROUND_SPRING, dt)
+
+		-- Stuck: trying to go somewhere but barely moving; give it up.
+		if wantSpeed > 0.3 and (state == "walk" or state == "sniff" or state == "zoom") then
+			if now - stuckAt > STUCK_SECONDS then
+				if flat(position - stuckFrom).Magnitude < STUCK_DISTANCE then
+					avoid = 0
+					calmSpell(now)
+				end
+				stuckFrom, stuckAt = position, now
+			end
+		else
+			stuckFrom, stuckAt = position, now
+		end
+
+		-- The slope: nose up going uphill, down going down.
+		if now >= nextSlope then
+			nextSlope = now + SLOPE_GAP
+			local ahead = along(heading) * (FEET_SPAN / 2)
+			local front = groundAt(position.X + ahead.X, position.Z + ahead.Z, position.Y)
+			local back = groundAt(position.X - ahead.X, position.Z - ahead.Z, position.Y)
+			slopeTarget = if front and back
+				then math.clamp(math.atan2(front - back, FEET_SPAN), -SLOPE_MAX, SLOPE_MAX)
+				else 0
+		end
+		local slope = follow(slopeS, slopeTarget, SLOPE_SPRING, dt)
+		wantPitch += slope
 
 		-- Gait: a trot that turns into a bounding gallop with speed; the
-		-- feet step in place a little while turning.
-		gallop = ease(gallop, math.clamp((speed - 3.5) / 2.5, 0, 1), 4, dt)
+		-- feet step in place a little while turning. Every curve here is
+		-- smooth through its low point (no bounce off the ground).
+		gallop = ease(gallop, math.clamp((speed - 3.5) / 2.5, 0, 1), 3, dt)
 		local stride = WALK_STRIDE + (RUN_STRIDE - WALK_STRIDE) * gallop
 		local moving = speed + math.abs(turnSpeed) * 0.4
 		stepPhase += moving * dt / stride * 2 * math.pi
-		local motion = math.clamp(moving / 1.2, 0, 1)
+		local motion = smooth(math.clamp(moving / 1.4, 0, 1))
 		local trotBob = (1 - math.cos(2 * stepPhase)) * 0.5 * WALK_BOB
-		local bound = math.max(0, math.sin(stepPhase)) * RUN_BOUND
-		wantBob += motion * (trotBob * (1 - gallop) + bound * gallop)
-		wantRoll += motion * math.sin(stepPhase) * WALK_WADDLE * (1 - gallop)
-		wantPitch += motion * (math.sin(2 * stepPhase + 0.6) * WALK_ROCK * (1 - gallop) + math.cos(stepPhase) * RUN_ROCK * gallop)
+		local bound = ((1 + math.sin(stepPhase)) * 0.5) ^ 2 * RUN_BOUND
+		rBob += motion * (trotBob * (1 - gallop) + bound * gallop)
+		rRoll += motion * math.sin(stepPhase) * WALK_WADDLE * (1 - gallop)
+		rPitch += motion * (math.sin(2 * stepPhase + 0.6) * WALK_ROCK * (1 - gallop) + math.cos(stepPhase) * RUN_ROCK * gallop)
+
+		-- Breathing, always: the chest rises (a lift and a little nose-up),
+		-- deepest at rest; panting takes over when excited or after a run.
+		local wantPant = if (happy or now < pantUntil) and not barking then 1 else 0
+		pantWeight = ease(pantWeight, wantPant, 2.5, dt)
+		breathPhase += dt * BREATH_HZ * 2 * math.pi
+		local breath = (1 - math.cos(breathPhase)) * 0.5 * (1 - 0.7 * motion) * (1 - pantWeight)
+		rBob += breath * BREATH
+		rPitch += breath * BREATH_PITCH
+		pantPhase += dt * PANT_HZ * 2 * math.pi
+		local pant = math.sin(pantPhase)
+		rJaw += pantWeight * (PANT_OPEN + pant * PANT)
+		rBob += pantWeight * pant * 0.005
+
+		-- Sniffing's little nods and the attending wiggle, faded in and out.
+		sniffWeight = ease(sniffWeight, wantSniff, 3, dt)
+		rHeadNod += sniffWeight * math.sin(now * SNIFF_HZ * 2 * math.pi) * SNIFF_NOD
+		wiggleWeight = ease(wiggleWeight, wantWiggle, 2.5, dt)
+		local wiggle = math.sin(now * WIGGLE_HZ * 2 * math.pi) * wiggleWeight
+		rRoll += wiggle * WIGGLE
+		rLook += wiggle * WIGGLE * 1.2
+		rBob += math.abs(wiggle) * 0.015
 
 		-- Ears: back on a run (more at a gallop), perked when alert or
-		-- happy, and a flick now and then.
+		-- happy, and a flick now and then (a smooth there-and-back).
 		wantEarBack += gallop * EAR_RUN_BACK * motion
 		if alert or happy then
 			wantEarBack += EAR_PERK
@@ -823,29 +1071,21 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 				flickAt[ear] = now
 			end
 			local t = now - flickAt[ear]
-			if t < 0.25 then
-				flicks[ear] = math.sin(math.pi * t / 0.25) * EAR_FLICK
+			if t < EAR_FLICK_SECONDS then
+				flicks[ear] = math.sin(math.pi * t / EAR_FLICK_SECONDS) ^ 2 * EAR_FLICK
 			end
 		end
-		-- Jaw: panting while excited or after a run.
-		if wantJaw == 0 and (happy or now < pantUntil) then
-			wantJaw = PANT_OPEN + math.sin(now * PANT_HZ * 2 * math.pi) * PANT
-			wantBob += math.sin(now * PANT_HZ * 2 * math.pi) * 0.006
-		end
 
-		-- Ease the pose (the bob a little faster, it carries the gait).
-		pitch = ease(pitch, wantPitch, POSE_EASE, dt)
-		roll = ease(roll, wantRoll, if state == "shake" then POSE_EASE * 3 else POSE_EASE, dt)
-		look = ease(look, wantLook, POSE_EASE * 0.6, dt)
-		bob = ease(bob, wantBob, POSE_EASE * 1.6, dt)
-		shift = ease(shift, wantShift, POSE_EASE, dt)
-		neckTurn = ease(neckTurn, wantNeckTurn, if state == "shake" then POSE_EASE * 3 else POSE_EASE * 0.4, dt)
-		headNod = ease(headNod, wantHeadNod, POSE_EASE * 0.7, dt)
-		headTilt = ease(headTilt, wantHeadTilt, POSE_EASE * 0.4, dt)
-		earBack = ease(earBack, wantEarBack, POSE_EASE * 0.8, dt)
-		jaw = ease(jaw, wantJaw, POSE_EASE * 1.5, dt)
-		sit = ease(sit, wantSit, 3, dt)
-		bow = ease(bow, wantBow, 5, dt)
+		-- The posture, on springs.
+		local pitch = follow(pitchS, wantPitch - slope, POSTURE_SPRING, dt) + slope + rPitch
+		local roll = follow(rollS, wantRoll, POSTURE_SPRING, dt) + rRoll
+		local neckTurn = follow(neckS, wantNeckTurn, LOOK_SPRING, dt) + rNeckTurn
+		local headNod = follow(nodS, wantHeadNod, HEAD_SPRING, dt) + rHeadNod
+		local headTilt = follow(tiltS, wantHeadTilt, LOOK_SPRING, dt) + rHeadTilt
+		local earBack = follow(earS, wantEarBack, EAR_SPRING, dt) + rEarBack
+		local sit = math.clamp(follow(sitS, wantSit, SIT_SPRING, dt), 0, 1)
+		local bow = math.clamp(follow(bowS, wantBow, SIT_SPRING * 1.4, dt), 0, 1)
+		local jaw = math.max(0, rJaw)
 
 		-- Legs: a trot moves diagonal pairs together (FL with BR); a
 		-- gallop moves the front pair, then the back pair. Each knee folds
@@ -864,7 +1104,7 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 		for leg, offset in offsets do
 			local p = stepPhase + offset
 			local swing = math.sin(p) * legSwing
-			local fold = math.max(0, math.cos(p)) * knee
+			local fold = ((1 + math.cos(p)) * 0.5) ^ 2 * knee
 			if leg == "BL" or leg == "BR" then
 				swing += sit * SIT_THIGH - bow * BOW_PITCH * 0.6
 				fold += sit * SIT_HOCK
@@ -877,33 +1117,41 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 		end
 
 		-- Tail: wags, faster and wider when happy; the tip trails.
-		wagSize = ease(wagSize, if happy then WAG_HAPPY else WAG_CALM, 3, dt)
-		wagRate = ease(wagRate, if happy then WAG_HAPPY_HZ else WAG_CALM_HZ, 3, dt)
+		wagSize = ease(wagSize, if happy then WAG_HAPPY else WAG_CALM, 2, dt)
+		wagRate = ease(wagRate, if happy then WAG_HAPPY_HZ else WAG_CALM_HZ, 2, dt)
 		wagPhase += wagRate * dt * 2 * math.pi
 		pose("Tail1", math.sin(wagPhase) * wagSize)
 		pose("Tail2", math.sin(wagPhase - TAIL_TIP_LAG) * wagSize * TAIL_TIP_SHARE)
 
 		-- Head, ears, jaw. (Sitting tips the body nose-up; the head
 		-- tips back down to stay level.)
-		pose("Neck", neckTurn)
-		pose("Head", headNod + sit * SIT_PITCH * 0.7 + bow * BOW_PITCH * 0.6, headTilt)
+		local nod = headNod + sit * SIT_PITCH * 0.7 + bow * BOW_PITCH * 0.6
+		pose("Neck", neckTurn * NECK_TURN_SHARE, nod * NECK_NOD_SHARE)
+		pose("Head", nod * (1 - NECK_NOD_SHARE), headTilt, neckTurn * (1 - NECK_TURN_SHARE))
 		pose("EarL", earBack + flicks[1] * 0.4, flicks[1])
 		pose("EarR", earBack + flicks[2] * 0.4, flicks[2])
-		pose("Jaw", jaw)
+		local jawJoint = joints.Jaw
+		if jawJoint then
+			jawJoint.bone.Transform = CFrame.new(jawHinge)
+				* CFrame.fromAxisAngle(jawJoint.axes[1], jaw)
+				* CFrame.new(-jawHinge)
+		end
 
 		-- The body: turned about its feet's middle and lifted so no foot
 		-- sinks; sitting tips it nose-up round the front feet, a bow
 		-- nose-down round the hind feet.
-		local clear = math.abs(math.sin(pitch)) * HALF_LENGTH * 0.8 + math.abs(math.sin(roll)) * HALF_WIDTH * 0.8
+		-- (The slope's share of the pitch lies along the ground: no lift.)
+		local clear = math.abs(math.sin(pitch - slope)) * HALF_LENGTH * 0.8
+			+ math.abs(math.sin(roll)) * HALF_WIDTH * 0.8
 		local tip = CFrame.new(0, 0, -SIT_PIVOT)
 			* CFrame.Angles(sit * SIT_PITCH, 0, 0)
 			* CFrame.new(0, 0, SIT_PIVOT)
 			* CFrame.new(0, 0, SIT_PIVOT)
 			* CFrame.Angles(bow * BOW_PITCH, 0, 0)
 			* CFrame.new(0, 0, -SIT_PIVOT)
-		body.CFrame = CFrame.new(position)
-			* CFrame.Angles(0, heading + look, 0)
-			* CFrame.new(0, bob + clear, shift)
+		body.CFrame = CFrame.new(position.X, groundY, position.Z)
+			* CFrame.Angles(0, heading + rLook, 0)
+			* CFrame.new(0, rBob + clear, rShift)
 			* tip
 			* CFrame.Angles(pitch, 0, roll)
 			* CFrame.new(0, lift, 0)
