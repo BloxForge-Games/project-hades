@@ -8,9 +8,9 @@
 	NPC component and the billboard dialogue key off) and a ProximityPrompt
 	under its PrimaryPart if the rig ships none.
 
-	  a name containing "valencia" or "bandit"     -> LobbyGearMerchant (the gear chests)
+	  a name containing "valencia" or "scavenger"  -> LobbyMerchant   (her Buy / Sell shop)
 	  a name containing "warlic" or "arcane"       -> LobbyArcaneTrainer (the Arcane chests)
-	  a name containing "twig" or "scavenger"      -> LobbyMerchant   (the Shop)
+	  a name containing "twig" or "salesman"       -> LobbyGearMerchant (opens the Store, no talk)
 	  a name containing "yulgar" or "blacksmith"   -> LobbyBlacksmith (the Forge)
 	Matched by keyword, case-insensitive, so "Twig the Moglin", "Twig the
 	Merchant" or "The Merchant" all land on the same graph (an exact-name
@@ -18,6 +18,12 @@
 
 	A model whose name is not in the table is left alone with a warn, so a
 	misnamed rig is visible in the log rather than silently mute.
+
+	BOOTHS (2026-12-22): the four shopkeepers (Valencia, Twig, Yulgar,
+	Warlic) have no prompt and no talk. Each gets a BOOTH_ATTRIBUTE (its
+	keyword) instead, any prompt the rig ships is removed, and the client's
+	LobbyBoothController opens their window when the player steps into
+	their glowing ring.
 ]]
 
 --[ Roblox Services ]--
@@ -74,6 +80,21 @@ local GRAPH_BY_KEYWORD: { { keyword: string, graph: string } } = {
 -- inside other names) sit at the dining tables, bark only.
 -- Tomix and Jaania (2026-12-20): the couple on the west bench (Tomix
 -- talkable since 2026-12-21, see GRAPH_BY_KEYWORD).
+-- The shopkeepers whose ring opens their window (BOOTHS above). Their
+-- graphs stay in GRAPH_BY_KEYWORD, unused, in case talk comes back.
+local BOOTH_KEYWORDS = { "valencia", "twig", "yulgar", "warlic" }
+local BOOTH_ATTRIBUTE = "Booth"
+
+local function boothFor(name: string): string?
+	local lowered = string.lower(name)
+	for _, keyword in BOOTH_KEYWORDS do
+		if string.find(lowered, keyword, 1, true) then
+			return keyword
+		end
+	end
+	return nil
+end
+
 local AMBIENT_KEYWORDS = { "villager", "hans", "zorbak", "twilly", "beleen", "squire", "jaania" }
 
 local function isAmbient(name: string): boolean
@@ -100,6 +121,11 @@ end
 -- prompt UI the Dungeons chests use lives in that place file, not here.
 -- Flip to Custom (with Style = "DefaultCustom") once the Lobby ships it.
 local PROMPT_ACTION_TEXT = "Talk"
+-- A graph whose prompt does something other than talk (2026-12-22: Twig
+-- opens the Store at once), and the prompt's text for it.
+local ACTION_TEXT_BY_GRAPH: { [string]: string } = {
+	LobbyGearMerchant = "Shop",
+}
 -- As the placed NPCs' prompts (2026-12-20): 9 studs, and the custom
 -- renderer's plain card (StarterPlayerScripts.CustomProximityPrompts).
 local PROMPT_MAX_DISTANCE = 9
@@ -143,8 +169,16 @@ function LobbyNPCService._wire(_self: typeof(LobbyNPCService), model: Instance)
 		return
 	end
 	local ambient = isAmbient(model.Name)
-	local graphName = if ambient then nil else graphForName(model.Name)
-	if not graphName and not ambient then
+	local booth = boothFor(model.Name)
+	local graphName = if ambient or booth then nil else graphForName(model.Name)
+	if booth then
+		model:SetAttribute(BOOTH_ATTRIBUTE, booth)
+		for _, descendant in model:GetDescendants() do
+			if descendant:IsA("ProximityPrompt") then
+				descendant:Destroy()
+			end
+		end
+	elseif not graphName and not ambient then
 		warn(
 			("[LobbyNPCService] No dialogue graph for NPC '%s' -- add a keyword to GRAPH_BY_KEYWORD"):format(model.Name)
 		)
@@ -160,7 +194,11 @@ function LobbyNPCService._wire(_self: typeof(LobbyNPCService), model: Instance)
 	end
 	if graphName then
 		model:SetAttribute(DIALOGUE_GRAPH_ATTRIBUTE, graphName)
-		ensurePrompt(model)
+		local prompt = ensurePrompt(model)
+		local actionText = ACTION_TEXT_BY_GRAPH[graphName]
+		if prompt and actionText then
+			prompt.ActionText = actionText
+		end
 	end
 	-- Walk-through (2026-11-07): players pass through an NPC instead of
 	-- bumping it, and a swing's lunge stops short of it (LungeBlocker).

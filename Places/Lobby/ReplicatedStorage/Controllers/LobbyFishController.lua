@@ -78,6 +78,9 @@ local HEIGHT_MAX = 3.5
 local LENGTH_MIN = 2
 local LENGTH_MAX = 4
 local SUBMERGE = 0.5
+-- After it is back in: how much deeper it swims off (a share of
+-- LobbyFishLooks.SETTLE_DEPTH) as it fades.
+local SETTLE_AWAY_DEPTH = 1.5
 local GRAVITY = 40
 -- The tail's wiggle (radians, beats a second) and the body's sway
 -- against it (radians).
@@ -141,6 +144,11 @@ type Jump = {
 	elapsed: number,
 	above: boolean,
 	phase: number,
+	-- Back in the water (2026-12-21): seconds since, how far it has
+	-- swum on, and its nose-down pitch as it went in; nil until then.
+	settle: number?,
+	settleReach: number,
+	entryPitch: number,
 }
 
 --[ Controller ]--
@@ -440,6 +448,9 @@ local function tryJump(focus: Vector3)
 						elapsed = 0,
 						above = false,
 						phase = rng:NextNumber(0, 2 * math.pi),
+						settle = nil,
+						settleReach = 0,
+						entryPitch = 0,
 					})
 					return
 				end
@@ -462,16 +473,42 @@ local function stepJump(jump: Jump, now: number, deltaTime: number): boolean
 		splash(Vector3.new(flat.X, jump.surface, flat.Z), now)
 	end
 	local fish = jump.fish
-	if u >= 1 then
-		for _, fishPartEntry in fish.parts do
-			table.insert(parts, fishPartEntry.part)
-			table.insert(frames, PARK * fishPartEntry.frame)
-		end
-		fish.busy = false
-		return true
-	end
 	-- The nose follows the arc: up (positive X turn) on the way up.
 	local pitch = math.atan2(4 * rise * (1 - 2 * u), jump.length)
+	local strength = 0.7
+	if u >= 1 then
+		-- Back in (2026-12-21; it used to vanish at once): it carries on
+		-- down, slows, hangs a moment, then swims off deeper, fading into
+		-- the water, and only then is parked.
+		if not jump.settle then
+			jump.settle = 0
+			jump.entryPitch = math.atan2(-4 * rise, jump.length)
+		end
+		local t = (jump.settle :: number) + deltaTime
+		jump.settle = t
+		local depth, noseDown, noseUp, stroke, speed = LobbyFishLooks.Settle(t)
+		if not depth then
+			for _, fishPartEntry in fish.parts do
+				fishPartEntry.part.LocalTransparencyModifier = 0
+				table.insert(parts, fishPartEntry.part)
+				table.insert(frames, PARK * fishPartEntry.frame)
+			end
+			fish.busy = false
+			return true
+		end
+		-- Swimming off: on down instead of back up, fading.
+		local away = math.max(0, t - LobbyFishLooks.SETTLE_RISE_AT)
+			/ (LobbyFishLooks.SETTLE_SECONDS - LobbyFishLooks.SETTLE_RISE_AT)
+		local sink = if away > 0 then 1 + away * SETTLE_AWAY_DEPTH else depth
+		jump.settleReach += deltaTime * speed * jump.length / jump.duration * 0.6
+		local ahead = jump.start + jump.direction * (jump.length + jump.settleReach)
+		position = Vector3.new(ahead.X, jump.surface - SUBMERGE - sink * LobbyFishLooks.SETTLE_DEPTH, ahead.Z)
+		pitch = jump.entryPitch * noseDown - noseUp * 0.5
+		strength = 0.7 * stroke
+		for _, fishPartEntry in fish.parts do
+			fishPartEntry.part.LocalTransparencyModifier = away * away
+		end
+	end
 	local body = fish.body
 	if body then
 		-- A real fish: the shared, gentle swim (2026-12-21; the 6 Hz
@@ -479,7 +516,7 @@ local function stepJump(jump: Jump, now: number, deltaTime: number): boolean
 		local root = CFrame.new(position) * CFrame.Angles(0, jump.yaw, 0) * CFrame.Angles(pitch, 0, 0)
 		local stroke = jump.elapsed * REAL_STROKE_HZ * 2 * math.pi + jump.phase
 		table.insert(parts, body.part)
-		table.insert(frames, LobbyFishLooks.Frame(body, root, stroke, 0.7))
+		table.insert(frames, LobbyFishLooks.Frame(body, root, stroke, strength))
 		return false
 	end
 	local wiggle = math.sin(jump.elapsed * TAIL_HZ * 2 * math.pi + jump.phase)

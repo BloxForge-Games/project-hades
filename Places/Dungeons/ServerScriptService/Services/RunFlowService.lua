@@ -782,6 +782,12 @@ function RunFlowService.Start(self: typeof(RunFlowService))
 			local dungeonId = getPlaceDungeonId()
 			local difficulty = self:_resolveRunDifficulty(dungeonId)
 			local floors = DifficultyData.Resolve(difficulty).floors or 1
+			-- The first-run tutorial is one floor: its boss's way on stays
+			-- sealed and Extract is the way out (TutorialService).
+			local tutorial = Blitz.OptionalService("TutorialService")
+			if tutorial and tutorial:ResolveRun() then
+				floors = 1
+			end
 			local sequence = table.create(floors, dungeonId)
 			Log.debug(("[RunFlowService] Starting %s on %s, %d floor(s)"):format(dungeonId, difficulty, floors))
 			self:StartRun(sequence, difficulty, workspace.IgnoreInstances.DungeonSpawnPoint.CFrame)

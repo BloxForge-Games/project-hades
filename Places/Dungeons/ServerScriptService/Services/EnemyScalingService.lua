@@ -36,6 +36,7 @@ local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attrib
 local EnemyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.EnemyTypes)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local TutorialData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TutorialData)
 
 local EnemyScalingService = {
 	Name = "EnemyScalingService",
@@ -78,6 +79,10 @@ local function difficultyHealthMultiplier(enemyType: string?, archetype: string?
 		if typeof(value) == "number" then
 			tierMultiplier = value
 		end
+	end
+	-- The first-run tutorial's boss is gentler (TutorialData, 2026-12-22).
+	if enemyType == EnemyTypes.Boss and workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true then
+		tierMultiplier *= TutorialData.BOSS_HEALTH
 	end
 	-- The floor's level curve carries the skill tree's share since
 	-- 2026-12-16 (DifficultyData.FloorMultiplier; StatPointScale before).

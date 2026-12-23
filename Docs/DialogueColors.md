@@ -16,7 +16,7 @@ Rules:
 
 - Colour a term the first time it appears in a line, not every time.
 - At most three coloured terms in one line; most lines have one or none.
-- Never colour NPC names, the town (Hazelwoods), reply options, or whole
+- Never colour NPC names, the village (Hazelwoods), reply options, or whole
   phrases. Colour the noun itself ("the <gold>dungeons</gold>", not "the
   dungeons down there").
 - Barks (the bubbles over NPCs' heads) stay plain text.

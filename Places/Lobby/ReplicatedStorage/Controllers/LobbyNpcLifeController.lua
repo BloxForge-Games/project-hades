@@ -402,12 +402,13 @@ function LobbyNpcLifeController._step(self: typeof(LobbyNpcLifeController), dt: 
 			end
 			state.root.CFrame = state.restRoot * CFrame.Angles(0, state.bodyYaw, 0)
 		end
-		-- Only NPCs you can talk to glow (2026-12-20): the bark-only town
-		-- folk (no DialogueGraph, no prompt) never do.
+		-- Only NPCs you can talk to glow (2026-12-20), and the shopkeepers
+		-- whose ring opens their window (Booth, 2026-12-22): the bark-only
+		-- town folk (no DialogueGraph, no prompt) never do.
 		setHighlighted(
 			state,
 			target ~= nil
-				and model:GetAttribute("DialogueGraph") ~= nil
+				and (model:GetAttribute("DialogueGraph") ~= nil or model:GetAttribute("Booth") ~= nil)
 				and (target - state.root.Position).Magnitude <= HIGHLIGHT_STUDS
 		)
 		local yaw, pitch = lookAngles(state, target)

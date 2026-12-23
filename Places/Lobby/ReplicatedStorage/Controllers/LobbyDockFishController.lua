@@ -126,6 +126,10 @@ type DockFish = {
 	leapHeight: number,
 	leapLength: number,
 	leapFrom: Vector3,
+	-- Settling after a leap (LobbyFishLooks.Settle): when it went back in
+	-- (0 when not settling) and its nose-down pitch then.
+	settleStart: number,
+	entryPitch: number,
 }
 
 --[ Controller ]--
@@ -272,6 +276,8 @@ function LobbyDockFishController.Start(_self: typeof(LobbyDockFishController))
 				leapHeight = 0,
 				leapLength = 0,
 				leapFrom = at,
+				settleStart = 0,
+				entryPitch = 0,
 			})
 		end
 	end
@@ -328,6 +334,17 @@ function LobbyDockFishController.Start(_self: typeof(LobbyDockFishController))
 			local y = surface - SINK * fish.body.height
 			local pitch = 0
 			local stroke = 1
+			-- Settling after a leap: deeper, slower, finning gently.
+			local depth, noseDown, noseUp, settleStroke, settleSpeed = nil, 0, 0, 1, 1
+			if fish.leapSeconds == 0 and fish.settleStart > 0 then
+				depth, noseDown, noseUp, settleStroke, settleSpeed = LobbyFishLooks.Settle(now - fish.settleStart)
+				if depth then
+					y -= depth * LobbyFishLooks.SETTLE_DEPTH
+					pitch = fish.entryPitch * noseDown + noseUp
+				else
+					fish.settleStart = 0
+				end
+			end
 			if fish.leapSeconds > 0 then
 				local t = now - fish.leapStart
 				local forward = along(fish.heading)
@@ -335,6 +352,12 @@ function LobbyDockFishController.Start(_self: typeof(LobbyDockFishController))
 					fish.leapSeconds = 0
 					fish.position = fish.leapFrom + forward * fish.leapLength
 					splashAt(fish.position)
+					-- In nose-down, as it came down; it settles from here,
+					-- carrying some of the leap's speed.
+					fish.settleStart = now
+					fish.entryPitch =
+						math.atan2(-math.sqrt(2 * GRAVITY * fish.leapHeight), fish.leapLength / fish.leapSeconds)
+					fish.speed = math.max(fish.speed, fish.leapLength / fish.leapSeconds * 0.5)
 				else
 					local share = t / fish.leapSeconds
 					fish.position = fish.leapFrom + forward * (fish.leapLength * share)
@@ -404,7 +427,7 @@ function LobbyDockFishController.Start(_self: typeof(LobbyDockFishController))
 				end
 				local cruise = if fish.avoid ~= 0 then CRUISE_SPEED * 0.6 else CRUISE_SPEED
 				fish.speed += (cruise - fish.speed) * math.min(1, dt * SPEED_EASE * 0.5)
-				local speed = fish.speed
+				local speed = fish.speed * settleSpeed
 				local nextPosition = fish.position + along(fish.heading) * (speed * dt)
 				-- Never onto the dock, a rock or a pad, even between checks.
 				if isWater(nextPosition.X, nextPosition.Z) then
@@ -414,6 +437,7 @@ function LobbyDockFishController.Start(_self: typeof(LobbyDockFishController))
 				end
 				-- Strokes come with speed: strong in a burst, slight in a glide.
 				stroke = math.clamp((speed - CRUISE_SPEED * 0.5) / (BURST_SPEED - CRUISE_SPEED * 0.5), 0.35, 1)
+					* settleStroke
 				fish.phase += dt * math.max(STROKE_HZ_MIN, speed * STROKE_HZ_PER_SPEED) * 2 * math.pi
 			end
 			local at = Vector3.new(fish.position.X, y, fish.position.Z)

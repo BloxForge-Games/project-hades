@@ -68,7 +68,8 @@ local POOL_BY_KEYWORD: { { keyword: string, pool: string } } = {
 	{ keyword = "warlic", pool = "nearWizard" },
 }
 -- The bubble, as the dungeon draws it (SpiritCompanionBarkController).
-local SPEAKER_NAME = "Navi"
+-- Lumi since 2026-12-22 (was the placeholder Navi, the Zelda fairy's name).
+local SPEAKER_NAME = "Lumi"
 local SPEAKER_TITLE = "Spirit Companion"
 local BUBBLE_STYLE = { studsAbove = 1.2, textSize = 13, nameSize = 11, maxWidth = 200 }
 local BUBBLE_KEY = "SpiritCompanionBark"

@@ -81,7 +81,8 @@ local EVENT_LINE_RETRY_SECONDS = 2
 local EVENT_LINE_RETRIES = 8
 local EVENT_DONE_SUFFIX = "|done"
 -- Her name on the bubble, the title after it in italic brackets.
-local SPEAKER_NAME = "Navi"
+-- Lumi since 2026-12-22 (was the placeholder Navi, the Zelda fairy's name).
+local SPEAKER_NAME = "Lumi"
 local SPEAKER_TITLE = "Spirit Companion"
 -- A smaller card, close over her: she is a small floating thing, and the
 -- player-head offset left the bubble hanging far above her.

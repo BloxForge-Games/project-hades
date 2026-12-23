@@ -52,6 +52,7 @@ local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicDat
 local SkipRelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.SkipRelicData)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local Constants = require(ReplicatedStorage.Submodules.Core.Shared.Data.Constants)
+local TutorialData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TutorialData)
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 
@@ -133,7 +134,11 @@ end
 -- starts, the client gets the hand.
 function RelicOfferService._deal(self: typeof(RelicOfferService), offer: Offer)
 	local player = offer.player
-	offer.expiresAt = workspace:GetServerTimeNow() + OFFER_SECONDS
+	-- The first-run tutorial gives more time to read the cards.
+	local seconds = if workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true
+		then TutorialData.OFFER_SECONDS
+		else OFFER_SECONDS
+	offer.expiresAt = workspace:GetServerTimeNow() + seconds
 	-- A capped player may Skip (2026-11-24): they can also drop a relic
 	-- from the tray and pick, or wait for the deadline's Skip.
 	offer.canSkip = RelicService:IsAtRelicCap(player)
@@ -164,7 +169,7 @@ function RelicOfferService._deal(self: typeof(RelicOfferService), offer: Offer)
 		)
 	)
 
-	task.delay(OFFER_SECONDS, function()
+	task.delay(seconds, function()
 		-- Still the open offer? Anything else already resolved it.
 		if self._pending[player.UserId] ~= offer then
 			return

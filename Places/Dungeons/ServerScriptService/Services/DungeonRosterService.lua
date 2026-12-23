@@ -37,6 +37,8 @@ local DungeonRosterService = {
 -- nil until read; false when there is none (fallback window).
 DungeonRosterService._roster = nil :: { [number]: boolean } | false | nil
 DungeonRosterService._rosterReady = false
+-- The roster's mode ("tutorial", "afk"), nil when none.
+DungeonRosterService._mode = nil :: string?
 DungeonRosterService._left = {} :: { [number]: boolean }
 -- Fallback: when the first player arrived.
 DungeonRosterService._firstArrival = nil :: number?
@@ -61,6 +63,7 @@ function DungeonRosterService._readRoster(self: typeof(DungeonRosterService))
 					set[userId] = true
 				end
 				self._roster = set
+				self._mode = if type(roster.mode) == "string" then roster.mode else nil
 			else
 				self._roster = false
 			end
@@ -113,6 +116,19 @@ function DungeonRosterService._onPlayerAdded(self: typeof(DungeonRosterService),
 		return
 	end
 	self._present[player.UserId] = true
+end
+
+-- The roster's mode (TutorialData.ROSTER_MODE for the first-run
+-- tutorial), nil when there is none: Studio, a server with no roster.
+-- Yields until the roster has been read.
+function DungeonRosterService.GetMode(self: typeof(DungeonRosterService)): string?
+	if RunService:IsStudio() or not isReservedServer() then
+		return nil
+	end
+	while not self._rosterReady do
+		task.wait(0.1)
+	end
+	return self._mode
 end
 
 function DungeonRosterService.Start(self: typeof(DungeonRosterService))

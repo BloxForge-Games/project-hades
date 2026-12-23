@@ -126,10 +126,15 @@ local SPARK_TEXTURE = "rbxassetid://81466653170252"
 -- Up from 1.6, then 3, then 6 (2026-12-20: more flares).
 -- Short flares (2026-12-20: 10 a second rising 5 studs was too much):
 -- they reach about RAY_HEIGHT.
-local SPARK_RATE = 4
-local SPARK_LIFETIME = NumberRange.new(0.7, 1.1)
-local SPARK_SPEED = NumberRange.new(1.6, 2.4)
-local SPARK_SIZE = 0.5
+-- More, longer-lived and a little higher (2026-12-21: hard to see past
+-- the ring's glow): 7 a second (was 4), living 1.1-1.6 s (was 0.7-1.1)
+-- at 2-2.8 studs a second (was 1.6-2.4), so they climb ~3 studs, a bit
+-- bigger and more solid. Set on the baked emitters at run time
+-- (applySparkLook), so no re-bake is needed.
+local SPARK_RATE = 7
+local SPARK_LIFETIME = NumberRange.new(1.1, 1.6)
+local SPARK_SPEED = NumberRange.new(2, 2.8)
+local SPARK_SIZE = 0.6
 local SPARK_SQUASH = -0.9
 
 local WHITE = Color3.new(1, 1, 1)
@@ -232,6 +237,28 @@ local function newSparkles(tint: Color3): ParticleEmitter
 	return emitter
 end
 
+-- A spark's motion, size and fade (also laid over the baked emitters).
+local function applySparkLook(emitter: ParticleEmitter)
+	emitter.Lifetime = SPARK_LIFETIME
+	emitter.Speed = SPARK_SPEED
+	emitter.SpreadAngle = Vector2.new(6, 6)
+	emitter.Drag = 0.4
+	-- The tail is the texture's lower 7/8, so the particle is tall.
+	emitter.Squash = NumberSequence.new(SPARK_SQUASH)
+	emitter.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.12, SPARK_SIZE),
+		NumberSequenceKeypoint.new(0.75, SPARK_SIZE * 0.9),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	emitter.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.12, 0),
+		NumberSequenceKeypoint.new(0.75, 0.2),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+end
+
 local function newSparks(tint: Color3): ParticleEmitter
 	local emitter = Instance.new("ParticleEmitter")
 	emitter.Name = "AuraSparks"
@@ -241,24 +268,7 @@ local function newSparks(tint: Color3): ParticleEmitter
 	emitter.LightInfluence = 0
 	emitter.Orientation = Enum.ParticleOrientation.VelocityParallel
 	emitter.Rate = SPARK_RATE
-	emitter.Lifetime = SPARK_LIFETIME
-	emitter.Speed = SPARK_SPEED
-	emitter.SpreadAngle = Vector2.new(6, 6)
-	emitter.Drag = 0.4
-	-- The tail is the texture's lower 7/8, so the particle is tall.
-	emitter.Squash = NumberSequence.new(SPARK_SQUASH)
-	emitter.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0),
-		NumberSequenceKeypoint.new(0.15, SPARK_SIZE),
-		NumberSequenceKeypoint.new(0.7, SPARK_SIZE * 0.85),
-		NumberSequenceKeypoint.new(1, 0),
-	})
-	emitter.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 1),
-		NumberSequenceKeypoint.new(0.15, 0.05),
-		NumberSequenceKeypoint.new(0.7, 0.35),
-		NumberSequenceKeypoint.new(1, 1),
-	})
+	applySparkLook(emitter)
 	return emitter
 end
 
@@ -434,6 +444,7 @@ local function register(ring: Instance)
 	then
 		return
 	end
+	applySparkLook(sparks)
 	-- The same rate as round a RING_RADIUS rim, scaled with the rim's
 	-- length.
 	local scale = radius / RING_RADIUS

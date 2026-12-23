@@ -4,8 +4,13 @@
 	Description:
 	Water sounds in the town (2026-12-21), on this client only:
 
-	  * Fountain: FOUNTAIN_SOUND loops at the plaza fountain, a 3D sound
-	    that is full within FOUNTAIN_NEAR and fades out by FOUNTAIN_FAR.
+	  * Fountain: FOUNTAIN_SOUND loops as a 3D sound with a Linear
+	    roll-off: full within FOUNTAIN_NEAR studs of the player, silent
+	    past FOUNTAIN_FAR, heard from the fountain's side. Roblox hears 3D
+	    sound from the camera, which sits far above the town, so the
+	    sound's part is kept where the fountain is FROM THE PLAYER, moved
+	    to the camera every frame: the camera's distance to it is the
+	    character's distance to the fountain.
 	  * Water: WATER_SOUND loops (not in 3D) at a level that follows how
 	    near the player is to the lake's open water: full within
 	    WATER_NEAR studs, silent past WATER_FAR. It is quiet as recorded,
@@ -34,20 +39,20 @@ local SoundService = game:GetService("SoundService")
 local FOLDER_NAME = "LobbyWaterSounds"
 local GROUP_NAME = "Ambience"
 
--- The fountain: where it sounds from, the sound, its level, and the
--- distances (studs) it is full within and gone by.
+-- The fountain: where it is, the sound, its level, and the distances
+-- (studs, from the player) it is full within and silent past.
 local FOUNTAIN_AT = Vector3.new(524, 31, -115)
 local FOUNTAIN_SOUND = "rbxassetid://9120557577"
-local FOUNTAIN_VOLUME = 0.7
-local FOUNTAIN_NEAR = 12
-local FOUNTAIN_FAR = 55
+local FOUNTAIN_VOLUME = 0.04
+local FOUNTAIN_NEAR = 10
+local FOUNTAIN_FAR = 45
 
 -- The lake: its water's name, the sound, its level (louder than the
 -- rest: the recording is quiet), and the distances (studs) it is full
 -- within and silent past.
 local WATER_NAME = "WaterSurface"
 local WATER_SOUND = "rbxassetid://91093515881902"
-local WATER_VOLUME = 2.2
+local WATER_VOLUME = 4.5
 local WATER_NEAR = 8
 local WATER_FAR = 45
 -- The grid the open water is found on (studs), and rays a frame while
@@ -124,21 +129,20 @@ function LobbyWaterSoundsController.Start(_self: typeof(LobbyWaterSoundsControll
 	holder.Name = FOLDER_NAME
 	holder.Parent = workspace
 
-	-- The fountain: a 3D sound on an unseen part.
+	-- The fountain: a 3D sound on an unseen part, moved below.
 	local source = Instance.new("Part")
 	source.Name = "FountainSound"
 	source.Anchored = true
 	source.CanCollide = false
 	source.CanQuery = false
 	source.CanTouch = false
-	source.CastShadow = false
 	source.Transparency = 1
-	source.Size = Vector3.one * 0.5
+	source.Size = Vector3.one
 	source.Position = FOUNTAIN_AT
 	source.Parent = holder
 	local fountain = makeSound(FOUNTAIN_SOUND, source)
 	fountain.Volume = FOUNTAIN_VOLUME
-	fountain.RollOffMode = Enum.RollOffMode.InverseTapered
+	fountain.RollOffMode = Enum.RollOffMode.Linear
 	fountain.RollOffMinDistance = FOUNTAIN_NEAR
 	fountain.RollOffMaxDistance = FOUNTAIN_FAR
 
@@ -150,6 +154,29 @@ function LobbyWaterSoundsController.Start(_self: typeof(LobbyWaterSoundsControll
 		ContentProvider:PreloadAsync({ fountain, lake })
 	end)
 	fountain:Play()
+
+	-- The player's root, or nil.
+	local function rootPosition(): Vector3?
+		local character = Players.LocalPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if root and root:IsA("BasePart") then
+			return root.Position
+		end
+		return nil
+	end
+	-- 0..1: full within `near`, silent past `far`, eased in between.
+	local function share(distance: number, near: number, far: number): number
+		local t = math.clamp((far - distance) / (far - near), 0, 1)
+		return t * t
+	end
+
+	-- The fountain's part sits at the camera plus the fountain's offset
+	-- from the character (or at the fountain with no character).
+	RunService.RenderStepped:Connect(function()
+		local camera = workspace.CurrentCamera
+		local at = rootPosition()
+		source.Position = if camera and at then camera.CFrame.Position + (FOUNTAIN_AT - at) else FOUNTAIN_AT
+	end)
 
 	task.spawn(function()
 		local ignore = workspace:WaitForChild("IgnoreInstances", MAP_WAIT_SECONDS)
@@ -176,11 +203,10 @@ function LobbyWaterSoundsController.Start(_self: typeof(LobbyWaterSoundsControll
 			local now = os.clock()
 			if now >= nextCheck then
 				nextCheck = now + CHECK_SECONDS
-				local character = Players.LocalPlayer.Character
-				local root = character and character:FindFirstChild("HumanoidRootPart")
+				local position = rootPosition()
 				wanted = 0
-				if root and root:IsA("BasePart") then
-					local at = Vector2.new(root.Position.X, root.Position.Z)
+				if position then
+					local at = Vector2.new(position.X, position.Z)
 					local nearest = math.huge
 					for _, point in points do
 						local distance = (point - at).Magnitude
@@ -190,8 +216,7 @@ function LobbyWaterSoundsController.Start(_self: typeof(LobbyWaterSoundsControll
 					end
 					-- Half a grid step: a point stands for the square round it.
 					nearest = math.max(0, nearest - WATER_GRID / 2)
-					local share = math.clamp((WATER_FAR - nearest) / (WATER_FAR - WATER_NEAR), 0, 1)
-					wanted = share * share * WATER_VOLUME
+					wanted = share(nearest, WATER_NEAR, WATER_FAR) * WATER_VOLUME
 				end
 			end
 			level += (wanted - level) * (1 - math.exp(-LEVEL_EASE * deltaTime))

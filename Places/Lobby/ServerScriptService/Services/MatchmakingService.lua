@@ -118,6 +118,8 @@ type Ticket = {
 	offer: LocalOffer?,
 	-- Anchors whose offers this ticket declined or let lapse.
 	declined: { [string]: boolean },
+	-- The roster's mode for the run server (TutorialData.ROSTER_MODE).
+	mode: string?,
 }
 
 -- What a ticket holds in MemoryStore.
@@ -439,7 +441,9 @@ function MatchmakingService._launchNow(self: typeof(MatchmakingService), ticket:
 			ticket.difficulty,
 			ticket.leader.UserId,
 			{ ticket.id },
-			self:_userIds(ticket.players)
+			self:_userIds(ticket.players),
+			nil,
+			ticket.mode
 		)
 		if match then
 			self:_launch(ticket, match)
@@ -481,7 +485,8 @@ function MatchmakingService.LaunchGroup(
 	leader: Player,
 	players: { Player },
 	dungeonId: string,
-	difficulty: string
+	difficulty: string,
+	mode: string?
 ): boolean
 	local dungeon = DungeonData[dungeonId]
 	if not dungeon or type(dungeon.placeId) ~= "number" or not DifficultyData.IsValid(difficulty) then
@@ -517,6 +522,7 @@ function MatchmakingService.LaunchGroup(
 		allowShort = false,
 		offer = nil,
 		declined = {},
+		mode = mode,
 	}
 	self._tickets[ticket.id] = ticket
 	for _, member in players do
@@ -1101,7 +1107,8 @@ function MatchmakingService._reserve(
 	leaderUserId: number,
 	ticketIds: { string },
 	userIds: { number },
-	matchId: string?
+	matchId: string?,
+	mode: string?
 ): Match?
 	local placeId = DungeonData[dungeonId].placeId
 	local accessCode = ""
@@ -1110,6 +1117,7 @@ function MatchmakingService._reserve(
 			userIds = userIds,
 			leaderUserId = leaderUserId,
 			difficulty = difficulty,
+			mode = mode,
 		})
 		if not code then
 			return nil

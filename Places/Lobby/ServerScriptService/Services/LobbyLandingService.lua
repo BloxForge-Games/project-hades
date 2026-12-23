@@ -8,9 +8,13 @@
 	bookkeeping (no dungeon gate, no exited/dead checks, no starter machine).
 
 	  1. PlayerEventService.OnPlayerAdded (this player's client finished
-	     preloading and called SetupCharacter) -> land them, on one of the
-	     LobbySpawnPoint parts (2026-12-19: four round the fountain; the
-	     least recently used one, ties broken at random).
+	     preloading and called SetupCharacter) -> land them at a random
+	     spot in SPAWN_ARC (2026-12-21): the arc of the plaza between the
+	     fountain and the dungeon pads' steps, near the fountain, facing
+	     the pads. A spot is kept only if open ground is under it (not a
+	     crate, table or the basin) and nothing solid stands there; after
+	     ARC_TRIES misses, one of the LobbySpawnPoint parts (four round
+	     the fountain; the least recently used, ties at random).
 	  2. Prime the LandingAnimation so every client fetches the asset during
 	     the start delay.
 	  3. Freeze the character in the animation's first frame (+25 studs)
@@ -53,6 +57,26 @@ local SPAWN_POINT_NAME = "LobbySpawnPoint"
 -- Sideways scatter (studs, either way) so two players sent to the same
 -- point a moment apart do not land inside each other.
 local LANDING_JITTER_STUDS = 2
+
+-- The spawn arc (2026-12-21, drawn by the user): round the fountain's
+-- centre, from `inner` to `outer` studs out, within `spread` degrees
+-- either side of the way to the pads (`toward`); players face `toward`.
+-- `floorY` is the plaza's height and `floorSlack` how far above it the
+-- ground may be (higher is a crate, table or the basin's rim).
+local SPAWN_ARC = {
+	centre = Vector3.new(524, 26, -115),
+	toward = Vector3.new(514, 26, -40),
+	inner = 16.5,
+	outer = 27,
+	spread = 85,
+	floorY = 26,
+	floorSlack = 1.5,
+}
+local ARC_TRIES = 16
+-- The space a landing player needs clear (studs).
+local CLEAR_BOX = Vector3.new(3, 5, 3)
+-- The root's height over the ground it stands on.
+local ROOT_HEIGHT = 3
 
 -- Same values as DungeonService's join landing.
 local LANDING_START_DELAY = 0 -- armor / weapons finish welding before the pose
@@ -130,20 +154,63 @@ function LobbyLandingService._getSpawnPoint(self: typeof(LobbyLandingService)): 
 	return spawnPoint
 end
 
+-- A random open spot in SPAWN_ARC for `character`'s root, or nil.
+local function arcSpot(character: Model): CFrame?
+	local arc = SPAWN_ARC
+	local ahead = Vector3.new(arc.toward.X - arc.centre.X, 0, arc.toward.Z - arc.centre.Z).Unit
+	local exclude: { Instance } = { character }
+	for _, other in Players:GetPlayers() do
+		if other.Character then
+			table.insert(exclude, other.Character)
+		end
+	end
+	local ray = RaycastParams.new()
+	ray.FilterType = Enum.RaycastFilterType.Exclude
+	ray.FilterDescendantsInstances = exclude
+	ray.RespectCanCollide = true
+	local overlap = OverlapParams.new()
+	overlap.FilterType = Enum.RaycastFilterType.Exclude
+	overlap.FilterDescendantsInstances = exclude
+	overlap.RespectCanCollide = true
+	for _ = 1, ARC_TRIES do
+		local angle = math.rad((math.random() * 2 - 1) * arc.spread)
+		-- Even over the area (more spots farther out, where there is more room).
+		local share = math.random()
+		local distance = math.sqrt(arc.inner ^ 2 + share * (arc.outer ^ 2 - arc.inner ^ 2))
+		local direction = CFrame.Angles(0, angle, 0):VectorToWorldSpace(ahead)
+		local at = arc.centre + direction * distance
+		local hit = workspace:Raycast(Vector3.new(at.X, arc.floorY + 20, at.Z), Vector3.new(0, -30, 0), ray)
+		if hit and math.abs(hit.Position.Y - arc.floorY) <= arc.floorSlack then
+			local root = hit.Position + Vector3.new(0, ROOT_HEIGHT, 0)
+			local box = CFrame.new(hit.Position + Vector3.new(0, CLEAR_BOX.Y / 2 + 0.2, 0))
+			if #workspace:GetPartBoundsInBox(box, CLEAR_BOX, overlap) == 0 then
+				local facing = Vector3.new(arc.toward.X, root.Y, arc.toward.Z)
+				return CFrame.lookAt(root, facing)
+			end
+		end
+	end
+	return nil
+end
+
 -- Mirrors DungeonService:_teleportPlayerToStart minus the marker lookup.
 function LobbyLandingService._teleportPlayerToSpawnPoint(self: typeof(LobbyLandingService), player: Player): CFrame?
-	local spawnPoint = self:_getSpawnPoint()
-	if not spawnPoint then
-		return
-	end
-
-	-- A little sideways scatter, in the spawn CFrame's own right axis.
-	local lateral = (math.random() * 2 - 1) * LANDING_JITTER_STUDS
-	local targetCFrame = spawnPoint.CFrame * CFrame.new(lateral, 0, 0)
-
 	local character = player.Character
 	if not character then
 		return
+	end
+
+	local targetCFrame: CFrame
+	local inArc = arcSpot(character)
+	if inArc then
+		targetCFrame = inArc
+	else
+		local spawnPoint = self:_getSpawnPoint()
+		if not spawnPoint then
+			return
+		end
+		-- A little sideways scatter, in the spawn CFrame's own right axis.
+		local lateral = (math.random() * 2 - 1) * LANDING_JITTER_STUDS
+		targetCFrame = spawnPoint.CFrame * CFrame.new(lateral, 0, 0)
 	end
 
 	-- Set the HumanoidRootPart CFrame DIRECTLY rather than character:PivotTo:

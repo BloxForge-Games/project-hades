@@ -8,7 +8,10 @@
 
 	  REQUEST   RequestTrade -> the target gets TradeRequested (a toast) and
 	            REQUEST_SECONDS to answer; RespondTrade opens the trade for
-	            both. Both must be MIN_LEVEL+ and in no trade.
+	            both. Both must be MIN_LEVEL+ and in no trade, and both
+	            must be allowed to trade paid items (PolicyService, through
+	            Shared/Functions/Store/paidPolicy, 2026-12-21: gear can come
+	            from chests bought with Gold, which Robux buys).
 	  OFFER     SetOffer replaces the sender's whole offer. Every uuid must
 	            be theirs, unequipped, unfavourited and not a spell; the
 	            Gold and Crystals must be in their wallet -- and are
@@ -50,6 +53,7 @@ local ArmorPieceData = require(ReplicatedStorage.Submodules.Core.Shared.Data.Arm
 local InventoryCapData = require(ReplicatedStorage.Submodules.Core.Shared.Data.InventoryCapData)
 local NotificationColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.NotificationColors)
 local TradeData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TradeData)
+local paidPolicy = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Store.paidPolicy)
 local CurrencyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.CurrencyTypes)
 local InventoryType = require(ReplicatedStorage.Submodules.Core.Shared.Enums.InventoryType)
 local enchantmentTier = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.enchantmentTier)
@@ -230,6 +234,11 @@ local function checkOffer(player: Player, offer: Offer): (boolean, string?)
 		end
 		if found.item.favourite == true then
 			return false, "Unfavourite it before trading it."
+		end
+		-- Bought from Valencia's shop (GearShopService, 2026-12-22): never
+		-- tradeable, so the trading economy stays dungeon drops.
+		if found.item.shopBound == true then
+			return false, "Items bought from Valencia can't be traded."
 		end
 	end
 	local gold = CurrencyService:GetCurrencyValue(player, CurrencyTypes.Gold)
@@ -468,6 +477,14 @@ function TradeService._onRequest(self: typeof(TradeService), player: Player, tar
 		notify(player, "Can't Trade", ("%s is under Level %d."):format(target.DisplayName, TradeData.MIN_LEVEL))
 		return
 	end
+	if not paidPolicy.TradingAllowed(player) then
+		notify(player, "Can't Trade", paidPolicy.TRADING_MESSAGE)
+		return
+	end
+	if not paidPolicy.TradingAllowed(target) then
+		notify(player, "Can't Trade", ("%s can't trade in their region."):format(target.DisplayName))
+		return
+	end
 	if self._sessions[target] then
 		notify(player, "Can't Trade", ("%s is already trading."):format(target.DisplayName))
 		return
@@ -512,6 +529,10 @@ function TradeService._onRespond(self: typeof(TradeService), player: Player, fro
 	end
 	if levelOf(player) < TradeData.MIN_LEVEL or levelOf(from) < TradeData.MIN_LEVEL then
 		notify(player, "Can't Trade", ("Trading opens at Level %d."):format(TradeData.MIN_LEVEL))
+		return
+	end
+	if not paidPolicy.TradingAllowed(player) or not paidPolicy.TradingAllowed(from) then
+		notify(player, "Can't Trade", paidPolicy.TRADING_MESSAGE)
 		return
 	end
 	self:_open(from, player)

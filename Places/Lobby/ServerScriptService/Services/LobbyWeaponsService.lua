@@ -15,6 +15,15 @@
 	clearing the attribute on the characters inside it (SetRangedEnabled
 	below), or switch combat off wholesale with SetWeaponsEnabled, without
 	any of the combat code moving.
+
+	GROUND COVER ARROWS HIT (2026-12-21). The town's sand patches ("moss")
+	and leaf piles are decoration with CanQuery off, so shots (swept
+	against queryable parts only, ProjectileCastService) flew through
+	them and landed on the ground underneath, the impact hidden under the
+	patch: the arrow seemed to vanish. They are made queryable here
+	(still not collidable, so nothing walks into them, and creature
+	ground rays, which respect CanCollide, still ignore them). Grass
+	cards and bushes stay see-through to shots on purpose.
 ]]
 
 --[ Roblox Services ]--
@@ -25,6 +34,39 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 --[ Imports ]--
 
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+
+--[ Constants ]--
+
+-- Map parts shots should land on (see the header): exact names, and
+-- name prefixes.
+local SHOT_SURFACE_NAMES = { moss = true }
+local SHOT_SURFACE_PREFIXES = { "Leaves_Pile" }
+
+local function isShotSurface(part: BasePart): boolean
+	if SHOT_SURFACE_NAMES[part.Name] then
+		return true
+	end
+	for _, prefix in SHOT_SURFACE_PREFIXES do
+		if string.sub(part.Name, 1, #prefix) == prefix then
+			return true
+		end
+	end
+	return false
+end
+
+-- Makes the map's ground cover queryable (see the header).
+local function letShotsLand()
+	local ignore = workspace:WaitForChild("IgnoreInstances", 30)
+	local map = ignore and ignore:WaitForChild("Map", 30)
+	if not map then
+		return
+	end
+	for _, part in map:GetDescendants() do
+		if part:IsA("BasePart") and not part.CanQuery and part.Transparency < 1 and isShotSurface(part) then
+			part.CanQuery = true
+		end
+	end
+end
 
 --[ Service ]--
 
@@ -51,6 +93,7 @@ end
 --[ Lifecycle ]--
 
 function LobbyWeaponsService.Start(self: typeof(LobbyWeaponsService))
+	task.spawn(letShotsLand)
 	-- Ranged off, melee on. SetWeaponsEnabled(true) is called explicitly
 	-- rather than left implicit: a character that walked out of a zone
 	-- holding the all-combat flag would otherwise keep it across a respawn.

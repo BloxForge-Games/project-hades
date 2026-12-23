@@ -49,6 +49,8 @@ local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneD
 local BonusStatData = require(ReplicatedStorage.Submodules.Core.Shared.Data.BonusStatData)
 local ArcaneNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ArcaneNames)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+local EnemyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.EnemyTypes)
+local TutorialData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TutorialData)
 local AuraNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.AuraNames)
 local AuraData = require(ReplicatedStorage.Submodules.Core.Shared.Data.AuraData)
 local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.StatusConditions)
@@ -459,6 +461,13 @@ function DamageService.PlayerTakeDamage(
 
 	-- Difficulty (DifficultyData): every mob hit scales with the run's tier.
 	damage *= difficultyDamageMultiplier()
+	-- The first-run tutorial's boss hits softer (TutorialData, 2026-12-22).
+	if
+		model:GetAttribute(Attributes.EnemyType) == EnemyTypes.Boss
+		and workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true
+	then
+		damage *= TutorialData.BOSS_DAMAGE
+	end
 
 	-- ±10% variance on every mob → player hit. Keep intermediate values as
 	-- floats; the final humanoid:TakeDamage below rounds once.
