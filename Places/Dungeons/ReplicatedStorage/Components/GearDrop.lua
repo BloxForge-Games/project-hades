@@ -80,6 +80,20 @@ local DEFAULT_GEAR_LEVEL = 1
 local FADE_DURATION = 0.5
 local FADE_OUT_INFO = TweenInfo.new(FADE_DURATION, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
+-- THE LOOK GUARD (2026-12-26, the user's report: a leggings drop showed
+-- one leg from the moment it popped out, and both only once hovered).
+-- A clean drop was sampled every frame from spawn to rest and never lost
+-- a piece, so whatever leaves one behind is a race with something else
+-- that writes Transparency. Rather than chase each writer, the owner's
+-- component re-asserts every piece's authored value on this beat for the
+-- drop's whole life -- flight, rest and prompt -- standing down only while
+-- the floor dim owns the drop (GearDropsRenderController:IsDimBusy) and
+-- once it is Expired (its own fade).
+local LOOK_GUARD_INTERVAL = 0.2
+-- Attributes.PrivateHiddenTransparency: the authored value the server
+-- stored before hiding a private drop (privateDropVisibility).
+local ATTR_AUTHORED_TRANSPARENCY = "PrivateHiddenTransparency"
+
 -- How long Construct waits for a streamed-in descendant before giving up.
 local STREAM_WAIT_SECONDS = 10
 
@@ -376,6 +390,45 @@ function GearDrop:_startRestingLoop()
 	end, true)
 end
 
+-- See LOOK_GUARD_INTERVAL. Authored values: the server's stored one on a
+-- private drop; on a public drop (never hidden) the value it has now,
+-- unless the floor dim already has it, in which case there is no clean
+-- value to read and the drop goes unguarded.
+function GearDrop:_startLookGuard()
+	local dimBusy = GearDropsRenderController ~= nil and GearDropsRenderController:IsDimBusy(self.Instance)
+	local authored: { [Instance]: number } = {}
+	for _, descendant in self.Instance:GetDescendants() do
+		if descendant:IsA("BasePart") or descendant:IsA("Decal") or descendant:IsA("Texture") then
+			local stored = descendant:GetAttribute(ATTR_AUTHORED_TRANSPARENCY)
+			if typeof(stored) == "number" then
+				authored[descendant] = stored
+			elseif not dimBusy then
+				authored[descendant] = (descendant :: any).Transparency
+			end
+		end
+	end
+	local elapsed = 0
+	self._janitor:Add(RunService.Heartbeat:Connect(function(deltaTime: number)
+		elapsed += deltaTime
+		if elapsed < LOOK_GUARD_INTERVAL then
+			return
+		end
+		elapsed = 0
+		if self.Instance:GetAttribute(ATTR_EXPIRED) == true then
+			return
+		end
+		if GearDropsRenderController and GearDropsRenderController:IsDimBusy(self.Instance) then
+			return
+		end
+		for instance, value in authored do
+			local visual = instance :: any
+			if instance.Parent and math.abs(visual.Transparency - value) > 0.01 then
+				visual.Transparency = value
+			end
+		end
+	end))
+end
+
 function GearDrop:_setupScale()
 	local idleScale = getGearIdleScale(self.Instance:GetAttribute(ATTR_NAME), self.Instance:GetAttribute(ATTR_TYPE))
 
@@ -617,6 +670,7 @@ function GearDrop:Start()
 
 	-- Owner-only: scale infrastructure + bezier + resting loop.
 	self:_setupScale()
+	self:_startLookGuard()
 
 	task.spawn(function()
 		self:_playBezierFlight()

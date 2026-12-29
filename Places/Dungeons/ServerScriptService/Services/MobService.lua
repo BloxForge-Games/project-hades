@@ -67,6 +67,8 @@ local DamageService = require(ServerScriptService.Services.DamageService)
 local DamageIndicatorService = require(ServerScriptService.Submodules.Core.Source.Services.DamageIndicatorService)
 local Combat = require(ServerScriptService.Submodules.Core.Source.Network.Combat)
 local MobNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Mob)
+local RelicNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Relic)
+local MobData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MobData)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneData)
@@ -81,6 +83,7 @@ local REFLECT_RANGE = 60
 local REFLECT_HIT_RADIUS = 2
 local CorruptionData = require(ReplicatedStorage.Submodules.Core.Shared.Data.CorruptionData)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
+local safeShoveDistance = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Movement.safeShoveDistance)
 local mobHitbox = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Mob.mobHitbox)
 
 -- Shadow Clone Barrage's live clones (ShadowCloneService, 2026-11-07):
@@ -212,6 +215,8 @@ end
 
 -- The telegraph effect MobController flies down a strip (Mob.blink Effect).
 local WATER_DRAGON_EFFECT = "WaterDragon"
+-- How long a travelling box's end blast (config.endBlast) hits for.
+local END_BLAST_HIT_SECONDS = 0.25
 -- THE DRAGON IS THE HITBOX (2026-12-01). A box that brings the dragon is
 -- not hit all at once any more: the dragon runs it at the player spell's
 -- `dragonSpeed` times its `mobDragonSpeedScale` (ArcaneData), and a player in the
@@ -228,6 +233,38 @@ local HIT_VFX_MAX_PARTICLE_STUDS = 40
 -- hitVFX.blackenOne (2026-12-03, the Nine Tailed Beast's claw): the red a
 -- blackened attachment's particles start at.
 local BLACKEN_RED = Color3.fromRGB(255, 30, 30)
+
+-- The hue a mob's attack effects take: its own (Attributes.AttackTint, the
+-- red-leaved Executioner) before the attack's (`hue`).
+local function attackHue(mobModel: Model, hue: number?): number?
+	local tint = mobModel:GetAttribute(Attributes.AttackTint)
+	if typeof(tint) == "Color3" then
+		return (tint:ToHSV())
+	end
+	return hue
+end
+
+-- What emitVFXPart runs on a burst (its Prepare) for `hue` (2026-12-22,
+-- the Runic Executioner's slashes turned blue): every colour of every
+-- emitter, beam and trail moved to that hue, its own saturation and
+-- brightness kept, so whites stay white and darks stay dark.
+local function hueShift(hue: number): (clone: BasePart) -> ()
+	return function(clone: BasePart)
+		for _, descendant in clone:GetDescendants() do
+			if descendant:IsA("ParticleEmitter") or descendant:IsA("Beam") or descendant:IsA("Trail") then
+				local keypoints = {}
+				for _, keypoint in (descendant :: any).Color.Keypoints do
+					local _, saturation, value = keypoint.Value:ToHSV()
+					table.insert(
+						keypoints,
+						ColorSequenceKeypoint.new(keypoint.Time, Color3.fromHSV(hue, saturation, value))
+					)
+				end
+				(descendant :: any).Color = ColorSequence.new(keypoints)
+			end
+		end
+	end
+end
 
 -- What emitVFXPart runs on a burst (its Prepare) to turn attachments
 -- black: `count` of the attachments that hold emitters are picked at
@@ -309,13 +346,131 @@ export type MobMove = {
 	beats: { MobMoveBeat }?,
 	-- Fades out when the animation reaches this moment (else it plays out).
 	stopAt: number?,
+	-- A follow-up of the same track (a combo's next swing): if it is still
+	-- playing short of `from`... its first beat, it carries on from where it
+	-- is instead of restarting at `from` (2026-12-22: the restart and the
+	-- jump popped the Executioner's second sweep).
+	continuing: boolean?,
+	-- Never faded out at its clip's end (a death, held on its last frame
+	-- by the caller; 2026-12-22: the end fade blended it into his bind
+	-- pose first).
+	holdEnd: boolean?,
+	-- Loops until another move takes over (2026-12-22, the Executioner's
+	-- Tidal Requiem channel: played once, it ran out mid-move).
+	looped: boolean?,
 }
 
 local MOVE_FADE_SECONDS = 0.15
+-- A move that ends (at its stopAt, or the end of its clip) blends into
+-- whatever plays under it over this long (2026-12-22: a move cut at its
+-- last frame snapped the body back into idle).
+local MOVE_END_FADE_SECONDS = 0.3
 local mobTracks: { [Model]: { [Animation]: AnimationTrack } } = setmetatable({}, { __mode = "k" }) :: any
 -- Bumped on every PlayMobMove of a track, so a stale beat (the last
 -- strike's) never re-paces or stops the next play of it.
 local trackPlays: { [AnimationTrack]: number } = setmetatable({}, { __mode = "k" }) :: any
+
+--[ Move effects (MobData moveEffects) ]--
+
+-- GROUND EFFECTS ON A MOVE'S MARKERS (2026-12-22, the Runebark
+-- Executioner: dust as his cleaver goes into and comes out of the floor,
+-- rings of dust round him, craters). Each spec (MobData
+-- EXECUTIONER_MOVE_EFFECTS):
+--   kind    "sound" (`soundId`, `volume`), "dust" (GameAssets.VFX.GroundDust, emitted here), "shockwave"
+--           (a ring of dust out to `radius`) or "crater" (the ring and
+--           Lightning Shatter's ground fracture); the last two are drawn
+--           by every client (GimmickEffect, MobController).
+--   at      "grip": where his cleaver is (the MOVE_EFFECT_BONE), else his
+--           root.
+--   air     dust at the bone itself, not on the floor under it (the catch).
+--   scale / radius
+-- Wired once per track, as it is loaded: the markers fire wherever the
+-- server plays it, at whatever pace its beats set.
+local MOVE_EFFECT_BONE = "CleaverGrip"
+local MOVE_DUST_VFX = "GroundDust"
+local MOVE_DUST_GROUND_SNAP_STUDS = 14
+-- The two client effects (RelicNetwork GimmickEffect kinds, drawn by
+-- MobController).
+local GROUND_CRATER_EFFECT = "GroundCrater"
+local GROUND_SHOCKWAVE_EFFECT = "GroundShockwave"
+local MOVE_EFFECT_DEFAULT_RADIUS = 10
+
+local function moveEffectsFor(mobModel: Model, animation: Animation): { [string]: { any } }?
+	local data = (MobData :: any)[mobModel.Name]
+	local effects = data and data.moveEffects
+	return effects and effects[animation]
+end
+
+-- A crater or a ring of dust on the floor at `position`, drawn by every
+-- client (MobController): `kind` GROUND_CRATER_EFFECT or
+-- GROUND_SHOCKWAVE_EFFECT.
+local function groundImpact(kind: string, position: Vector3, radius: number)
+	RelicNetwork.GimmickEffect.FireAll({
+		Kind = kind,
+		From = position,
+		To = position,
+		Radius = radius,
+		Duration = 0,
+		StartTime = GameClock.Now(),
+	})
+end
+
+-- Every player's camera shakes (`preset`, a CameraShakePresets name).
+local function shakeEveryone(preset: string)
+	local cameraShakeService = Blitz.OptionalService("CameraShakeService")
+	if not cameraShakeService then
+		return
+	end
+	for _, player in Players:GetPlayers() do
+		cameraShakeService:Shake(player, preset)
+	end
+end
+
+-- One moveEffects spec, now (see above), or `delay` seconds on.
+local function runMoveEffect(mobModel: Model, spec: any)
+	if spec.delay and spec.delay > 0 then
+		GameClock.Delay(spec.delay, function()
+			if mobModel.Parent then
+				local now = table.clone(spec)
+				now.delay = nil
+				runMoveEffect(mobModel, now)
+			end
+		end)
+		return
+	end
+	if spec.kind == "shake" then
+		shakeEveryone(spec.preset)
+		return
+	end
+	local root = getRoot(mobModel)
+	if not root then
+		return
+	end
+	local at = root.Position
+	if spec.at == "grip" then
+		local bone = mobModel:FindFirstChild(MOVE_EFFECT_BONE, true)
+		if bone and bone:IsA("Bone") then
+			at = bone.TransformedWorldCFrame.Position
+		end
+	end
+	-- `sound` (2026-12-22, his intro's toss and catch): `soundId` there,
+	-- at its own pitch, `volume` if given.
+	if spec.kind == "sound" then
+		playSoundAt(spec.soundId, at, 1, nil, spec.volume)
+		return
+	end
+	if spec.kind == "dust" then
+		local options: any = { Scale = spec.scale or 1, MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS }
+		if not spec.air then
+			options.GroundSnapDistance = MOVE_DUST_GROUND_SNAP_STUDS
+		end
+		emitVFXPart(MOVE_DUST_VFX, CFrame.new(at), nil, options)
+		return
+	end
+	local floor = floorUnder(at) or at
+	local kind = if spec.kind == "crater" then GROUND_CRATER_EFFECT else GROUND_SHOCKWAVE_EFFECT
+	groundImpact(kind, floor, spec.radius or MOVE_EFFECT_DEFAULT_RADIUS)
+end
 
 function MobService.LoadMobTrack(_self: typeof(MobService), mobModel: Model, animation: Animation): AnimationTrack?
 	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
@@ -343,7 +498,94 @@ function MobService.LoadMobTrack(_self: typeof(MobService), mobModel: Model, ani
 		end
 	end
 	tracks[animation] = track
+	local effects = moveEffectsFor(mobModel, animation)
+	if effects then
+		for marker, specs in effects do
+			track:GetMarkerReachedSignal(marker):Connect(function()
+				if not mobModel.Parent then
+					return
+				end
+				for _, spec in specs do
+					runMoveEffect(mobModel, spec)
+				end
+			end)
+		end
+	end
 	return track
+end
+
+--[ Boss intros (MobData introAnimation) ]--
+
+-- An intro's sound (MobData introSoundId) is louder than a move's, and
+-- at full volume this far out.
+local INTRO_SOUND_VOLUME = 0.6
+local INTRO_SOUND_FULL_STUDS = 160
+-- An intro sound cut short (MobData introSoundEndAt) fades out over this.
+local INTRO_SOUND_END_FADE_SECONDS = 0.3
+-- [mob] = its intro, held or playing.
+local mobIntros: { [Model]: { track: AnimationTrack, cued: boolean } } = setmetatable({}, { __mode = "k" }) :: any
+
+-- Holds `animation` on its first frame: the boss stands in its opening
+-- pose (the Executioner's cleaver planted) until CueMobIntro.
+function MobService.HoldMobIntro(self: typeof(MobService), mobModel: Model, animation: Animation)
+	local track = self:LoadMobTrack(mobModel, animation)
+	if not track then
+		return
+	end
+	self:StopMobMoves(mobModel, track)
+	trackPlays[track] = (trackPlays[track] or 0) + 1
+	track:Play(0)
+	track.TimePosition = 0
+	track:AdjustSpeed(0)
+	mobIntros[mobModel] = { track = track, cued = false }
+end
+
+-- Plays a held intro from its first frame. Once only; nil when there is
+-- none to cue. Handed back so the caller can read its Length.
+function MobService.CueMobIntro(_self: typeof(MobService), mobModel: Model): AnimationTrack?
+	local intro = mobIntros[mobModel]
+	if not intro or intro.cued then
+		return nil
+	end
+	intro.cued = true
+	local track = intro.track
+	-- Its sound (MobData introSoundId), where he stands.
+	local data = (MobData :: any)[mobModel.Name]
+	local root = getRoot(mobModel)
+	if data and data.introSoundId and root then
+		local sound = playSoundAt(data.introSoundId, root.Position, 1, nil, data.introSoundVolume or INTRO_SOUND_VOLUME)
+		-- Heard whole across the room (2026-12-23, the user's call: the
+		-- laugh faded as the camera pulled back from him, past the usual
+		-- 20-stud full-volume range).
+		sound.RollOffMinDistance = INTRO_SOUND_FULL_STUDS
+		sound.RollOffMaxDistance = INTRO_SOUND_FULL_STUDS * 2
+		-- Cut short where MobData says (introSoundEndAt), faded out first.
+		local endAt = data.introSoundEndAt
+		if endAt then
+			GameClock.Delay(math.max(endAt - INTRO_SOUND_END_FADE_SECONDS, 0), function()
+				if sound.Parent then
+					GameClock.Tween(sound, TweenInfo.new(INTRO_SOUND_END_FADE_SECONDS), { Volume = 0 }):Play()
+				end
+			end)
+			GameClock.Delay(endAt, function()
+				if sound.Parent then
+					sound:Stop()
+				end
+			end)
+		end
+	end
+	if not track.IsPlaying then
+		track:Play(0)
+		track.TimePosition = 0
+	end
+	track:AdjustSpeed(1)
+	return track
+end
+
+-- Whether the mob's intro is still on (held or playing).
+function MobService.IsMobIntroPlaying(_self: typeof(MobService), mobModel: Model): boolean
+	local intro = mobIntros[mobModel]
+	return intro ~= nil and intro.track.IsPlaying
 end
 
 -- Stops every move the mob is playing (a track at Action or above), all
@@ -361,6 +603,29 @@ function MobService.StopMobMoves(_self: typeof(MobService), mobModel: Model, kee
 	end
 end
 
+-- Waits (up to `maxSeconds`) while the mob plays a move: a track at Action
+-- or above that is running and does not loop (MobData finishMoves). A held
+-- intro (speed 0) does not count.
+function MobService.WaitForMobMoves(_self: typeof(MobService), mobModel: Model, maxSeconds: number)
+	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
+	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+	if not animator then
+		return
+	end
+	local function playingMove(): boolean
+		for _, track in animator:GetPlayingAnimationTracks() do
+			if track.Priority.Value >= Enum.AnimationPriority.Action.Value and not track.Looped and track.Speed > 0 then
+				return true
+			end
+		end
+		return false
+	end
+	local deadline = os.clock() + maxSeconds
+	while mobModel.Parent and os.clock() < deadline and playingMove() do
+		task.wait(0.05)
+	end
+end
+
 -- Plays a move's animation, paced by its beats (MobMove). nil-safe: a
 -- move with no animation plays nothing.
 function MobService.PlayMobMove(self: typeof(MobService), mobModel: Model, move: MobMove?): AnimationTrack?
@@ -374,6 +639,9 @@ function MobService.PlayMobMove(self: typeof(MobService), mobModel: Model, move:
 	self:StopMobMoves(mobModel, track)
 	local play = (trackPlays[track] or 0) + 1
 	trackPlays[track] = play
+	if move.looped ~= nil then
+		track.Looped = move.looped
+	end
 	-- A new rig's move on a mob back on its OLD R6 rig (MobData
 	-- USE_NEW_RIG) plays the zombie's swing in its place: from the start, at
 	-- its own speed, with none of the new animation's beats.
@@ -383,17 +651,33 @@ function MobService.PlayMobMove(self: typeof(MobService), mobModel: Model, move:
 		return track
 	end
 	local start = move.from or 0
-	track:Play(MOVE_FADE_SECONDS)
-	track.TimePosition = start
 	local beats = move.beats or {}
+	local firstBeat = beats[1]
+	if
+		move.continuing
+		and track.IsPlaying
+		and firstBeat
+		and track.TimePosition >= start - 0.5
+		and track.TimePosition < firstBeat.at
+	then
+		start = track.TimePosition
+	else
+		track:Play(MOVE_FADE_SECONDS)
+		track.TimePosition = start
+	end
 	local function stopLater(position: number)
+		-- Its stopAt, else (a clip that does not loop) its last
+		-- MOVE_END_FADE_SECONDS, so it blends out instead of snapping.
 		local stopAt = move.stopAt
+		if not stopAt and not move.holdEnd and not track.Looped and track.Length > MOVE_END_FADE_SECONDS then
+			stopAt = track.Length - MOVE_END_FADE_SECONDS
+		end
 		if not stopAt or stopAt <= position then
 			return
 		end
 		GameClock.Delay(stopAt - position, function()
 			if trackPlays[track] == play and track.IsPlaying then
-				track:Stop(MOVE_FADE_SECONDS)
+				track:Stop(MOVE_END_FADE_SECONDS)
 			end
 		end)
 	end
@@ -591,6 +875,8 @@ local DEFAULT_PUSH_STUDS = {
 -- A character just pushed is not pushed again for this long, so a pack
 -- cannot bounce a player from mob to mob.
 local PUSH_IMMUNITY_SECONDS = 0.5
+-- A push cut shorter than this by a wall or an edge is dropped.
+local MIN_PUSH_STUDS = 0.3
 local lastPushedAt: { [Model]: number } = setmetatable({}, { __mode = "k" }) :: any
 
 -- The push speed of a mob's plain hit (see DEFAULT_PUSH_STUDS).
@@ -619,6 +905,13 @@ local function pushCharacter(character: Model, mobModel: Model, speed: number)
 	lastPushedAt[character] = now
 	local away = (characterRoot.Position - mobRoot.Position) * Vector3.new(1, 0, 1)
 	local direction = if away.Magnitude > 0.05 then away.Unit else mobRoot.CFrame.LookVector
+	-- NEVER THROUGH A WALL OR OFF THE FLOOR (2026-12-22: a push sent
+	-- players out the side of the map): cut short where either would be.
+	local allowed = safeShoveDistance(characterRoot, direction, speed * PUSH_SECONDS)
+	if allowed < MIN_PUSH_STUDS then
+		return
+	end
+	speed = allowed / PUSH_SECONDS
 	local push = Instance.new("BodyVelocity")
 	push.Name = "MobPush"
 	local grip = characterRoot.AssemblyMass * PUSH_MAX_ACCELERATION
@@ -643,7 +936,9 @@ function MobService._runHitDetection(
 	queryParts: () -> { BasePart },
 	hitboxModel: Model?
 )
-	local hitRegistry: { [Player]: boolean } = {}
+	-- `attack.hitRegistry`: shared with another window of the same attack,
+	-- so a player it hit is not hit again (the dragon, then its end blast).
+	local hitRegistry: { [Player]: boolean } = attack.hitRegistry or {}
 	local cloneRegistry: { [Model]: boolean } = {}
 	local clones = Blitz.OptionalService("ShadowCloneService")
 	local hitCount = 0
@@ -866,10 +1161,21 @@ end
 --                                               as it charges: MobSimService._runCharge)
 --   telegraphEffect  : string?               — a visual the clients fly down the hitbox
 --                                               ("WaterDragon"; Mob.blink `Effect`)
+--   endBlast         : { radius: number, hitFrameDuration: number? }?
+--                                             — a travelling box only: a circle at the box's
+--                                               far end that hits as the thing reaches it
+--                                               (the Executioner's dragon bursting, 2026-12-25),
+--                                               warned by a circle of its own; a player the
+--                                               box already hit is not hit again
 --   hitVFX           : { name, forward?, turn?, scale?, soundId?, feet? }?
 --                                             — a GameAssets.VFX burst at the mob as the hit
 --                                               frame starts (emitVFXPart), `forward` studs
 --                                               ahead of its root and turned by `turn`
+-- A lane cut at a wall (see SpawnHitbox): how high its ray runs over the
+-- floor, and the shortest lane a cut leaves.
+local LANE_WALL_RAY_HEIGHT = 3
+local LANE_MIN_STUDS = 8
+
 function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, config: any)
 	if not mobModel or not mobModel.Parent then
 		return
@@ -916,6 +1222,55 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 		-- `travelSpeed` (2026-12-03, the Orb Spiral): any box flown at a speed
 		-- of its own, by whatever visual `telegraphEffect` names.
 		travelSpeed = config.travelSpeed
+	end
+	-- ITS END BLAST (config.endBlast): a circle on the box's far end, lit
+	-- from the wind-up's start until the thing gets there.
+	local endBlast = if travelSpeed then config.endBlast else nil
+	-- IT ENDS AT A WALL (2026-12-25, the user's call: the dragon flew its
+	-- whole lane through a wall and burst on the far side). A lane with an
+	-- end blast is cut where its centre line meets a dungeon wall, never
+	-- under LANE_MIN_STUDS: the warning, the dragon, the hits and the
+	-- blast all take the cut lane, so the blast lands on the wall.
+	if endBlast and spec then
+		local rooms = workspace.IgnoreInstances.Map:FindFirstChild("DungeonRooms")
+		local walls = rooms and rooms:FindFirstChild("Walls")
+		local mobRoot = getRoot(mobModel)
+		if walls and mobRoot then
+			local look: Vector3 = cframe.LookVector
+			if (mobRoot.Position - cframe.Position):Dot(look) > 0 then
+				look = -look
+			end
+			local length = spec.size.Z
+			local near = cframe.Position - look * (length / 2)
+			local wallParams = RaycastParams.new()
+			wallParams.FilterType = Enum.RaycastFilterType.Include
+			wallParams.FilterDescendantsInstances = { walls }
+			local hit = workspace:Raycast(near + Vector3.new(0, LANE_WALL_RAY_HEIGHT, 0), look * length, wallParams)
+			if hit then
+				local cut = math.max(hit.Distance, LANE_MIN_STUDS)
+				if cut < length then
+					spec = { shape = "box", size = Vector3.new(spec.size.X, spec.size.Y, cut) }
+					cframe = cframe - look * ((length - cut) / 2)
+				end
+			end
+		end
+	end
+	local endBlastSpec: any = nil
+	local endBlastCFrame: CFrame? = nil
+	local endBlastAfter = 0
+	if endBlast and spec then
+		local look: Vector3 = cframe.LookVector
+		local mobRoot = getRoot(mobModel)
+		local from = config.sweepFrom or (mobRoot and mobRoot.Position)
+		if from and (from - cframe.Position):Dot(look) > 0 then
+			look = -look
+		end
+		endBlastSpec = { shape = "circle", size = Vector3.new(endBlast.radius * 2, 0, endBlast.radius * 2) }
+		local blastCFrame: CFrame = cframe + look * (spec.size.Z / 2)
+		endBlastCFrame = blastCFrame
+		endBlastAfter = spec.size.Z / (travelSpeed :: number)
+		-- (Its circle was drawn here, with the lane, until 2026-12-25: the
+		-- user's call, it comes up as the thing is let go, below.)
 	end
 	if spec then
 		MobNetwork.MobTelegraph.FireAll({
@@ -1069,6 +1424,7 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 	if hitVFX then
 		local root = getRoot(mobModel)
 		if root then
+			local hitHue = attackHue(mobModel, hitVFX.hue)
 			emitVFXPart(
 				hitVFX.name,
 				root.CFrame * CFrame.new(0, 0, -(hitVFX.forward or 0)) * (hitVFX.turn or CFrame.identity),
@@ -1086,8 +1442,10 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 					-- given), different ones each swing, have every particle of
 					-- their own go from red to black (black from that share of
 					-- its life on).
+					-- `hue`: every colour moved to that hue (hueShift).
 					Prepare = if hitVFX.blacken
 						then blackenAttachments(hitVFX.blacken, hitVFX.blackenCount or 1)
+						elseif hitHue then hueShift(hitHue)
 						else nil,
 				}
 			)
@@ -1101,6 +1459,33 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 					EmitScale = dust.emitScale or 1,
 					MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS,
 				})
+			end
+			-- A crater where it lands (`crater`: how far ahead, and its
+			-- radius; the Executioner's slam, 2026-12-22).
+			-- `impactSoundId`: a second sound as it lands (the slam's ground
+			-- smash, his Pounce Stomp's, 2026-12-22), where the crater is.
+			if hitVFX.impactSoundId then
+				local ahead = (hitVFX.crater and hitVFX.crater.forward) or hitVFX.forward or 0
+				playSoundAt(
+					hitVFX.impactSoundId,
+					root.Position + root.CFrame.LookVector * ahead,
+					nil,
+					nil,
+					hitVFX.impactSoundVolume
+				)
+			end
+			-- `shake`: every player's camera (the slam's Medium, 2026-12-22).
+			if hitVFX.shake then
+				shakeEveryone(hitVFX.shake)
+			end
+			local crater = hitVFX.crater
+			if crater then
+				local spot = root.Position + root.CFrame.LookVector * (crater.forward or 0)
+				groundImpact(
+					GROUND_CRATER_EFFECT,
+					floorUnder(spot) or spot,
+					crater.radius or MOVE_EFFECT_DEFAULT_RADIUS
+				)
 			end
 			-- A second burst on the floor under it (`feet`, authored with its
 			-- floor FEET_VFX_LIFT_STUDS under its pivot).
@@ -1196,8 +1581,54 @@ function MobService.SpawnHitbox(self: typeof(MobService), mobModel: Model, confi
 				-- which fly the same way, push nobody.
 				pushVelocity = if config.telegraphEffect == WATER_DRAGON_EFFECT then attackInfo.pushVelocity else nil,
 				detached = true,
+				hitRegistry = {},
 			}
 			task.spawn(self._runHitDetection, self, mobModel, flight, standingInside)
+			-- Its end blast, as it reaches the far end: the circle there,
+			-- sparing anyone the flight already hit.
+			if endBlastSpec and endBlastCFrame then
+				local blastCFrame: CFrame = endBlastCFrame
+				-- Its circle, now that the thing is on its way: it fills
+				-- over the flight.
+				MobNetwork.MobTelegraph.FireAll({
+					Mob = mobModel,
+					Shape = "Circle",
+					Size = endBlastSpec.size,
+					CFrame = blastCFrame,
+					StartTime = GameClock.Now(),
+					WindUpDuration = endBlastAfter,
+					HitFrameDuration = (endBlast and endBlast.hitFrameDuration) or END_BLAST_HIT_SECONDS,
+					Ranged = config.rangedTelegraph == true,
+				})
+				local blast = {
+					hitFrameDuration = (endBlast and endBlast.hitFrameDuration) or END_BLAST_HIT_SECONDS,
+					damage = flight.damage,
+					canRagdoll = flight.canRagdoll,
+					pushVelocity = flight.pushVelocity,
+					detached = true,
+					hitRegistry = flight.hitRegistry,
+				}
+				GameClock.Delay(endBlastAfter, function()
+					if not mobModel.Parent then
+						return
+					end
+					self:_runHitDetection(mobModel, blast, function(): { BasePart }
+						local inside = {}
+						for _, player in Players:GetPlayers() do
+							local root = getRoot.fromPlayer(player)
+							if root and mobHitbox.contains(blastCFrame, endBlastSpec, root.Position) then
+								table.insert(inside, root)
+							end
+						end
+						for _, root in cloneRoots() do
+							if mobHitbox.contains(blastCFrame, endBlastSpec, root.Position) then
+								table.insert(inside, root)
+							end
+						end
+						return inside
+					end)
+				end)
+			end
 			if hitFrameDuration > 0 then
 				GameClock.Wait(hitFrameDuration)
 			end
@@ -1286,6 +1717,7 @@ function MobService.ExecuteMobAttack(
 					hitFrameDuration = attack.hitFrameDuration,
 					rangedTelegraph = attack.rangedTelegraph,
 					telegraphEffect = attack.telegraphEffect,
+					endBlast = attack.endBlast,
 				}
 				task.spawn(self.SpawnHitbox, self, mobModel, config)
 			end
@@ -1305,6 +1737,7 @@ function MobService.ExecuteMobAttack(
 		onTelegraph = attack.onTelegraph,
 		rangedTelegraph = attack.rangedTelegraph,
 		telegraphEffect = attack.telegraphEffect,
+		endBlast = attack.endBlast,
 		hitVFX = hitVFX,
 	})
 end
@@ -1837,9 +2270,11 @@ function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, c
 		if startTrack and loopAnimation then
 			-- (Its Length is 0 until the asset has loaded: MobBase preloads it.)
 			local startSeconds = if startTrack.Length > 0 then startTrack.Length else 1
+			-- The channel LOOPS until the waves are done (2026-12-22, the
+			-- user's call: played once, it ran out and left him unposed).
 			GameClock.Delay(math.max(startSeconds - MOVE_FADE_SECONDS, 0.05), function()
 				if startTrack.IsPlaying and not cancelled() then
-					self:PlayMobMove(mobModel, { animation = loopAnimation })
+					self:PlayMobMove(mobModel, { animation = loopAnimation, looped = true })
 				end
 			end)
 		end
@@ -1910,8 +2345,21 @@ function MobService.RunTidalRequiem(self: typeof(MobService), mobModel: Model, c
 	end
 	if mobModel.Parent then
 		mobModel:SetAttribute(TIDAL_ACTIVE_ATTRIBUTE, nil)
+		-- His idle under the sword-out, so its end fades into him standing
+		-- (2026-12-22: it ended into his bind pose).
+		local data = (MobData :: any)[mobModel.Name]
+		local idleTrack = data and data.idle and self:LoadMobTrack(mobModel, data.idle)
+		if idleTrack and not idleTrack.IsPlaying then
+			idleTrack:Play(MOVE_FADE_SECONDS)
+		end
 		if config.endAnimation and humanoid.Health > 0 then
+			-- Fades the looping channel out as it starts (StopMobMoves).
 			self:PlayMobMove(mobModel, { animation = config.endAnimation })
+		elseif config.loopAnimation then
+			local loopTrack = self:LoadMobTrack(mobModel, config.loopAnimation)
+			if loopTrack and loopTrack.IsPlaying then
+				loopTrack:Stop(MOVE_END_FADE_SECONDS)
+			end
 		end
 	end
 end
@@ -1973,7 +2421,8 @@ local POUNCE_LANDING_LIFT_STUDS = 2.25
 --
 -- config: radius, maxDistance, airSeconds, height, damage, windUpDuration,
 -- hitFrameDuration, mistSounds?, landingVFX?, landingVFXScale?, landingVFXLift? (how far
--- under its pivot the burst was authored with its floor; 2.25 if not given)
+-- under its pivot the burst was authored with its floor; 2.25 if not given),
+-- crater? ({ radius }: a crater where he lands)
 function MobService.RunPounce(self: typeof(MobService), mobModel: Model, target: Model, config: any)
 	local root = getRoot(mobModel)
 	local humanoid = mobModel:FindFirstChildOfClass("Humanoid")
@@ -2000,7 +2449,16 @@ function MobService.RunPounce(self: typeof(MobService), mobModel: Model, target:
 	if wall then
 		distance = math.max((wall.Position - root.Position).Magnitude - POUNCE_WALL_MARGIN_STUDS, 0)
 	end
+	-- `bladeForward` (2026-12-22, the Executioner): his blade comes down that
+	-- far ahead of him, so he lands that much short of `distance` and the
+	-- hit (its circle, the crater, the smash) is IMPACT, where the blade is.
+	local bladeForward: number = config.bladeForward or 0
+	local impactDistance = distance
+	distance = math.max(distance - bladeForward, 0)
 	local landing = floorUnder(startGround + direction * distance + Vector3.new(0, 4, 0)) or startGround
+	local impact = if bladeForward > 0
+		then (floorUnder(startGround + direction * impactDistance + Vector3.new(0, 4, 0)) or landing)
+		else landing
 
 	-- `move` (2026-12-16): his crouch, leap and landing, paced to the wind-up.
 	self:PlayMobMove(mobModel, config.move)
@@ -2038,9 +2496,40 @@ function MobService.RunPounce(self: typeof(MobService), mobModel: Model, target:
 			To = to,
 			StartTime = GameClock.Now(),
 			Duration = airSeconds,
-			Height = config.height,
+			-- `heightAt` (2026-12-23, the user's call: a hop onto a player
+			-- beside him rose as high as one across the room): `height` is
+			-- for a leap that long, and the arc scales with the leap's
+			-- length, kept within `minHeight` to `maxHeight`.
+			Height = if config.heightAt
+				then math.clamp(
+					config.height * (level - from).Magnitude / config.heightAt,
+					config.minHeight or 0,
+					config.maxHeight or math.huge
+				)
+				else config.height,
 		})
-		GameClock.Wait(airSeconds)
+		-- `slashVFX` (2026-12-22, his Pounce Stomp): his cleave coming down,
+		-- `lead` seconds before he lands (MobData hitVFX's name, forward,
+		-- scale and turn). Laid where the leap puts him, `to` and `facing`:
+		-- the server's root is still back where he left (the leap is drawn
+		-- by the clients), so his root put it there (2026-12-22).
+		local slash = config.slashVFX
+		local lead: number = if slash then math.clamp(slash.lead or 0, 0, airSeconds) else 0
+		GameClock.Wait(airSeconds - lead)
+		if slash and not cancelled() then
+			local slashHue = attackHue(mobModel, slash.hue)
+			emitVFXPart(
+				slash.name,
+				CFrame.new(to) * facing * CFrame.new(0, 0, -(slash.forward or 0)) * (slash.turn or CFrame.identity),
+				nil,
+				{
+					Scale = slash.scale or 1,
+					MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS,
+					Prepare = if slashHue then hueShift(slashHue) else nil,
+				}
+			)
+		end
+		GameClock.Wait(lead)
 		if mobModel.Parent then
 			mobModel:PivotTo(CFrame.new(to) * facing)
 			root.Anchored = wasAnchored
@@ -2049,20 +2538,22 @@ function MobService.RunPounce(self: typeof(MobService), mobModel: Model, target:
 
 	local stomp: any = {
 		hitbox = { shape = "circle", size = Vector3.new(config.radius * 2, 0, config.radius * 2) },
-		cframe = CFrame.new(landing),
+		cframe = CFrame.new(impact),
 		damage = config.damage,
 		canRagdoll = false,
+		-- Its own push (config.pushVelocity), else the mob's plain one.
+		pushVelocity = config.pushVelocity,
 		windUpDuration = windUp,
 		hitFrameDuration = config.hitFrameDuration,
 		-- It lands on the player, away from where he stood: always shown.
 		rangedTelegraph = true,
-		sweepFrom = landing,
+		sweepFrom = impact,
 		-- The dust where he comes down (the wolf's, sized to his circle).
 		onHitStart = function()
 			-- ... and the Mist Ambush's landing sound as he comes down.
 			if config.mistSounds and not cancelled() then
 				for _, soundId in MIST_LANDING_SOUND_IDS do
-					playSoundAt(soundId, landing)
+					playSoundAt(soundId, impact, nil, nil, config.landingSoundVolume)
 				end
 			end
 			if config.landingVFX and not cancelled() then
@@ -2070,10 +2561,18 @@ function MobService.RunPounce(self: typeof(MobService), mobModel: Model, target:
 				local lift: number = (config.landingVFXLift or POUNCE_LANDING_LIFT_STUDS) * scale
 				emitVFXPart(
 					config.landingVFX,
-					CFrame.new(landing + Vector3.new(0, lift, 0)),
+					CFrame.new(impact + Vector3.new(0, lift, 0)),
 					nil,
 					{ Scale = scale, MaxParticleSize = HIT_VFX_MAX_PARTICLE_STUDS }
 				)
+			end
+			-- `crater` (2026-12-22): a crater where the blade comes down.
+			if config.crater and not cancelled() then
+				groundImpact(GROUND_CRATER_EFFECT, impact, config.crater.radius or MOVE_EFFECT_DEFAULT_RADIUS)
+			end
+			-- `shake` (2026-12-23): every player's camera as he lands.
+			if config.shake and not cancelled() then
+				shakeEveryone(config.shake)
 			end
 		end,
 	}
@@ -3299,6 +3798,66 @@ function MobService.RunSummon(_self: typeof(MobService), mobModel: Model, config
 			table.insert(living, mob)
 		end
 	end
+end
+
+-- ENEMIES IN A BOSS FIGHT (2026-12-26, the user's design: relics that
+-- work on Takedowns did nothing against a boss alone, but the old timed
+-- waves pulled the fight off him). ON A CLOCK since later that day (the
+-- user's call; at 75 / 50 / 25% of his health before): a small group of
+-- the floor's own enemies, at their normal strength, comes in
+-- BOSS_ADD_FIRST_SECONDS after the fight goes live (the intro cutscene
+-- over) and again every BOSS_ADD_EVERY_SECONDS, on the game clock. They
+-- spawn at the room's SpawnPoints attachments, exactly as a combat
+-- room's enemies do (every boss and miniboss room prefab has six). A
+-- group is BOSS_ADD_BASE + one per player (BOSS_ADD_MAX at most), so the
+-- COUNT follows the party and the STRENGTH the difficulty; a new group
+-- only tops the last one back up to that, so they never pile up. He does
+-- not cast it: his own moves go on. They drop Orbs and count as
+-- Takedowns, but roll no gear (Attributes.NoGearDrop), and go with him
+-- when he dies (EncounterService despawns the room). NONE COME ONCE HE
+-- IS DEAD: the spawner asks before each one (a group half spawned as he
+-- fell used to finish arriving after the room was cleared).
+local BOSS_ADD_FIRST_SECONDS = 5
+local BOSS_ADD_EVERY_SECONDS = 60
+local BOSS_ADD_BASE = 1
+local BOSS_ADD_MAX = 5
+
+local bossAdds: { [Model]: { Model } } = setmetatable({}, { __mode = "k" }) :: any
+
+-- Called by EncounterService as a boss's or miniboss's fight goes live.
+-- Once per boss; runs until he is dead or gone.
+function MobService.StartBossAdds(_self: typeof(MobService), mobModel: Model)
+	if bossAdds[mobModel] or not puppetStands(mobModel) then
+		return
+	end
+	local living: { Model } = {}
+	bossAdds[mobModel] = living
+	local function bossStands(): boolean
+		return puppetStands(mobModel)
+	end
+	task.spawn(function()
+		GameClock.Wait(BOSS_ADD_FIRST_SECONDS)
+		while bossStands() do
+			local room = roomOf(mobModel)
+			if not room then
+				return
+			end
+			for index = #living, 1, -1 do
+				if not puppetStands(living[index]) then
+					table.remove(living, index)
+				end
+			end
+			local wanted = math.min(BOSS_ADD_BASE + partySize(), BOSS_ADD_MAX) - #living
+			if wanted > 0 then
+				local spawner = (require :: any)(ServerScriptService.Services.MobSpawnService)
+				for _, mob in spawner:SpawnAddsAtSpawnPoints(room, wanted, bossStands) do
+					mob:SetAttribute(Attributes.NoGearDrop, true)
+					table.insert(living, mob)
+				end
+			end
+			GameClock.Wait(BOSS_ADD_EVERY_SECONDS)
+		end
+	end)
 end
 
 -- CHAKRA PULSE (2026-12-20, the user's pick): `pulses` waves roll out

@@ -5,9 +5,8 @@
 	ENCHANTMENT SCROLLS in the dungeon (2026-11-14): the roll, the drop in
 	the world and the grant. Gear no longer drops enchanted; an enchantment
 	arrives as a scroll (Shared/Data/EnchantmentScrollData owns the roll,
-	the names, the colours and the chances). Applying a scroll to gear is
-	not built yet (the enchanter NPC); this pass only drops, picks up and
-	stores them.
+	the names, the colours and the chances). Mirelle the enchanter puts one
+	on gear in the hub (BlacksmithService.ApplyScroll, 2026-12-21).
 
 	  RollChestScroll(player, origin, enemyType)
 	      One chest's roll for one player, at the chest tier's chance
@@ -15,13 +14,13 @@
 	      EncounterChestService (Boss / Miniboss / Coffin chests, one chest
 	      per player) and Components/Chest (the treasure chest, once per
 	      living player).
-	  DropScroll(player, origin, enchantment?, tier?)
+	  DropScroll(player, origin, enchantment?, tier?, public?)
 	      Spawns the drop for `player`; a nil enchantment or tier is
-	      rolled. Also the `/scroll` test command's entry point.
+	      rolled. Also the `/scroll` test command's entry point. `public`
+	      (a death spill, RunEscrowService.SpillAll): anyone may take it.
 	  Grant(player, enchantment, tier)
-	      +1 in the profile's `EnchantmentScrolls` map. No toast
-	      (2026-11-14): the bag's Scrolls tab shows what is owned.
-	      Called by Components/EnchantmentScrollDrop on pickup.
+	      +1 in the profile's `EnchantmentScrolls` map. Called by
+	      RunEscrowService.BankScrolls when the Run Bag banks.
 
 	THE DROP is a plain NEON BLOCK in the scroll's colour with a billboard
 	of its name, built here in code (no asset). It behaves like a gear
@@ -34,9 +33,10 @@
 	(DungeonService.Signals.OnFloorTeardown, reached through
 	Blitz.OptionalService).
 
-	GRANTED AT PICKUP, like gear (RunEscrowService.AddItem banks gear the
-	moment it is picked up): a scroll taken is kept, win or lose. Scrolls
-	are not gear, so the bag cap does not apply.
+	RIDES THE RUN BAG (2026-12-21; granted at pickup before): a scroll
+	taken goes into RunEscrowService (AddScroll), banked on the walk-out
+	and spilled round the body as a PUBLIC drop on a full death or a
+	leave, like gear. Scrolls are not gear, so the bag cap does not apply.
 ]]
 
 --[ Roblox Services ]--
@@ -50,6 +50,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local TutorialData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TutorialData)
 local DataService = require(ServerScriptService.Submodules.Core.Source.Services.DataService)
 local EnchantmentScrollData = require(ReplicatedStorage.Submodules.Core.Shared.Data.EnchantmentScrollData)
 local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
@@ -73,7 +74,8 @@ local STUDIO_DEBUG_CHANCE: number? = 1
 -- pickup of one already on the floor, and the /scroll test command
 -- (DropScroll). Set to true to bring the drops back at their chances
 -- (EnchantmentScrollData.ChanceByEnemyType).
-local SCROLL_DROPS_ENABLED = false
+-- Back ON 2026-12-21 with the enchanter (they ride the Run Bag now).
+local SCROLL_DROPS_ENABLED = true
 
 -- The block.
 local BLOCK_SIZE = Vector3.new(1.5, 1.5, 1.5)
@@ -197,13 +199,15 @@ end
 -- Spawns one scroll drop for `player`, thrown from `origin`. A nil
 -- enchantment or tier is rolled (EnchantmentScrollData.Roll for both, the
 -- tier odds alone for a named enchantment). Returns the model, or nil
--- for an enchantment no scroll carries.
+-- for an enchantment no scroll carries. `public`: anyone may take it
+-- (Attributes.PublicDrop, left visible), a death spill's.
 function EnchantmentScrollService.DropScroll(
 	self: typeof(EnchantmentScrollService),
 	player: Player,
 	origin: Vector3,
 	enchantment: string?,
-	tier: number?
+	tier: number?,
+	public: boolean?
 ): Model?
 	local rolledEnchantment, rolledTier = EnchantmentScrollData.Roll()
 	local scrollEnchantment = enchantment or rolledEnchantment
@@ -228,9 +232,14 @@ function EnchantmentScrollService.DropScroll(
 	if bounce then
 		model:SetAttribute(Attributes.BouncePosition, bounce)
 	end
-	-- Owner-locked: spawned invisible, and only the owner's client
-	-- component reveals it. Nobody else ever sees it.
-	privateDropVisibility.hide(model)
+	if public then
+		-- Anyone may take it: both components read PublicDrop.
+		model:SetAttribute(Attributes.PublicDrop, true)
+	else
+		-- Owner-locked: spawned invisible, and only the owner's client
+		-- component reveals it. Nobody else ever sees it.
+		privateDropVisibility.hide(model)
+	end
 
 	-- Tagged and stamped Atomic BEFORE parenting: the client component
 	-- reads the block and its billboard the moment the model streams in.
@@ -249,6 +258,11 @@ function EnchantmentScrollService.RollChestScroll(
 	enemyType: string?
 ): Model?
 	if not SCROLL_DROPS_ENABLED then
+		return nil
+	end
+	-- Never on the tutorial (2026-12-23, the user's call): scrolls are
+	-- something to chase later.
+	if workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true then
 		return nil
 	end
 	local chance = EnchantmentScrollData.Chance(enemyType)

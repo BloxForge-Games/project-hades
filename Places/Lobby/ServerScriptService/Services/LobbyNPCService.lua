@@ -12,6 +12,7 @@
 	  a name containing "warlic" or "arcane"       -> LobbyArcaneTrainer (the Arcane chests)
 	  a name containing "twig" or "salesman"       -> LobbyGearMerchant (opens the Store, no talk)
 	  a name containing "yulgar" or "blacksmith"   -> LobbyBlacksmith (the Forge)
+	  a name containing "mirelle" or "enchanter"   -> LobbyEnchanter  (Enchant Books)
 	Matched by keyword, case-insensitive, so "Twig the Moglin", "Twig the
 	Merchant" or "The Merchant" all land on the same graph (an exact-name
 	table missed a rename and dropped Twig onto the default graph).
@@ -66,11 +67,14 @@ local GRAPH_BY_KEYWORD: { { keyword: string, graph: string } } = {
 	{ keyword = "zhoom", graph = "LobbyRanger" },
 	-- Tomix (2026-12-21): talkable on the west bench; Jaania still barks.
 	{ keyword = "tomix", graph = "LobbyTinkerer" },
+	-- Mirelle the Enchanter (2026-12-21): puts Enchant Books on gear.
+	{ keyword = "mirelle", graph = "LobbyEnchanter" },
 	-- Role fallbacks, for a renamed rig.
 	{ keyword = "salesman", graph = "LobbyGearMerchant" },
 	{ keyword = "arcane", graph = "LobbyArcaneTrainer" },
 	{ keyword = "scavenger", graph = "LobbyMerchant" },
 	{ keyword = "blacksmith", graph = "LobbyBlacksmith" },
+	{ keyword = "enchanter", graph = "LobbyEnchanter" },
 }
 
 -- Ambient town folk (2026-12-20): Hans and Twilly (bakers) and Zorbak

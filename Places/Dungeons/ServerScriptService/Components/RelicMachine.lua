@@ -27,6 +27,8 @@ local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicDat
 local RelicCombo = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicCombo)
 local ElementTrees = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ElementTrees)
 local LifeService = require(ServerScriptService.Services.LifeService)
+local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local TutorialData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TutorialData)
 
 --[ Component Root ]--
 
@@ -128,10 +130,10 @@ local OFFER_SOURCE = "Vending"
 -- from the 2026-08-31 call before that.
 local STARTER_GUARANTEED_ELEMENTS = 0
 
--- Whether every hand is made to hold at least one plain Neutral card (a
+-- Whether every hand is made to hold at least one plain Balance card (a
 -- design call of 2026-11-01). OFF since 2026-12-04, the user's call: a
 -- hand is whatever the roll gives, with no tree forced into it.
-local GUARANTEE_NEUTRAL_CARD = false
+local GUARANTEE_BALANCE_CARD = false
 
 -- Slot roles for one pull, shuffled in place. See the call site for the
 -- per-machine rules.
@@ -181,8 +183,8 @@ function RelicMachine:_getStarterRelicData(tree: string)
 end
 
 -- `onlyTree` (2026-11-01) restricts the candidates to one tree; with
--- Neutral it also leaves the Cursed tier out, so the guaranteed Neutral
--- slot of a hand is a plain Neutral card.
+-- Balance it also leaves the Cursed tier out, so the guaranteed Balance
+-- slot of a hand is a plain Balance card.
 function RelicMachine:_getRandomRelicData(premiumOnly: boolean?, onlyTree: string?)
 	if #self._relics == 0 then
 		return nil
@@ -213,8 +215,8 @@ function RelicMachine:_getRandomRelicData(premiumOnly: boolean?, onlyTree: strin
 		local treeOk = true
 		if onlyTree then
 			local data = RelicData[relicName]
-			treeOk = (data.tree or ElementTrees.Neutral) == onlyTree
-				and not (onlyTree == ElementTrees.Neutral and data.rarity == ItemRarity.Cursed)
+			treeOk = (data.tree or ElementTrees.Balance) == onlyTree
+				and not (onlyTree == ElementTrees.Balance and data.rarity == ItemRarity.Cursed)
 		end
 		if rarityOk and comboOk and treeOk and (ownedRegistry[relicName] or 0) == 0 then
 			table.insert(candidates, relicName)
@@ -364,30 +366,46 @@ function RelicMachine:Start()
 			--
 			-- A nil pick (that tree's ungated relics are somehow all owned) falls
 			-- through to a normal roll rather than leaving a slot empty.
+			-- THE TUTORIAL'S first machine (2026-12-25, the user's call: two
+			-- Balance cards and one Venom "felt kind of bad"): EVERY card
+			-- is a basic elemental relic, each of a different tree, the
+			-- tutorial's own element among them.
+			local tutorial = Blitz.OptionalService("TutorialService")
+			local favored = tutorial and tutorial:GetFavoredTree(player)
+			local allElemental = self._isStarterMachine and tutorial ~= nil and tutorial:IsTutorialPlayer(player)
+			local guaranteed = if allElemental then offerCount else STARTER_GUARANTEED_ELEMENTS
 			local starterTrees = nil
-			if self._isStarterMachine and STARTER_GUARANTEED_ELEMENTS > 0 then
+			if self._isStarterMachine and guaranteed > 0 then
 				local trees = {}
 				for _, tree in ElementTrees do
-					if tree ~= ElementTrees.Neutral then
+					if tree ~= ElementTrees.Balance then
 						table.insert(trees, tree)
 					end
 				end
-				-- Fisher-Yates, then take the first STARTER_GUARANTEED_ELEMENTS.
+				-- Fisher-Yates, then take the first `guaranteed`.
 				for index = #trees, 2, -1 do
 					local swap = math.random(1, index)
 					trees[index], trees[swap] = trees[swap], trees[index]
+				end
+				-- The tutorial's element is always one of them.
+				local favoredAt = if favored then table.find(trees, favored) else nil
+				if favoredAt then
+					trees[1], trees[favoredAt] = trees[favoredAt], trees[1]
 				end
 				-- One entry per SLOT: the guaranteed trees first, then nils for
 				-- the free slots, shuffled so the free slot is not always last.
 				starterTrees = table.create(offerCount)
 				for slot = 1, offerCount do
-					starterTrees[slot] = if slot <= STARTER_GUARANTEED_ELEMENTS then trees[slot] else nil
+					starterTrees[slot] = if slot <= guaranteed then trees[slot] else nil
 				end
 				for index = offerCount, 2, -1 do
 					local swap = math.random(1, index)
 					starterTrees[index], starterTrees[swap] = starterTrees[swap], starterTrees[index]
 				end
 			end
+
+			-- The tutorial's element (2026-12-23): each card leans toward it,
+			-- falling back to the normal roll when it has nothing to give.
 
 			local offers = {}
 			for i = 1, offerCount do
@@ -396,31 +414,34 @@ function RelicMachine:Start()
 				if tree then
 					relicData = self:_getStarterRelicData(tree)
 				end
+				if not relicData and favored and math.random() < TutorialData.FAVORED_TREE_CHANCE then
+					relicData = self:_getRandomRelicData(nil, favored)
+				end
 				relicData = relicData or self:_getRandomRelicData()
 				if relicData then
 					table.insert(offers, relicData.name)
 				end
 			end
 
-			-- At least one plain Neutral card in every hand (design call,
+			-- At least one plain Balance card in every hand (design call,
 			-- 2026-11-01): the tree draw stays as it is for the other slots,
-			-- and only when no slot rolled Neutral does one random free slot
-			-- (never a starter-guaranteed one) swap its card for a Neutral
+			-- and only when no slot rolled Balance does one random free slot
+			-- (never a starter-guaranteed one) swap its card for a Balance
 			-- pick. The displaced card goes back into the machine's pool.
-			-- Cursed does not count as the Neutral card.
-			local hasNeutral = false
+			-- Cursed does not count as the Balance card.
+			local hasBalance = false
 			for _, offerName in offers do
 				local offerData = RelicData[offerName]
 				if
 					offerData
-					and (offerData.tree or ElementTrees.Neutral) == ElementTrees.Neutral
+					and (offerData.tree or ElementTrees.Balance) == ElementTrees.Balance
 					and offerData.rarity ~= ItemRarity.Cursed
 				then
-					hasNeutral = true
+					hasBalance = true
 					break
 				end
 			end
-			if GUARANTEE_NEUTRAL_CARD and not hasNeutral and #offers > 0 then
+			if GUARANTEE_BALANCE_CARD and not hasBalance and #offers > 0 then
 				local freeSlots = {}
 				for slot = 1, #offers do
 					if not (starterTrees and starterTrees[slot]) then
@@ -429,10 +450,10 @@ function RelicMachine:Start()
 				end
 				if #freeSlots > 0 then
 					local slot = freeSlots[math.random(1, #freeSlots)]
-					local neutralData = self:_getRandomRelicData(nil, ElementTrees.Neutral)
-					if neutralData then
+					local balanceData = self:_getRandomRelicData(nil, ElementTrees.Balance)
+					if balanceData then
 						table.insert(self._relics, offers[slot])
-						offers[slot] = neutralData.name
+						offers[slot] = balanceData.name
 					end
 				end
 			end

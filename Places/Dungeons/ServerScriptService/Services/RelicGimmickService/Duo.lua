@@ -10,12 +10,8 @@
 	                         share of the hit to every other enemy in
 	                         `radius` (a relic burst), Burning and Shocking
 	                         all of them.
-	  Blizzard Wand          (Frost + Storm) a Spell's first hit calls a
-	                         hailstorm there for `seconds`: a shard falls
-	                         every `shardEvery` at a random spot inside
-	                         `radius`, dealing per-level ARCANE damage in
-	                         `shardRadius` (so it can crit and takes the
-	                         arcane relics) and Chilling.
+	  (Blizzard Wand's hailstorm left 2026-12-25: the name is a quiet
+	  Frost relic now, RelicGimmickService/Frost.)
 	  Korblox Ice Claws      (Frost + Earth) the ice shell is drawn here (a
 	                         keepalive while the owner holds a Barrier); its
 	                         shatter is ShieldService._shatterIceShell.
@@ -35,19 +31,14 @@ local AuraNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.AuraNam
 local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.StatusConditions)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
 local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.forEachEnemyInRadius)
-local snapToGround = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.snapToGround)
 local helpers = require(script.Parent.Lib.gimmickHelpers)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 local PLASMA = RelicNames["HEX Spitter"]
-local HAIL = RelicNames["Blizzard Wand"]
 local SHELL = RelicNames["Korblox Ice Claws"]
 
 -- One nova per player per this window: an AoE crit is many crits.
 local PLASMA_LATCH_SECONDS = 0.1
--- A hail shard falls this long before it lands.
-local SHARD_FALL_SECONDS = 0.25
-local SHARD_FALL_HEIGHT = 18
 -- The shell's keepalive: the client keeps it this long past each
 -- once-a-second re-send.
 local SHELL_KEEPALIVE_SECONDS = 2
@@ -55,8 +46,6 @@ local SHELL_KEEPALIVE_SECONDS = 2
 local Duo = {}
 
 local lastNova: { [Player]: number } = {}
--- Blizzard Wand: [player][spell] = a storm is still owed by that cast.
-local pendingStorms: { [Player]: { [string]: boolean } } = {}
 
 --[ HEX Spitter ]--
 
@@ -96,60 +85,6 @@ function Duo.onCrit(player: Player, model: Model, _isMelee: boolean, dealt: numb
 	end)
 end
 
---[ Blizzard Wand ]--
-
-local function callHailstorm(player: Player, position: Vector3)
-	local ground = snapToGround(position, { mapOnly = true }) or position
-	local seconds = helpers.data(HAIL, "seconds", 4)
-	local radius = helpers.data(HAIL, "radius", 10)
-	local every = helpers.data(HAIL, "shardEvery", 0.2)
-	local shardRadius = helpers.data(HAIL, "shardRadius", 4)
-	local damage = helpers.levelDamage(player, helpers.data(HAIL, "damagePerLevel", 8))
-	helpers.fx("Hailstorm", ground, nil, radius, seconds)
-	task.spawn(function()
-		local endsAt = GameClock.Now() + seconds
-		while GameClock.Now() < endsAt and player.Parent do
-			local angle = math.random() * math.pi * 2
-			local distance = math.sqrt(math.random()) * radius
-			local spot = ground + Vector3.new(math.cos(angle) * distance, 0, math.sin(angle) * distance)
-			helpers.fx("HailShard", spot + Vector3.new(0, SHARD_FALL_HEIGHT, 0), spot, shardRadius, SHARD_FALL_SECONDS)
-			GameClock.Delay(SHARD_FALL_SECONDS, function()
-				if not player.Parent then
-					return
-				end
-				helpers.hitBreakables(player, spot, shardRadius)
-				local statusService = helpers.statusService()
-				forEachEnemyInRadius(spot, shardRadius, function(model: Model, humanoid: Humanoid)
-					helpers.takeDamage(player, humanoid, damage, true, false, false)
-					statusService:ApplyStatus(player, model, StatusConditions.Chill)
-				end)
-			end)
-			GameClock.Wait(every)
-		end
-	end)
-end
-
-function Duo.onSpellCast(player: Player, vfxName: string)
-	if helpers.owns(player, HAIL) then
-		local pending = pendingStorms[player] or {}
-		pendingStorms[player] = pending
-		pending[vfxName] = true
-	end
-end
-
-function Duo.onSpellHit(player: Player, vfxName: string, model: Model, hitAt: Vector3?)
-	local pending = pendingStorms[player]
-	if pending and pending[vfxName] then
-		-- Where it struck, also when the hit killed (see Frost.onSpellHit).
-		local root = getRoot(model)
-		local position = if root then root.Position else hitAt
-		if position then
-			pending[vfxName] = nil
-			callHailstorm(player, position)
-		end
-	end
-end
-
 --[ Korblox Ice Claws ]--
 
 -- Once a second: the shell is up while its owner holds any Barrier.
@@ -166,7 +101,6 @@ end
 
 function Duo.onPlayerRemoved(player: Player)
 	lastNova[player] = nil
-	pendingStorms[player] = nil
 end
 
 return Duo

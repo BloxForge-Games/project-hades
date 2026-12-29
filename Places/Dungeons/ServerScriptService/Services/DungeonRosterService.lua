@@ -118,6 +118,21 @@ function DungeonRosterService._onPlayerAdded(self: typeof(DungeonRosterService),
 	self._present[player.UserId] = true
 end
 
+-- How many players this run was made for (the matchmade roster's size),
+-- nil when there is no roster (Studio, a public server) or it has not
+-- been read yet. Never yields.
+function DungeonRosterService.GetExpectedCount(self: typeof(DungeonRosterService)): number?
+	local roster = self._roster
+	if type(roster) ~= "table" then
+		return nil
+	end
+	local count = 0
+	for _ in roster do
+		count += 1
+	end
+	return count
+end
+
 -- The roster's mode (TutorialData.ROSTER_MODE for the first-run
 -- tutorial), nil when there is none: Studio, a server with no roster.
 -- Yields until the roster has been read.

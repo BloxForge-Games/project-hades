@@ -56,10 +56,10 @@ local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicN
 local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.StatusConditions)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
 local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.forEachEnemyInRadius)
-local combatProximity = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.combatProximity)
 local emitVFXPart = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.emitVFXPart)
 local helpers = require(script.Parent.Lib.gimmickHelpers)
 local relicTriggers = require(script.Parent.Lib.relicTriggers)
+local combatProximity = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.combatProximity)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 local BOLT_SWORD = RelicNames["Lightning Bolt Sword"]
@@ -90,6 +90,8 @@ local katanaPrimed: { [Player]: boolean } = setmetatable({}, { __mode = "k" }) :
 -- aura's own (AuraService plays the same one when Stormcharged is gained).
 local KATANA_SHOCKWAVE = "StormchargedShockwave"
 local KATANA_SHOCKWAVE_EMIT_COUNT = 2
+-- GameAssets.Sounds: the cue every aura plays when it is gained.
+local KATANA_PRIME_SOUND = "GainAura"
 -- The Hoverboard's take-off dust: the combat pack's GroundDust, small (the
 -- Black Flame detonation plays it at 1.15 and 1.6 times the particles).
 local HOVERBOARD_DUST = "GroundDust"
@@ -105,7 +107,8 @@ local function showCharge(player: Player, seconds: number)
 	end
 end
 
--- Primes the Katana: `player`'s next weapon or spell attack deals
+-- Primes the Katana: `player`'s next WEAPON attack (2026-12-25, the
+-- user's call; a spell spent it too before) deals
 -- damageBonus more damage to everything it hits, Shocking them. It waits
 -- for that attack, never lapsing.
 local function primeKatana(player: Player)
@@ -118,6 +121,17 @@ local function primeKatana(player: Player)
 		local root = getRoot.fromPlayer(player)
 		if root then
 			emitVFXPart(KATANA_SHOCKWAVE, root.CFrame, nil, { DefaultEmitCount = KATANA_SHOCKWAVE_EMIT_COUNT })
+			-- And the aura-gained sound, as AuraService plays it for a
+			-- real aura (back 2026-12-26, the user's call; the prime has
+			-- been silent since its charge loop left on 2026-12-01).
+			local sounds = ReplicatedStorage.GameAssets:FindFirstChild("Sounds")
+			local template = sounds and sounds:FindFirstChild(KATANA_PRIME_SOUND)
+			if template and template:IsA("Sound") then
+				local sound = template:Clone()
+				sound.Parent = root
+				sound:Play()
+				GameClock.Debris(sound, 2)
+			end
 		end
 	end
 	local spent = false
@@ -131,7 +145,7 @@ local function primeKatana(player: Player)
 	end
 	local spread = helpers.data(KATANA, "spreadSeconds", 0.6)
 	local bonus = helpers.data(KATANA, "damageBonus", 0.5)
-	helpers.damageService():ForceNextCrit(player, "Any", nil, onHit, spread, bonus, true)
+	helpers.damageService():ForceNextCrit(player, "Any", nil, onHit, spread, bonus, true, true)
 end
 
 -- One Storm bolt on one enemy: its own crit roll, damage, and a Shock.
@@ -152,7 +166,7 @@ local function chainLightning(player: Player, origin: Model)
 	if not originRoot then
 		return
 	end
-	local damage = helpers.levelDamage(player, helpers.data(BOLT_SWORD, "damagePerLevel", 18))
+	local damage = helpers.levelDamage(player, helpers.data(BOLT_SWORD, "damagePerLevel", 30))
 	local hit: { [Model]: boolean } = { [origin] = true }
 	local from = originRoot.Position
 	for jump = 1, helpers.data(BOLT_SWORD, "jumps", 6) do
@@ -185,10 +199,12 @@ local function chainLightning(player: Player, origin: Model)
 	end
 end
 
--- The Sword's prime is over (spent, or its relic is gone): its glint goes.
+-- The Sword's prime is over (spent, or its relic is gone): its glint goes,
+-- and so does its guaranteed crit if the hit has not taken it.
 local function endSwordPrime(player: Player)
 	swordPrimed[player] = nil
 	relicTriggers.set(player, BOLT_SWORD, false)
+	helpers.damageService():ClearForcedCrit(player, "Weapon")
 end
 
 -- A weapon or spell hit by `player` landed on `model` (never a relic
@@ -213,7 +229,7 @@ end
 
 -- The Horn's thunder trail along a dodge from `from` to `to`.
 local function thunderTrail(player: Player, from: Vector3, to: Vector3)
-	local strikes = math.max(math.floor(helpers.data(HORN, "strikes", 3)), 1)
+	local strikes = math.max(math.floor(helpers.data(HORN, "strikes", 4)), 1)
 	local gap = helpers.data(HORN, "strikeGap", 0.12)
 	for index = 1, strikes do
 		local alpha = if strikes > 1 then (index - 1) / (strikes - 1) else 1
@@ -240,7 +256,7 @@ local function sheepPerfectDodge(player: Player)
 		return
 	end
 	local radius = helpers.data(SHEEP, "shockRadius", 8)
-	local damage = helpers.levelDamage(player, helpers.data(SHEEP, "damagePerLevel", 20))
+	local damage = helpers.levelDamage(player, helpers.data(SHEEP, "damagePerLevel", 40))
 	helpers.hitBreakables(player, root.Position, radius)
 	forEachEnemyInRadius(root.Position, radius, function(model: Model, humanoid: Humanoid)
 		boltHit(player, model, humanoid, damage)
@@ -251,12 +267,15 @@ end
 
 -- A PERFECT Dodge: the Sword primes (its glint shows on both weapons until
 -- the next weapon hit chains; it never lapses). Any dodge primed it for
--- part of 2026-11-28.
+-- part of 2026-11-28. Since 2026-12-22 that hit is also a guaranteed crit:
+-- a "Weapon" arm, which DamageService spends on the same melee or bow hit
+-- before onAttackHit chains.
 function Storm.onPerfectDodge(player: Player)
 	sheepPerfectDodge(player)
 	if helpers.owns(player, BOLT_SWORD) then
 		swordPrimed[player] = true
 		relicTriggers.set(player, BOLT_SWORD, true)
+		helpers.damageService():ForceNextCrit(player, "Weapon")
 	end
 end
 
@@ -330,6 +349,7 @@ end
 -- next hit chained with nothing shown).
 function Storm.onWeaponStowed(player: Player, _lane: string)
 	swordPrimed[player] = nil
+	helpers.damageService():ClearForcedCrit(player, "Weapon")
 end
 
 function Storm.onPlayerRemoved(player: Player)

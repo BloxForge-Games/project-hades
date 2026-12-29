@@ -98,12 +98,27 @@ local BAR_COUNTDOWN_DURATION = GAME_OVER_PULSE_DURATION - BAR_STARTUP_DELAY
 -- REVIVE button, under the subtitle. Same footprint the spectate UI's
 -- button had, so it reads as the same control moved to where the
 -- decision is actually made.
-local REVIVE_BUTTON_POSITION = UDim2.fromScale(0.5, 0.644)
+-- ITS NOTE (2026-12-28, the user's call: say plainly that a revive is
+-- once a dungeon): a line under the button, in the same CanvasGroup so it
+-- fades and moves with it. The group is the button's old footprint plus
+-- REVIVE_NOTE_HEIGHT below and REVIVE_GROUP_WIDTH across (the line is
+-- wider than the button); the plate keeps its size and place on screen.
+local REVIVE_NOTE_TEXT = "You can only revive once per dungeon"
+local REVIVE_NOTE_COLOR = Color3.fromRGB(190, 200, 210)
+local REVIVE_NOTE_HEIGHT = 0.03
+local REVIVE_BUTTON_HEIGHT = 0.058
+local REVIVE_BUTTON_WIDTH = 0.099321
+local REVIVE_GROUP_WIDTH = 0.26
+local REVIVE_GROUP_HEIGHT = REVIVE_BUTTON_HEIGHT + REVIVE_NOTE_HEIGHT
+local REVIVE_GROUP_CENTRE_Y = 0.644 + REVIVE_NOTE_HEIGHT / 2
+local REVIVE_BUTTON_POSITION = UDim2.fromScale(0.5, REVIVE_GROUP_CENTRE_Y)
 -- Where the button's CanvasGroup rests while hidden: a little BELOW its
 -- seat, so it rises into place on the fade-in and sinks away on the
 -- fade-out, the same motion the title and subtitle make.
-local REVIVE_BUTTON_START_POSITION = UDim2.fromScale(0.5, 0.644 + TEXT_RISE_OFFSET)
-local REVIVE_BUTTON_SIZE = UDim2.fromScale(0.099321, 0.058)
+local REVIVE_BUTTON_START_POSITION = UDim2.fromScale(0.5, REVIVE_GROUP_CENTRE_Y + TEXT_RISE_OFFSET)
+local REVIVE_BUTTON_SIZE = UDim2.fromScale(REVIVE_GROUP_WIDTH, REVIVE_GROUP_HEIGHT)
+-- Where the plate sits in the group: the button's share of it, at its top.
+local REVIVE_PLATE_CENTRE = UDim2.fromScale(0.5, REVIVE_BUTTON_HEIGHT / REVIVE_GROUP_HEIGHT / 2)
 local REVIVE_BUTTON_FONT = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Bold)
 -- The button's look, from the inventory / relic tray palette: the tray
 -- toggle's navy plate and black border, and its EasyVisuals shine ring
@@ -111,7 +126,8 @@ local REVIVE_BUTTON_FONT = Font.new("rbxasset://fonts/families/Montserrat.json",
 -- so it reads on the death screen (playtest 2026-10-24).
 -- The plate is inset inside the CanvasGroup: a CanvasGroup clips whatever
 -- draws past its bounds, and the border and ring both sit OUTSIDE the plate.
-local REVIVE_PLATE_SIZE = UDim2.fromScale(0.9, 0.8)
+local REVIVE_PLATE_SIZE =
+	UDim2.fromScale(0.9 * REVIVE_BUTTON_WIDTH / REVIVE_GROUP_WIDTH, 0.8 * REVIVE_BUTTON_HEIGHT / REVIVE_GROUP_HEIGHT)
 local REVIVE_PLATE_COLOR = Color3.fromRGB(43, 65, 85)
 local REVIVE_BORDER_COLOR = Color3.fromRGB(0, 0, 0)
 local REVIVE_BORDER_THICKNESS = 0.06
@@ -698,9 +714,20 @@ local function Container(props: any)
 			BorderSizePixel = 0,
 			ZIndex = 3,
 		}, {
+			ReviveNote = React.createElement("TextLabel", {
+				AnchorPoint = Vector2.new(0.5, 1),
+				Position = UDim2.fromScale(0.5, 1),
+				Size = UDim2.fromScale(1, REVIVE_NOTE_HEIGHT / REVIVE_GROUP_HEIGHT * 0.8),
+				BackgroundTransparency = 1,
+				Text = REVIVE_NOTE_TEXT,
+				TextColor3 = REVIVE_NOTE_COLOR,
+				TextScaled = true,
+				FontFace = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.SemiBold),
+				ZIndex = 1,
+			}),
 			ReviveButton = React.createElement("TextButton", {
 				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromScale(0.5, 0.5),
+				Position = REVIVE_PLATE_CENTRE,
 				Size = REVIVE_PLATE_SIZE,
 				BackgroundColor3 = if reviveEnabled then REVIVE_PLATE_COLOR else REVIVE_PLATE_DISABLED_COLOR,
 				Text = if revivePrice then string.format("Revive  \u{E002}%d", revivePrice) else "Revive",
@@ -750,7 +777,7 @@ local function Container(props: any)
 			ReviveRingAnchor = React.createElement("Frame", {
 				ref = reviveRingAnchorRef,
 				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromScale(0.5, 0.5),
+				Position = REVIVE_PLATE_CENTRE,
 				Size = REVIVE_PLATE_SIZE,
 				BackgroundTransparency = 1,
 				Active = false,

@@ -16,6 +16,7 @@
 
 --[ Roblox Services ]--
 
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -39,6 +40,7 @@ local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local CameraShakePresets = require(ReplicatedStorage.Submodules.Core.Shared.Enums.CameraShakePresets)
+local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 
 type Room = DungeonService.Room
 type Dungeon = DungeonService.Dungeon
@@ -62,6 +64,24 @@ local RunFlowService = {
 --[ Constants ]--
 
 local EXIT_GATE_NAME = "ExitGate"
+-- THE BOSS ROOM'S ONWARD GATE (2026-12-23, the user's call, with Easy 1 /
+-- Normal 2 / Hard 3 floors). On a run's last floor that is not the
+-- dungeon's deepest (Easy's floor 1, Normal's floor 2) it stays chained,
+-- and a custom prompt on it opens a short line in the NPC dialogue
+-- billboard (DialogueRegistry/SealedDoor): the anchor is an NPC-tagged
+-- model, so the billboard picks its prompt up like any NPC's (the first-
+-- run tutorial's sign until that day). On the dungeon's deepest floor
+-- there is no way on, so no gate at all: the doorway is walled up at
+-- generation (_wallUpExitGate).
+local SEALED_SIGN_NAME = "Sealed Door"
+local SEALED_DIALOGUE_GRAPH = "SealedDoor"
+local SEALED_PROMPT_REACH = 6
+local SEALED_PROMPT_STYLE = "DefaultCustom"
+-- The interact key of the boss room's two prompts (Extract and the Sealed
+-- Door), the same key as chests, drops and relics.
+local PROMPT_KEY = Enum.KeyCode.F
+local WALLED_GATE_NAME = "WalledExit"
+local WALL_PART_NAME = "Wall"
 
 local AUTO_GENERATE_DELAY = 5
 -- THE WAY HOME: the Boss prefab's ExitPortal (back 2026-12-14, the
@@ -71,7 +91,13 @@ local AUTO_GENERATE_DELAY = 5
 -- height over EXIT_PORTAL_RISE_SECONDS (a MediumLong shake for everyone
 -- within EXIT_PORTAL_SHAKE_RADIUS), then its prompt turns on.
 local EXIT_PROMPT_OBJECT_TEXT = "Exit Portal"
-local EXIT_PROMPT_ACTION_TEXT = "Extract"
+-- "Leave" since 2026-12-25 ("Extract" before: extraction left the game,
+-- and the last floor's portal is simply the way home).
+local EXIT_PROMPT_ACTION_TEXT = "Leave"
+-- NO EXTRACTION BEFORE THE LAST FLOOR (2026-12-25, the user's call: the run
+-- just keeps going, like Hades), and NO PORTAL there either (later that
+-- day; it rose with a Descend prompt at first): on an earlier floor the
+-- portal stays buried and the Descend pad is the only way on.
 local EXIT_PORTAL_RISE_SECONDS = 2
 local EXIT_PORTAL_SHAKE_RADIUS = 80
 
@@ -150,9 +176,13 @@ function RunFlowService.GenerateDungeon(
 	-- 2026-12-14 (the extraction run), its prompt off until it has risen
 	-- after the boss's rewards (_raiseExitPortal).
 	local run = DungeonService:GetRun()
+	local deepest = DungeonService:GetFloor() >= self:_deepestFloor(dungeonId)
 	for _, room in dungeon.rooms do
 		if room.roomType == RoomTypes.Boss then
 			self:_prepareExitPortal(room)
+			if deepest then
+				self:_wallUpExitGate(room)
+			end
 		end
 	end
 
@@ -351,6 +381,65 @@ function RunFlowService.AdvanceRun(self: typeof(RunFlowService))
 	end)
 end
 
+-- /tutorial (2026-12-23): throws the run away and starts a fresh one over
+-- `sequence` at `difficulty`, the way AdvanceRun swaps a floor: fade,
+-- freeze, tear down, then `prepare` (TutorialService:ForceRun) and the new
+-- run; the landing puts everyone alive on its start. False while a floor
+-- change is already under way.
+function RunFlowService.RestartRun(
+	self: typeof(RunFlowService),
+	sequence: { string },
+	difficulty: string,
+	prepare: (() -> ())?
+): boolean
+	if self._transitioning then
+		return false
+	end
+	self._transitioning = true
+	task.spawn(function()
+		for _, player in Players:GetPlayers() do
+			DungeonNetwork.RunTransition.Fire(player, { Phase = "in", Duration = RUN_TRANSITION_FADE_SECONDS })
+		end
+		task.wait(RUN_TRANSITION_FADE_SECONDS + RUN_TRANSITION_BLACK_HOLD_SECONDS)
+
+		table.clear(self._transitionFrozen)
+		for _, player in Players:GetPlayers() do
+			local character = player.Character
+			local hrp = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+			if hrp and not hrp.Anchored then
+				hrp.Anchored = true
+				self._transitionFrozen[player] = true
+			end
+		end
+
+		self:_teardownDungeon()
+		local ok, err = pcall(function()
+			if prepare then
+				prepare()
+			end
+			self:StartRun(sequence, difficulty, workspace.IgnoreInstances.DungeonSpawnPoint.CFrame)
+		end)
+		if not ok then
+			warn("[RunFlowService] Run restart failed: " .. tostring(err))
+		end
+		-- Players who won't land (dead, or nothing generated) are let go and
+		-- their screen faded back in; the landing does it for the rest.
+		for _, player in Players:GetPlayers() do
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local dead = not humanoid
+				or humanoid.Health <= 0
+				or (character and character:GetAttribute(Attributes.Death) == true)
+			if not ok or dead then
+				self:ReleaseTransitionFreeze(player)
+				DungeonNetwork.RunTransition.Fire(player, { Phase = "out", Duration = RUN_TRANSITION_FADE_SECONDS })
+			end
+		end
+		self._transitioning = false
+	end)
+	return true
+end
+
 -- Un-anchors a player frozen for the map swap (see AdvanceRun). Public: the
 -- landing releases each player as it teleports them onto the new start.
 function RunFlowService.ReleaseTransitionFreeze(self: typeof(RunFlowService), player: Player)
@@ -390,13 +479,84 @@ function RunFlowService._prepareExitPortal(_self: typeof(RunFlowService), room: 
 	if prompt then
 		prompt.ObjectText = EXIT_PROMPT_OBJECT_TEXT
 		prompt.ActionText = EXIT_PROMPT_ACTION_TEXT
+		prompt.KeyboardKeyCode = PROMPT_KEY
 		prompt.Enabled = false
 	else
 		warn(("[RunFlowService] Boss room %s: ExitPortal has no ProximityPrompt"):format(room.model.Name))
 	end
 end
 
--- A floor boss is down (any floor): the ExitPortal rises out of the floor
+-- How many floors `dungeonId` has (DungeonData `floors`; 3 when unread):
+-- only Hard reaches the last of them.
+function RunFlowService._deepestFloor(_self: typeof(RunFlowService), dungeonId: string): number
+	local config = DungeonData[dungeonId]
+	local floors = config and config.floors
+	return if type(floors) == "table" and #floors > 0 then #floors else 3
+end
+
+-- The dungeon's deepest floor has no way on: the boss room's ExitGate
+-- loses its chained rig (the LockedExitGate tag, DungeonGateController),
+-- its textures and its sounds, takes the look of the wall beside it and
+-- is renamed, so nothing that dresses or looks up an ExitGate (the wind,
+-- the next-gate marker, the gate FX) finds it. It still blocks the doorway.
+function RunFlowService._wallUpExitGate(_self: typeof(RunFlowService), room: Room)
+	local gate = room.model and room.model:FindFirstChild(EXIT_GATE_NAME)
+	if not gate or not gate:IsA("BasePart") then
+		return
+	end
+	CollectionService:RemoveTag(gate, TagList.LockedExitGate)
+	for _, child in gate:GetChildren() do
+		child:Destroy()
+	end
+	local wall = room.model:FindFirstChild(WALL_PART_NAME)
+	if wall and wall:IsA("BasePart") then
+		gate.Color = wall.Color
+		gate.Material = wall.Material
+	end
+	gate.Name = WALLED_GATE_NAME
+end
+
+-- A run's last floor that is not the dungeon's deepest: the boss room's
+-- onward gate stays chained, with an "Inspect" prompt that tells why
+-- (see SEALED_SIGN_NAME). Once per room.
+function RunFlowService._signSealedGate(_self: typeof(RunFlowService), room: Room)
+	local roomModel = room.model
+	local gate = roomModel and roomModel:FindFirstChild(EXIT_GATE_NAME)
+	if not roomModel or not gate or not gate:IsA("BasePart") or roomModel:FindFirstChild(SEALED_SIGN_NAME) then
+		return
+	end
+	local anchor = Instance.new("Model")
+	anchor.Name = SEALED_SIGN_NAME
+	anchor:SetAttribute("DialogueGraph", SEALED_DIALOGUE_GRAPH)
+	local part = Instance.new("Part")
+	part.Name = "HumanoidRootPart"
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.Transparency = 1
+	part.Size = Vector3.new(1, 1, 1)
+	part.CFrame = gate.CFrame
+	part.Parent = anchor
+	anchor.PrimaryPart = part
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.Style = Enum.ProximityPromptStyle.Custom
+	-- The custom renderer's look, the exit portal's (CustomProximityPrompts).
+	prompt:SetAttribute("Style", SEALED_PROMPT_STYLE)
+	prompt.ActionText = "Inspect"
+	prompt.ObjectText = SEALED_SIGN_NAME
+	prompt.KeyboardKeyCode = PROMPT_KEY
+	prompt.HoldDuration = 0
+	-- Measured from the gate's middle: half its width and a step more.
+	prompt.MaxActivationDistance = math.max(gate.Size.X, gate.Size.Z) * 0.5 + SEALED_PROMPT_REACH
+	prompt.RequiresLineOfSight = false
+	prompt.Parent = part
+	-- (The NPC component names the prompt after the model, the same.)
+	anchor.Parent = roomModel
+	CollectionService:AddTag(anchor, TagList.NPC)
+end
+
+-- The run's LAST floor boss is down: the ExitPortal rises out of the floor
 -- by its own height, the extraction theme starts (MusicService,
 -- OnExitPortalRising), and once it is up its prompt turns on. Triggering
 -- it (a deliberate interaction, never a touch) fires OnPlayerExtracted and
@@ -466,6 +626,8 @@ function RunFlowService.Choose(self: typeof(RunFlowService), player: Player, des
 			self._descending[player] = true
 		end
 	elseif self._exitOpen then
+		-- _exitOpen is the LAST floor's portal alone since 2026-12-25: there
+		-- is no leaving with the loot before it.
 		self._descending[player] = nil
 		self:_extractPlayer(player)
 	end
@@ -606,12 +768,22 @@ function RunFlowService._onBossRewardsDropped(self: typeof(RunFlowService), room
 		if DungeonService:GetActiveDungeon() ~= dungeon then
 			return
 		end
-		-- Every floor's portal rises (2026-12-14, the extraction run).
-		self:_raiseExitPortal(room)
+		-- Only the LAST floor's portal rises, the way home (2026-12-25, the
+		-- user's call; every floor's from 2026-12-14). On the others it
+		-- stays buried: players stand on the Descend pad.
+		if isFinal then
+			self:_raiseExitPortal(room)
+		end
+		-- The last floor of an Easy or Normal run: its gate stays sealed.
+		if isFinal and DungeonService:GetFloor() < self:_deepestFloor(dungeon.id) then
+			self:_signSealedGate(room)
+		end
 		if not isFinal and EncounterService then
-			-- Not the last floor: THE CROSSROADS. The portal home and the
-			-- Descend pad in front of it; each player picks. The gate's
-			-- chains fade: it is not the way on.
+			-- Not the last floor: the way down (the crossroads until
+			-- 2026-12-25, when the portal stopped being a way home here).
+			-- Standing on the Descend pad counts; the timer takes everyone
+			-- alive. The gate's chains
+			-- fade: it is not the way on.
 			GateService:MarkBossGatePassed(room)
 			local gate = room.model:FindFirstChild(EXIT_GATE_NAME)
 			local gateCFrame = (gate and gate:IsA("BasePart") and gate.CFrame) or room.model:GetPivot()
@@ -706,47 +878,41 @@ function RunFlowService._resolveRunDifficulty(self: typeof(RunFlowService), dung
 	return self:_clampToLeader(dungeonId, requested, leader)
 end
 
--- `requested`, clamped DOWN to the highest rank `leader` may start in
--- `dungeonId`: their clears OR their level. When either can't be read in
+-- `requested`, clamped DOWN to the highest rank `leader` may start: their
+-- level (`dungeonId` is kept for the callers). When it can't be read in
 -- time the run starts `unknown` (default: `requested`, unchecked).
 function RunFlowService._clampToLeader(
 	_self: typeof(RunFlowService),
-	dungeonId: string,
+	_dungeonId: string,
 	requested: string,
 	leader: Player,
 	unknown: string?
 ): string
 	local rank = DifficultyData.Rank(requested) or 1
-	-- A consumer of this service's facade: resolved at call time.
+	-- THE LEVEL GATE ONLY (2026-12-23, the user's call; the leader's clears
+	-- OR level from 2026-12-15, both before). Waits for the leader's
+	-- profile like the clears read did (DungeonProgressService).
 	local progressService = Blitz.OptionalService("DungeonProgressService")
-	local unlocked = progressService
-		and progressService:GetHighestUnlockedRank(leader, dungeonId, LEADER_PROFILE_WAIT_SECONDS)
-	local dataService = Blitz.OptionalService("DataService")
-	local profile = dataService and dataService:GetProfileData(leader)
+	local profile = progressService and progressService:WaitForProfile(leader, LEADER_PROFILE_WAIT_SECONDS)
 	local playerLevel = profile and tonumber(profile.Level)
-	-- EITHER GATE (2026-12-15, the user's call; both before): a Level 10
-	-- leader may queue Hard with no clears, and a Level 7 leader who has
-	-- cleared Normal may too. Either read failing starts the run unchecked
-	-- (the other alone cannot say no).
-	if unlocked == nil or playerLevel == nil then
+	if playerLevel == nil then
 		local fallback = unknown or requested
 		warn(
-			("[RunFlowService] Could not read %s's unlocks or level in time -- starting %s unchecked"):format(
+			("[RunFlowService] Could not read %s's level in time -- starting %s unchecked"):format(
 				leader.Name,
 				fallback
 			)
 		)
 		return fallback
 	end
-	local allowed = math.max(unlocked, DifficultyData.HighestRankForPlayerLevel(playerLevel))
+	local allowed = DifficultyData.HighestRankForPlayerLevel(playerLevel)
 	if rank > allowed then
 		Log.debug(
-			("[RunFlowService] Requested rank %d clamped to %d: %s is Level %d with rank %d unlocked"):format(
+			("[RunFlowService] Requested rank %d clamped to %d: %s is Level %d"):format(
 				rank,
 				allowed,
 				leader.Name,
-				playerLevel,
-				unlocked
+				playerLevel
 			)
 		)
 		rank = allowed

@@ -99,9 +99,13 @@ local FACE_ASPECT = 0.68
 -- is 0.86 face widths; the rest is slack for the plates' slide).
 local FACE_MARGIN = 0.2
 local TOOLTIP_MARGIN = 0.9
-local PART_WIDTH = 1 + 2 * FACE_MARGIN + TOOLTIP_MARGIN
+-- The tooltip margin is on BOTH sides since 2026-12-26: a card whose
+-- column would run off the screen's right edge (the last card on a
+-- narrow viewport, a MacBook's 16:10) opens it to the LEFT instead
+-- (CardStage.tooltipFitsRight).
+local PART_WIDTH = 1 + 2 * FACE_MARGIN + 2 * TOOLTIP_MARGIN
 local PART_HEIGHT = 1 + 2 * FACE_MARGIN
-local FACE_LEFT = FACE_MARGIN
+local FACE_LEFT = FACE_MARGIN + TOOLTIP_MARGIN
 local FACE_TOP = FACE_MARGIN
 local PART_THICKNESS = 0.05
 
@@ -448,6 +452,24 @@ end
 -- board, which lays its own grid out) can put the hand's back.
 function CardStage.getLayout(): Layout
 	return layout
+end
+
+-- Whether a keyword column `extent` face widths wide (its gap included)
+-- hung off the RIGHT edge of card `index` of `count` stays on screen
+-- while that card is hovered (it grows about its centre by the hover
+-- lift). False: the OfferCard hangs it off the left edge instead. In the
+-- layout in force now.
+local TOOLTIP_SCREEN_PADDING = 0.01
+function CardStage.tooltipFitsRight(index: number, count: number, extent: number): boolean
+	local camera = workspace.CurrentCamera
+	local viewport = if camera then camera.ViewportSize else metrics.viewport
+	if viewport.X <= 0 or viewport.Y <= 0 then
+		return true
+	end
+	local faceWidth = layout.cardHeight * FACE_ASPECT * viewport.Y / viewport.X
+	local centre = 0.5 + (index - (math.max(count, 1) + 1) / 2) * (faceWidth + layout.gap)
+	local grown = STAGE_DISTANCE / (STAGE_DISTANCE - HOVER_LIFT)
+	return centre + (0.5 + extent) * faceWidth * grown <= 1 - TOOLTIP_SCREEN_PADDING
 end
 
 -- The pose of a card of slot `index` of `count` that rests at pose

@@ -161,6 +161,25 @@ function ArcaneService.SetPlayerArcaneCooldown(
 	self._playerArcaneCooldownRegistry[player][vfxName].cooldown = cooldown
 end
 
+-- Ice Cream (2026-12-25): takes `fraction` off what is LEFT of every
+-- Spell cooldown `player` has running, and bumps the Player's
+-- ArcaneCooldownCuts so their client (ArcaneController) does the same to
+-- its own mirror and the toolbar's countdown.
+function ArcaneService.CutCooldowns(self: typeof(ArcaneService), player: Player, fraction: number)
+	local registry = self._playerArcaneCooldownRegistry[player]
+	if not registry or fraction <= 0 then
+		return
+	end
+	local now = GameClock.Now()
+	for _, entry in registry do
+		local remaining = entry.lastUsed + entry.cooldown - now
+		if remaining > 0 then
+			entry.cooldown -= remaining * fraction
+		end
+	end
+	player:SetAttribute("ArcaneCooldownCuts", ((player:GetAttribute("ArcaneCooldownCuts") :: number?) or 0) + 1)
+end
+
 function ArcaneService.GetPlayerArcaneLastUsed(self: typeof(ArcaneService), player: Player, vfxName: string)
 	if self._playerArcaneCooldownRegistry[player][vfxName] == nil then
 		self._playerArcaneCooldownRegistry[player][vfxName] = {

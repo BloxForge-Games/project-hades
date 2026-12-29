@@ -791,7 +791,7 @@ function VFXService._onCastRequested(self: typeof(VFXService), player: Player, v
 	local effectiveManaCost = ArcaneData[vfxName].manaCost * manaCostMultiplier
 
 	-- Korblox Mage Staff: the owner's every castsPerFree-th cast costs
-	-- nothing and leaves no cooldown (_isNextCastFree; committed below).
+	-- nothing (_isNextCastFree; committed below) and has half the cooldown.
 	local freeCast = self:_isNextCastFree(player)
 	if freeCast then
 		effectiveManaCost = 0
@@ -835,8 +835,12 @@ function VFXService._onCastRequested(self: typeof(VFXService), player: Player, v
 	local floor = if ArcaneData[vfxName].isAura then ArcaneData[vfxName].lifetime else ArcaneData[vfxName].duration
 	newCooldown = math.clamp(newCooldown, math.min(floor or 0, baseCooldown), baseCooldown)
 
+	-- Korblox Mage Staff's free cast has half the cooldown (no cooldown
+	-- until 2026-12-26; data.freeCooldownMultiplier, mirrored in
+	-- ArcaneController).
 	if freeCast then
-		newCooldown = 0
+		local staff = RelicData[RelicNames["Korblox Mage Staff"]] :: any
+		newCooldown *= (staff and staff.data and staff.data.freeCooldownMultiplier) or 0.5
 	end
 	-- Studio test sessions have no cooldowns (2026-12-09; mirrored in
 	-- ArcaneController). The cast lock still holds for the cast itself.
@@ -871,7 +875,7 @@ function VFXService._onCastRequested(self: typeof(VFXService), player: Player, v
 	-- Frost Field's arming, ...).
 	local gimmicks = Blitz.OptionalService("RelicGimmickService")
 	if gimmicks then
-		gimmicks:OnSpellCast(player, vfxName, cframe)
+		gimmicks:OnSpellCast(player, vfxName, cframe, effectiveManaCost)
 	end
 	-- Korblox Mage Staff's unlock feat: committed casts (2026-11-06).
 	local unlocks = Blitz.OptionalService("RelicUnlockService")

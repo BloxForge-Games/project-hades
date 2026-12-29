@@ -245,6 +245,10 @@ function Breakable:Hit(isMagic: boolean, isMelee: boolean, origin: Vector3, play
 	if self._broken then
 		return
 	end
+	-- Warded (Attributes.BreakableLocked): nothing lands on it.
+	if self.Instance:GetAttribute(Attributes.BreakableLocked) == true then
+		return
+	end
 
 	local arcaneHits = self.Instance:GetAttribute(Attributes.ArcaneHits)
 	if isMagic and type(arcaneHits) ~= "number" then

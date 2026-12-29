@@ -18,6 +18,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 --[ Exports & Types & Defaults ]--
 
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
+local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local DungeonService = require(ServerScriptService.Services.DungeonService)
 local MobSpawnService = require(ServerScriptService.Services.MobSpawnService)
 local IsometricCameraService = require(ServerScriptService.Submodules.Core.Source.Services.IsometricCameraService)
@@ -66,6 +67,8 @@ export type EncounterLobbyData = {
 export type PhaseCutsceneOptions = { duration: number?, onCutsceneBeat: (() -> ())? }
 
 local EncounterService = {
+	-- The kill cutscene's camera has started back to the player.
+	_outroLeaving = false,
 	Name = "EncounterService",
 	Dependencies = {
 		DungeonService,
@@ -139,13 +142,36 @@ local ENCOUNTER_INTRO_WALK_STAGGER_MIN_SECONDS = 0.1
 local ENCOUNTER_INTRO_WALK_STAGGER_MAX_SECONDS = 0.5
 local ENCOUNTER_INTRO_CAMERA_TWEEN_DURATION = 2 -- matches { duration = 2 } in IsometricCameraController
 local ENCOUNTER_INTRO_BOSS_HOLD_DURATION = 3 -- seconds the camera holds on the mob
+-- The hold runs this long past the end of a boss's intro animation:
+-- negative, the camera heads back before it ends (2026-12-22, the user's
+-- call, the cutscene ran long; 0.2 before): the Executioner has his
+-- cleaver over his shoulder by then (OverShoulder 5.00 of 6.04 s).
+local ENCOUNTER_INTRO_TAIL_SECONDS = -1
+-- A boss's intro animation starts this long into the camera's pan
+-- (2026-12-22: 1 s at first; the Executioner's laugh came in late).
+local ENCOUNTER_INTRO_CUE_DELAY = 0.6
 
 -- Cinematic outro (mob defeated) timings. Same camera-tween duration as the
 -- intro so the pan feels consistent. HOLD is the dramatic beat the camera
 -- lingers on the corpse — the boss/miniboss death animation plays during this
 -- window (wired separately). Tune all three here.
 local ENCOUNTER_OUTRO_CAMERA_TWEEN_DURATION = 2 -- pan-to-mob and pan-back; matches IsometricCameraController slack
-local ENCOUNTER_OUTRO_HOLD_DURATION = 3 -- seconds the camera holds on the defeated mob
+-- 1.5 since 2026-12-25 (3 before, the user's call: the death cutscenes ran
+-- long). With the pan in, that is 3.5 s on him: past the Executioner's
+-- kneel (2.12 s into his death clip).
+local ENCOUNTER_OUTRO_HOLD_DURATION = 1.5 -- seconds the camera holds on the defeated mob
+-- THE DEATH CUTSCENE IS BACK ON (2026-12-24, the user's call, hours after
+-- asking for it off): true pans to the dying mob and back with the
+-- players held. false: no bars, no lock, no pan; the rewards drop after
+-- ENCOUNTER_OUTRO_BEAT_SECONDS instead (EncounterIntroController's
+-- EncounterOutroStart lock must come off with it). His body waits for
+-- the cutscene to end before it dissolves (Miniboss._onDeathAnimation).
+local ENCOUNTER_OUTRO_CUTSCENE = true
+-- With no cutscene: from the kill to the outro's end (the chest falls
+-- CHEST_DROP_DELAY_SECONDS later), about as his body starts to dissolve
+-- (Miniboss DEATH_DISSOLVE_DELAY 4.4). Players cannot be hurt through it,
+-- so a strip or a pool he left behind does not kill anyone after the win.
+local ENCOUNTER_OUTRO_BEAT_SECONDS = 3
 
 -- Boss phase-change cinematic. CUTSCENE_DURATION is the hold-on-boss beat —
 -- the configurable "length of each cutscene" the boss applies its phase change
@@ -165,13 +191,53 @@ local ENCOUNTER_LOBBY_FAST_DURATION = 3
 local ENCOUNTER_LOBBY_PAD_DISTANCE = 15 -- studs back from the gate, on the player-approach side
 local ENCOUNTER_LOBBY_PAD_RADIUS = 5
 local ENCOUNTER_LOBBY_PAD_HEIGHT = 0.4
-local ENCOUNTER_LOBBY_PAD_COLOR = Color3.fromRGB(144, 46, 224)
+-- WASHED OUT since 2026-12-27 (the user's call: the purple was too
+-- strong and drowned its ring): a pale lilac disc, mostly see-through
+-- (144, 46, 224 at 0.35 before), under a ring a shade deeper.
+-- A step back toward purple that evening (the user's call: now a little
+-- too white; 205, 180, 245 at 0.82 under a 180, 140, 255 ring).
+-- THE LOBBY'S BLUE since 2026-12-28 (the user's call: the boss queue and
+-- the next-layer queue read as the same thing as the Lobby's queue pads;
+-- purple until then, last 178, 128, 240 at 0.74 under a 160, 96, 250
+-- ring). The ring is LobbyNpcAuraController's PAD_COLOR itself; the disc
+-- is a paler, fainter blue under it, so the ring is what is seen.
+local ENCOUNTER_LOBBY_PAD_COLOR = Color3.fromRGB(120, 190, 255)
+local ENCOUNTER_LOBBY_PAD_TRANSPARENCY = 0.82
+local ENCOUNTER_LOBBY_PAD_LIGHT = 0.6
+local ENCOUNTER_LOBBY_RING_COLOR = Color3.fromRGB(70, 165, 255)
 local ENCOUNTER_LOBBY_TICK_INTERVAL = 0.1
 local CUTSCENE_CAMERA_DELAY = 0.75
 
 -- Optional Model under ServerStorage.GameAssets with a PrimaryPart. When
 -- present, _createLobbyPad clones it instead of building the cylinder fallback.
 local ENCOUNTER_LOBBY_PAD_PREFAB_NAME = "MinibossLobbyPad"
+-- THE PAD'S RING (2026-12-27, the user's call): the Lobby's queue-pad
+-- ring (GameAssets.VFX.AuraRing_Pad, baked by LobbyNpcAuraController:
+-- its rays, its floor glow and its two particles), scaled so its rim
+-- sits exactly on the pad's edge and tinted the pad's purple. The Lobby
+-- emits the particles by hand from one moving point; here the same two
+-- emitters are copied to RING_SPRAY_POINTS points round the rim and left
+-- to run, at the Lobby's rates for a rim this long.
+local ENCOUNTER_LOBBY_RING_NAME = "AuraRing_Pad"
+-- The glow decal's rim line, as a share of its half-width (the aura
+-- controller's GLOW_RIM), and the tint's boost on it (GLOW_BOOST).
+local ENCOUNTER_LOBBY_RING_RIM_SHARE = 0.94
+-- 2.2 since 2026-12-27 (1.5, the Lobby's: the glow could barely be seen).
+-- 1.8 with the blue (2.2 for the lilac): the dungeon is darker than the
+-- Lobby (1.5 there), and blue carries further in it than lilac did.
+local ENCOUNTER_LOBBY_RING_GLOW_BOOST = 1.8
+local ENCOUNTER_LOBBY_RING_PALE_TINT = 0.85
+-- How far over the pad's top the glow sits.
+local ENCOUNTER_LOBBY_RING_LIFT = 0.05
+-- Particles a second round a rim of RATE_RADIUS studs (the aura
+-- controller's SPARKLE_RATE, SPARK_RATE and RING_RADIUS).
+-- Three times the Lobby's since 2026-12-27 (4 and 7: the user saw no
+-- sparkles at all on a rim this short), bigger and brighter too.
+local ENCOUNTER_LOBBY_RING_RATES = { AuraSparkles = 12, AuraSparks = 21 }
+-- 1.4 that evening (1.8: a little too large, the user's call).
+local ENCOUNTER_LOBBY_RING_PARTICLE_SIZE = 1.4
+local ENCOUNTER_LOBBY_RING_PARTICLE_LIGHT = 1
+local ENCOUNTER_LOBBY_RING_RATE_RADIUS = 8.5
 
 -- Lobby-pad marker (placeholder image; replace at the asset layer).
 local LOBBY_MARKER_NAME = "EncounterLobbyMarker"
@@ -250,6 +316,8 @@ EncounterService.OnEncounterIntroEnded = Signal.new() -- (kind: EncounterKind, r
 -- which makes a stale callback look perfectly valid without it.
 EncounterService._floorGeneration = 0
 EncounterService._cutsceneDepth = 0
+-- How many of those are a kill's beat with no cinematic (IsCutsceneActive).
+EncounterService._freeBeats = 0
 EncounterService._cutsceneMob = nil :: Model?
 -- The InvulnerabilityService windows the open cutscene holds: one per
 -- player character (opened by every _beginCutscene, all closed by the last
@@ -348,6 +416,76 @@ function EncounterService._findLobbyPadFloorY(_self: typeof(EncounterService), x
 	return result and result.Position.Y or nil
 end
 
+-- The pad's ring (see ENCOUNTER_LOBBY_RING_NAME): under `pad`, so it goes
+-- with it. `top` is the middle of the pad's top face.
+function EncounterService._dressLobbyPad(_self: typeof(EncounterService), pad: Instance, top: Vector3)
+	local assets = ReplicatedStorage:FindFirstChild("GameAssets")
+	local vfx = assets and assets:FindFirstChild("VFX")
+	local template = vfx and vfx:FindFirstChild(ENCOUNTER_LOBBY_RING_NAME)
+	if not template or not template:IsA("Model") then
+		return
+	end
+	local ring = template:Clone()
+	local glow = ring:FindFirstChild("Glow")
+	if not glow or not glow:IsA("BasePart") then
+		ring:Destroy()
+		return
+	end
+	local tint = ENCOUNTER_LOBBY_RING_COLOR
+	local radius = ENCOUNTER_LOBBY_PAD_RADIUS
+	ring:ScaleTo(ring:GetScale() * radius / (glow.Size.X / 2 * ENCOUNTER_LOBBY_RING_RIM_SHARE))
+	local particleColor = ColorSequence.new(Color3.new(1, 1, 1):Lerp(tint, ENCOUNTER_LOBBY_RING_PALE_TINT), tint)
+	for _, descendant in ring:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			descendant.Anchored = true
+			descendant.CanCollide = false
+			descendant.CanQuery = false
+			descendant.CanTouch = false
+		elseif descendant:IsA("Beam") then
+			descendant.Color = ColorSequence.new(tint)
+		elseif descendant:IsA("Decal") then
+			local boost = ENCOUNTER_LOBBY_RING_GLOW_BOOST
+			descendant.Color3 = Color3.new(tint.R * boost, tint.G * boost, tint.B * boost)
+		elseif descendant:IsA("ParticleEmitter") then
+			descendant.Color = particleColor
+			descendant.LightEmission = ENCOUNTER_LOBBY_RING_PARTICLE_LIGHT
+			-- Back up to the size they are round a Lobby pad (the ring's
+			-- scale shrank them with it), and a little over.
+			local sizes = {}
+			for _, keypoint in descendant.Size.Keypoints do
+				table.insert(
+					sizes,
+					NumberSequenceKeypoint.new(
+						keypoint.Time,
+						keypoint.Value * ENCOUNTER_LOBBY_RING_PARTICLE_SIZE,
+						keypoint.Envelope * ENCOUNTER_LOBBY_RING_PARTICLE_SIZE
+					)
+				)
+			end
+			descendant.Size = NumberSequence.new(sizes)
+			-- EMITTED BY EACH CLIENT, one at a time at a random point of
+			-- the rim and at random intervals, as the Lobby's rings are
+			-- (2026-12-27: twelve fixed points on a steady Rate read as a
+			-- row of evenly spaced jets). The emitter stays off; its
+			-- EmitRate is how many a second the whole rim gets.
+			descendant.Enabled = false
+			descendant.Rate = 0
+			local total = ENCOUNTER_LOBBY_RING_RATES[descendant.Name]
+			if total then
+				descendant:SetAttribute("EmitRate", total * (radius / ENCOUNTER_LOBBY_RING_RATE_RADIUS))
+			end
+		end
+	end
+	ring:SetAttribute("RimRadius", radius)
+	ring:AddTag(TagList.EncounterPadRing)
+	-- Its glow just over the pad's top.
+	ring:PivotTo(CFrame.new(top))
+	local lift = top.Y + ENCOUNTER_LOBBY_RING_LIFT - (glow.Position.Y + glow.Size.Y / 2)
+	ring:PivotTo(CFrame.new(top + Vector3.new(0, lift, 0)))
+	ring.ModelStreamingMode = Enum.ModelStreamingMode.Atomic
+	ring.Parent = pad
+end
+
 function EncounterService._createLobbyPad(self: typeof(EncounterService), gateCFrame: CFrame): (Instance, BasePart)
 	-- Gate convention in the project's prefabs: LookVector points *out* of the
 	-- arena (toward the player-approach side). The pad goes in the just-cleared
@@ -375,6 +513,11 @@ function EncounterService._createLobbyPad(self: typeof(EncounterService), gateCF
 		clone:PivotTo(CFrame.new(rawPosition.X, floorY + liftY, rawPosition.Z))
 
 		clone.Parent = workspace.IgnoreInstances.Map.DungeonRooms
+		local padBoxCFrame, padBoxSize = clone:GetBoundingBox()
+		self:_dressLobbyPad(
+			clone,
+			Vector3.new(rawPosition.X, padBoxCFrame.Position.Y + padBoxSize.Y / 2, rawPosition.Z)
+		)
 		return clone, clone.PrimaryPart :: BasePart
 	end
 
@@ -388,7 +531,7 @@ function EncounterService._createLobbyPad(self: typeof(EncounterService), gateCF
 		* CFrame.Angles(0, 0, math.rad(90))
 	pad.Material = Enum.Material.Neon
 	pad.Color = ENCOUNTER_LOBBY_PAD_COLOR
-	pad.Transparency = 0.35
+	pad.Transparency = ENCOUNTER_LOBBY_PAD_TRANSPARENCY
 	pad.Anchored = true
 	pad.CanCollide = false
 	pad.CanQuery = false
@@ -396,11 +539,12 @@ function EncounterService._createLobbyPad(self: typeof(EncounterService), gateCF
 
 	local light = Instance.new("PointLight")
 	light.Color = ENCOUNTER_LOBBY_PAD_COLOR
-	light.Brightness = 1.5
+	light.Brightness = ENCOUNTER_LOBBY_PAD_LIGHT
 	light.Range = ENCOUNTER_LOBBY_PAD_RADIUS * 2
 	light.Parent = pad
 
 	pad.Parent = workspace.IgnoreInstances.Map.DungeonRooms
+	self:_dressLobbyPad(pad, Vector3.new(rawPosition.X, floorY + ENCOUNTER_LOBBY_PAD_HEIGHT, rawPosition.Z))
 	return pad, pad
 end
 
@@ -483,7 +627,10 @@ end
 --[ Lobby lifecycle ]--
 
 -- Tears down the lobby state. Idempotent.
-function EncounterService._cleanupLobby(self: typeof(EncounterService))
+-- `keepSeconds`: the pad and its marker stay that long first (the fight's
+-- fade to black, 2026-12-27, the user's call: the pad vanished under the
+-- party the moment the countdown ended).
+function EncounterService._cleanupLobby(self: typeof(EncounterService), keepSeconds: number?)
 	local lobby = self._activeLobby
 	if not lobby then
 		return
@@ -491,11 +638,19 @@ function EncounterService._cleanupLobby(self: typeof(EncounterService))
 	if lobby.thread and coroutine.status(lobby.thread) ~= "dead" then
 		pcall(task.cancel, lobby.thread)
 	end
-	if lobby.padInstance and lobby.padInstance.Parent then
-		lobby.padInstance:Destroy()
+	local padInstance, marker = lobby.padInstance, lobby.marker
+	local function clear()
+		if padInstance and padInstance.Parent then
+			padInstance:Destroy()
+		end
+		if marker and marker.Parent then
+			marker:Destroy()
+		end
 	end
-	if lobby.marker and lobby.marker.Parent then
-		lobby.marker:Destroy()
+	if keepSeconds and keepSeconds > 0 then
+		task.delay(keepSeconds, clear)
+	else
+		clear()
 	end
 	self._activeLobby = nil
 	self._lobbyProperty:Set(nil)
@@ -519,7 +674,8 @@ function EncounterService._onLobbyExpired(self: typeof(EncounterService))
 		onPadPlayers = players
 	end
 
-	self:_cleanupLobby()
+	-- A fight fades to black first: the pad goes once the screen is dark.
+	self:_cleanupLobby(if kind == NEXT_DUNGEON_KIND then nil else ENCOUNTER_INTRO_FADE_DURATION + 0.1)
 
 	-- The crossroads (2026-12-14, extraction): no fight -- RunFlowService
 	-- extracts whoever is not going down and takes the rest to the next
@@ -621,6 +777,12 @@ function EncounterService._startLobby(
 				end
 
 				local now = workspace:GetServerTimeNow()
+				-- Held (the tutorial's pause cards, SetLobbyHeld): the clock
+				-- stands still, so the countdown starts on Continue.
+				if self._lobbyHeld then
+					lobby.startedAt += ENCOUNTER_LOBBY_TICK_INTERVAL
+					lobby.fastStartedAt = nil
+				end
 				local normalRemaining = math.max(0, timerDuration - (now - lobby.startedAt))
 
 				local onPad, totalAlive, onPadPlayers = self:_countPlayersOnLobbyPad(padReference)
@@ -684,8 +846,19 @@ end
 -- Runs the full cinematic (fade → teleport → walk → camera pan → reveal HP →
 -- camera back → controls released → waves start), then wires the defeat hook.
 -- Identical flow for Miniboss and Boss; only the mob name differs.
+-- Whether a cinematic holds the players now. Not the beat after a kill
+-- (ENCOUNTER_OUTRO_CUTSCENE false): its window only keeps the players
+-- from being hurt; they still move, fight and deal damage through it.
 function EncounterService.IsCutsceneActive(self: typeof(EncounterService)): boolean
-	return self._cutsceneDepth > 0
+	return self._cutsceneDepth > self._freeBeats
+end
+
+-- Whether a cinematic's camera is still ON the fallen boss: true through
+-- the kill's cutscene until its camera starts back to the player
+-- (2026-12-25, the user's call: bosses fade a little earlier. Miniboss
+-- waited for the whole cutscene, the 2 s pan back included).
+function EncounterService.IsCutsceneOnBoss(self: typeof(EncounterService)): boolean
+	return self:IsCutsceneActive() and not self._outroLeaving
 end
 
 -- Through InvulnerabilityService, never a direct attribute write: each
@@ -951,7 +1124,18 @@ function EncounterService._startFight(
 		if cameraTarget and IsometricCameraService then
 			IsometricCameraService.OnCameraTargetChanged:Fire(nil, cameraTarget, true)
 		end
-		task.wait(ENCOUNTER_INTRO_CAMERA_TWEEN_DURATION)
+		-- HIS ENTRANCE STARTS WITH THE PAN (2026-12-22): held on its first
+		-- frame since he spawned (MobBase, MobData introAnimation), it was
+		-- mostly over by the time the camera arrived. The hold below runs
+		-- long enough to see it out.
+		-- It starts ENCOUNTER_INTRO_CUE_DELAY into the pan (2026-12-22, the
+		-- user's call: at the pan's start it began before the camera got
+		-- there).
+		task.wait(ENCOUNTER_INTRO_CUE_DELAY)
+		local mobService = Blitz.OptionalService("MobService")
+		local introTrack = mobService and mobService:CueMobIntro(mob)
+		local introSeconds = if introTrack and introTrack.Length > 0 then introTrack.Length else 0
+		task.wait(math.max(ENCOUNTER_INTRO_CAMERA_TWEEN_DURATION - ENCOUNTER_INTRO_CUE_DELAY, 0))
 
 		-- HP-change stream. We attach now so any damage between attach and the
 		-- end of the cinematic still flows; the property is only Set later
@@ -1006,8 +1190,16 @@ function EncounterService._startFight(
 			self:_onMobDefeated(kind, room)
 		end)
 
-		-- Phase 6: hold on the mob for the dramatic beat.
-		task.wait(ENCOUNTER_INTRO_BOSS_HOLD_DURATION)
+		-- Phase 6: hold on the mob for the dramatic beat (through his whole
+		-- intro, when it outlasts the beat).
+		task.wait(
+			math.max(
+				ENCOUNTER_INTRO_BOSS_HOLD_DURATION,
+				introSeconds
+					- math.max(ENCOUNTER_INTRO_CAMERA_TWEEN_DURATION - ENCOUNTER_INTRO_CUE_DELAY, 0)
+					+ ENCOUNTER_INTRO_TAIL_SECONDS
+			)
+		)
 
 		-- Phase 7: camera back to the local player.
 		if IsometricCameraService then
@@ -1040,6 +1232,12 @@ function EncounterService._startFight(
 		-- Defensive: skip starting waves if the mob died during the cinematic.
 		if humanoid.Health > 0 then
 			MobSpawnService:StartMinibossWaves(room)
+			-- The fight is live: its small groups of enemies start their
+			-- clock (MobService.StartBossAdds, 2026-12-26).
+			local addsService = Blitz.OptionalService("MobService")
+			if addsService then
+				addsService:StartBossAdds(mob)
+			end
 		end
 	end)
 end
@@ -1069,6 +1267,21 @@ function EncounterService._playOutroCinematic(
 	local isLastRoom = self:_isLastRoomInSequence(room)
 
 	task.spawn(function()
+		if not ENCOUNTER_OUTRO_CUTSCENE then
+			-- No cinematic (see ENCOUNTER_OUTRO_CUTSCENE). The two outro
+			-- events still go out, for what hangs off them on the clients
+			-- (the mist lifts, his telegraphs clear, the companion's bark);
+			-- EncounterIntroController no longer locks anything on them.
+			self._freeBeats += 1
+			self:_beginCutscene(nil)
+			DungeonNetwork.EncounterOutroStart.FireAll()
+			GameClock.Wait(ENCOUNTER_OUTRO_BEAT_SECONDS)
+			DungeonNetwork.EncounterOutroEnd.FireAll()
+			self:_endCutscene()
+			self._freeBeats = math.max(self._freeBeats - 1, 0)
+			self:_dropEncounterRewards(kind, room, mob, isLastRoom)
+			return
+		end
 		-- Outro window: players are invulnerable until controls return (the
 		-- mob is dead; nothing to protect there).
 		self:_beginCutscene(nil)
@@ -1098,11 +1311,13 @@ function EncounterService._playOutroCinematic(
 		if IsometricCameraService then
 			IsometricCameraService.OnCameraTargetReset:Fire(nil, true)
 		end
+		self._outroLeaving = true
 		GameClock.Wait(ENCOUNTER_OUTRO_CAMERA_TWEEN_DURATION)
 
 		-- Release controls + lower the cinematic bars + close the window.
 		DungeonNetwork.EncounterOutroEnd.FireAll()
 		self:_endCutscene()
+		self._outroLeaving = false
 
 		-- Outro fully done → release the held rewards (coins + gear via the
 		-- mob, vending machine here) so they land as control returns.
@@ -1235,6 +1450,15 @@ function EncounterService._onMobDefeated(self: typeof(EncounterService), kind: E
 	end
 
 	local mob = self._activeEncounter and self._activeEncounter.mob
+	-- The kill's slash and title card on every client (2026-12-26,
+	-- EncounterIntroController). The name is the health bar's.
+	local shown = self._dataProperty:Get()
+	DungeonNetwork.EncounterDefeated.FireAll({
+		Name = if type(shown) == "table" and type(shown.name) == "string"
+			then shown.name
+			else (if mob then mob.Name else ""),
+		Mob = mob,
+	})
 	-- THE BEAT (2026-11-01): the killing blow slows the whole server, the
 	-- body falls in slow motion, time comes back, then the chest drops
 	-- (_dropEncounterRewards waits out the slow-down on the real clock).
@@ -1500,6 +1724,13 @@ function EncounterService.DebugStartEncounter(
 end
 
 -- True while a pre-fight lobby (or the next-dungeon vote) is running.
+-- Holds the lobby countdown where it stands (2026-12-23: the tutorial's
+-- pause cards; the boss room started under the card before).
+EncounterService._lobbyHeld = false
+function EncounterService.SetLobbyHeld(self: typeof(EncounterService), held: boolean)
+	self._lobbyHeld = held
+end
+
 function EncounterService.IsLobbyActive(self: typeof(EncounterService)): boolean
 	return self._activeLobby ~= nil
 end

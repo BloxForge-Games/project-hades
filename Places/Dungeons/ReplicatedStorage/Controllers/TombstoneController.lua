@@ -2,9 +2,12 @@
 --[[
      Module: TombstoneController.lua
      Description:
-     Client-side death-marker renderer. THE MARKER IS A SOUL WISP since
-     2026-12-03 (a gravestone before; the names here still say
-     "tombstone"): a small pale flame floating where the player fell, their
+     Client-side death-marker renderer. THE MARKER IS A GRAVE again since
+     2026-12-22 (the user's call): the Model named Grave under
+     GameAssets.Tombstones (a stylized headstone, Tripo), rising out of
+     the floor where the player fell, their name over it up close. The
+     soul wisp below (2026-12-03 to 2026-12-22) is drawn only if that
+     model is missing. THE WISP: a small pale flame floating where the player fell, their
      name over it and a thin thread running down into the floor (the Soul
      Broker's hold on it: the paid revive buys it back). ITS NAME SHOWS
      ONLY UP CLOSE: the label is clear until the local player comes within
@@ -52,6 +55,8 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TextChatService = game:GetService("TextChatService")
 local TweenService = game:GetService("TweenService")
 
 --[ Exports & Types & Defaults ]--
@@ -69,6 +74,16 @@ local TombstoneController = {
 -- GameAssets.Tombstones. A TextLabel named PlayerName anywhere in it gets
 -- the player's name.
 local WISP_PREFAB_NAME = "SoulWisp"
+
+-- THE GRAVE (GameAssets.Tombstones.Grave, a Model with a PrimaryPart at
+-- its base): it rises out of the floor this far over this long, turned a
+-- little at random so two never line up, its name this high over it.
+local GRAVE_PREFAB_NAME = "Grave"
+-- The old gravestone (to 2026-12-03), whose name tag the grave wears.
+local OLD_TOMBSTONE_NAME = "Default"
+local GRAVE_RISE_SECONDS = 0.9
+local GRAVE_YAW_JITTER_DEGREES = 12
+local GRAVE_NAME_CLEARANCE_STUDS = 1.2
 
 -- The placeholder wisp.
 local WISP_COLOR = Color3.fromRGB(150, 215, 255)
@@ -118,6 +133,28 @@ local function getGroundRaycastParams(excludeCharacter: Model?): RaycastParams
 	return params
 end
 
+-- The first solid, visible surface under `origin` (2026-12-22: the grave
+-- stood on the rooms' invisible PrimaryPart boxes, floating over the
+-- floor). See-through or non-colliding hits are stepped past.
+local GROUND_MAX_PASSES = 6
+local function castGround(origin: Vector3, depth: number, excludeCharacter: Model?): RaycastResult?
+	local params = getGroundRaycastParams(excludeCharacter)
+	local skipped: { Instance } = if excludeCharacter then { excludeCharacter } else {}
+	for _ = 1, GROUND_MAX_PASSES do
+		local hit = workspace:Raycast(origin, Vector3.new(0, -depth, 0), params)
+		if not hit then
+			return nil
+		end
+		local part = hit.Instance
+		if not part:IsA("BasePart") or (part.Transparency < 0.5 and part.CanCollide) then
+			return hit
+		end
+		table.insert(skipped, part)
+		params.FilterDescendantsInstances = skipped
+	end
+	return nil
+end
+
 --[ State ]--
 
 -- Per-userId local tombstone instance. Cleared when the player's
@@ -141,6 +178,80 @@ local function quiet(part: BasePart)
 	part.CanQuery = false
 	part.CanTouch = false
 	part.CastShadow = false
+end
+
+-- The grave at `floor`, sunk out of sight under it (the caller raises it),
+-- with a name tag over it; nil when there is no Grave model.
+local function buildGrave(displayName: string, floor: Vector3): (Model?, CFrame?)
+	local gameAssets = ReplicatedStorage:FindFirstChild("GameAssets")
+	local folder = gameAssets and gameAssets:FindFirstChild("Tombstones")
+	local prefab = folder and folder:FindFirstChild(GRAVE_PREFAB_NAME)
+	if not (prefab and prefab:IsA("Model")) then
+		return nil, nil
+	end
+	local grave = prefab:Clone()
+	for _, descendant in grave:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			quiet(descendant)
+		end
+	end
+	local _, size = grave:GetBoundingBox()
+	local yaw = math.rad((math.random() * 2 - 1) * GRAVE_YAW_JITTER_DEGREES)
+	-- Its pivot is its base and its inscribed face its front (the model is
+	-- authored that way), turned to this player's camera (its corner is
+	-- rolled per server and players turn it), give or take the jitter.
+	local facing = CFrame.new(floor)
+	local camera = workspace.CurrentCamera
+	if camera then
+		local toCamera = camera.CFrame.Position - floor
+		local flat = Vector3.new(toCamera.X, 0, toCamera.Z)
+		if flat.Magnitude > 0.01 then
+			facing = CFrame.lookAt(floor, floor + flat)
+		end
+	end
+	local rest = facing * CFrame.Angles(0, yaw, 0)
+	grave:PivotTo(rest - Vector3.new(0, size.Y, 0))
+
+	local anchorPart = grave.PrimaryPart or grave:FindFirstChildWhichIsA("BasePart", true)
+	-- THE OLD GRAVESTONE'S TAG (GameAssets.Tombstones.Default's NameTag:
+	-- "Gravestone", and "(name)" under it), the user's call, 2026-12-22.
+	local oldTombstone = folder and folder:FindFirstChild(OLD_TOMBSTONE_NAME)
+	local oldTag = oldTombstone and oldTombstone:FindFirstChild("NameTag", true)
+	if anchorPart and oldTag and oldTag:IsA("BillboardGui") then
+		local tag = oldTag:Clone()
+		tag.Adornee = anchorPart
+		local anchorHeight = (grave:GetPivot():Inverse() * anchorPart.CFrame).Position.Y
+		tag.StudsOffset = Vector3.zero
+		tag.StudsOffsetWorldSpace = Vector3.new(0, size.Y - anchorHeight + GRAVE_NAME_CLEARANCE_STUDS, 0)
+		local playerName = tag:FindFirstChild("PlayerName")
+		if playerName and playerName:IsA("TextLabel") then
+			playerName.Text = "(" .. displayName .. ")"
+		end
+		tag.Parent = grave
+	elseif anchorPart then
+		local tag = Instance.new("BillboardGui")
+		tag.Name = "NameTag"
+		tag.Size = UDim2.fromOffset(200, 28)
+		tag.MaxDistance = 150
+		tag.LightInfluence = 0
+		tag.Adornee = anchorPart
+		-- Over the top of the stone, wherever the anchor part sits in it.
+		local anchorHeight = (grave:GetPivot():Inverse() * anchorPart.CFrame).Position.Y
+		tag.StudsOffsetWorldSpace = Vector3.new(0, size.Y - anchorHeight + GRAVE_NAME_CLEARANCE_STUDS, 0)
+		local label = Instance.new("TextLabel")
+		label.Name = "PlayerName"
+		label.BackgroundTransparency = 1
+		label.Size = UDim2.fromScale(1, 1)
+		label.Font = Enum.Font.GothamBold
+		label.Text = displayName
+		label.TextColor3 = Color3.new(1, 1, 1)
+		label.TextSize = 16
+		label.TextTransparency = 1
+		label.TextStrokeTransparency = 1
+		label.Parent = tag
+		tag.Parent = grave
+	end
+	return grave, rest
 end
 
 -- The wisp at `floor`: the authored one, else the placeholder. Returns the
@@ -278,13 +389,17 @@ function TombstoneController._spawnTombstone(
 
 	-- Raycast down to find the ground, excluding the dying player's
 	-- character so we don't hit the ragdoll body.
-	local rayParams = getGroundRaycastParams(character)
-	local hit = workspace:Raycast(deathPosition, Vector3.new(0, -50, 0), rayParams)
+	local hit = castGround(deathPosition, 50, character)
 	local groundY = hit and hit.Position.Y or (deathPosition.Y - 3)
 	local floor = Vector3.new(deathPosition.X, groundY, deathPosition.Z)
 
 	local displayName = player.DisplayName ~= "" and player.DisplayName or player.Name
 
+	local graveMarker = self:_raiseGrave(displayName, floor, "Grave_" .. userId)
+	if graveMarker then
+		self._tombstones[userId] = graveMarker
+		return
+	end
 	local marker = Instance.new("Model")
 	marker.Name = "SoulWisp_" .. userId
 
@@ -315,10 +430,22 @@ function TombstoneController._spawnTombstone(
 		rise:Play()
 	end
 
-	-- Its name, only while the local player is near (see NAME_SHOW_STUDS).
+	self:_showNameNear(marker, floor)
+end
+
+-- Its name, only while the local player is near (see NAME_SHOW_STUDS).
+function TombstoneController._showNameNear(_self: typeof(TombstoneController), marker: Model, floor: Vector3)
+	-- Every line of its tag (the grave's: "Gravestone" and the name),
+	-- back to its own look when shown.
 	local labels: { TextLabel } = {}
+	local shownLook: { [TextLabel]: { text: number, stroke: number } } = {}
 	for _, descendant in marker:GetDescendants() do
-		if descendant:IsA("TextLabel") and descendant.Name == "PlayerName" then
+		if descendant:IsA("TextLabel") and descendant:FindFirstAncestorOfClass("BillboardGui") then
+			local authored = descendant.Name ~= "PlayerName" or descendant.TextTransparency < 1
+			shownLook[descendant] = {
+				text = if authored then descendant.TextTransparency else 0,
+				stroke = if authored then descendant.TextStrokeTransparency else NAME_STROKE_TRANSPARENCY,
+			}
 			descendant.TextTransparency = 1
 			descendant.TextStrokeTransparency = 1
 			table.insert(labels, descendant)
@@ -339,14 +466,74 @@ function TombstoneController._spawnTombstone(
 				if near ~= shown then
 					shown = near
 					for _, label in labels do
+						local look = shownLook[label]
 						TweenService:Create(label, fade, {
-							TextTransparency = if near then 0 else 1,
-							TextStrokeTransparency = if near then NAME_STROKE_TRANSPARENCY else 1,
+							TextTransparency = if near then look.text else 1,
+							TextStrokeTransparency = if near then look.stroke else 1,
 						}):Play()
 					end
 				end
 				task.wait(NAME_CHECK_SECONDS)
 			end
+		end)
+	end
+end
+
+-- A grave rising out of `floor`, named `markerName`, its name tag up
+-- close; nil when there is no Grave model (the caller draws the wisp).
+function TombstoneController._raiseGrave(
+	self: typeof(TombstoneController),
+	displayName: string,
+	floor: Vector3,
+	markerName: string
+): Model?
+	local grave, rest = buildGrave(displayName, floor)
+	if not (grave and rest) then
+		return nil
+	end
+	local marker = Instance.new("Model")
+	marker.Name = markerName
+	grave.Name = "Grave"
+	grave.Parent = marker
+	marker.Parent = getTombstoneContainer()
+	-- It rises out of the floor: each part tweened itself, as the old
+	-- gravestone was (2026-12-22: a CFrameValue moving the model's pivot
+	-- stuttered).
+	local rise = rest.Position - grave:GetPivot().Position
+	-- A plain Quad, no overshoot (2026-12-24, the user's call; Back before,
+	-- which carried the stone past its place and let it drop back).
+	local riseInfo = TweenInfo.new(GRAVE_RISE_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	for _, descendant in grave:GetDescendants() do
+		if descendant:IsA("BasePart") then
+			TweenService:Create(descendant, riseInfo, { CFrame = descendant.CFrame + rise }):Play()
+		end
+	end
+	self:_showNameNear(marker, floor)
+	return marker
+end
+
+-- STUDIO ONLY (2026-12-22, the user's call): "/grave" raises a grave
+-- PREVIEW_AHEAD_STUDS in front of the local player, as if they had died
+-- there. Only this client draws it, nothing happens to the character, and
+-- it sinks away after PREVIEW_SECONDS.
+local PREVIEW_AHEAD_STUDS = 8
+local PREVIEW_SECONDS = 20
+
+function TombstoneController._previewGrave(self: typeof(TombstoneController))
+	local player = Players.LocalPlayer
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not (root and root:IsA("BasePart")) then
+		return
+	end
+	local ahead = root.Position + root.CFrame.LookVector * PREVIEW_AHEAD_STUDS
+	local hit = castGround(ahead + Vector3.new(0, 4, 0), 50, character)
+	local floor = Vector3.new(ahead.X, if hit then hit.Position.Y else root.Position.Y - 3, ahead.Z)
+	local displayName = player.DisplayName ~= "" and player.DisplayName or player.Name
+	local marker = self:_raiseGrave(displayName, floor, "GravePreview")
+	if marker then
+		task.delay(PREVIEW_SECONDS, function()
+			marker:Destroy()
 		end)
 	end
 end
@@ -407,6 +594,15 @@ end
 --[ Lifecycle ]--
 
 function TombstoneController.Start(self: typeof(TombstoneController))
+	if RunService:IsStudio() then
+		local command = Instance.new("TextChatCommand")
+		command.Name = "GravePreviewCommand"
+		command.PrimaryAlias = "/grave"
+		command.Triggered:Connect(function()
+			self:_previewGrave()
+		end)
+		command.Parent = TextChatService
+	end
 	-- Single source of truth: observe DeathState changes and reconcile
 	-- the local tombstone set against it on every update.
 	--

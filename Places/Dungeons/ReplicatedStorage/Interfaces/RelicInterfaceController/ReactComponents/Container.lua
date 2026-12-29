@@ -168,8 +168,7 @@ local GEAR_SIZE_CAP = 1
 -- The card's text column: its left edge (name, rarity line, description
 -- and action bar all start here).
 local CARD_TEXT_LEFT = 0.2645
--- The action bar's width: two buttons for a relic, Drop alone for gear.
-local ACTION_BAR_WIDTH = 0.595079
+-- The action bar's width: it holds one button (see SetBonusFrame).
 local ACTION_BAR_GEAR_WIDTH = 0.3
 
 -- The first floor whose cap opens slot `slotIndex` on `ladder`
@@ -952,8 +951,13 @@ local function Container(props: any)
 					AnchorPoint = Vector2.new(0, 0.5),
 					BackgroundColor3 = Color3.fromRGB(45, 70, 90),
 					Position = UDim2.fromScale(CARD_TEXT_LEFT, 0.676),
-					-- Gear has Drop alone: the bar fits it, no empty half.
-					Size = UDim2.fromScale(if isGearCard then ACTION_BAR_GEAR_WIDTH else ACTION_BAR_WIDTH, 0.247),
+					-- ONE BUTTON AT MOST since 2026-12-27 (the user's call): a
+					-- relic shows nothing here ("Bound" and a masked "???"
+					-- before) until an event asks for a relic, and then only
+					-- that event's action (the Forge's Reforge, the Shrine's
+					-- Unbind). A Bag piece has its Drop. No button, no bar.
+					Size = UDim2.fromScale(ACTION_BAR_GEAR_WIDTH, 0.247),
+					Visible = (isGearCard and not selectedIsLocked) or (reforgeMode and selectedRelicName ~= nil),
 				}, {
 					UICorner = React.createElement("UICorner", {
 						CornerRadius = UDim.new(0.1, 0),
@@ -991,7 +995,9 @@ local function Container(props: any)
 							Enum.FontStyle.Normal
 						),
 						LayoutOrder = 1,
-						Size = UDim2.fromScale(if isGearCard then 0.95 else 0.46, 0.739654),
+						Size = UDim2.fromScale(0.95, 0.739654),
+						-- Gear only: a relic is never dropped.
+						Visible = isGearCard,
 						Text = if selectedIsLocked
 							then "???"
 							elseif selectedIsCursed then "Cursed"
@@ -1048,9 +1054,9 @@ local function Container(props: any)
 							Enum.FontStyle.Normal
 						),
 						LayoutOrder = 2,
-						Size = UDim2.fromScale(0.46, 0.739654),
-						-- Relics only: gear is not reforged.
-						Visible = gearItem == nil,
+						Size = UDim2.fromScale(0.95, 0.739654),
+						-- A relic, and only while an event's session asks for one.
+						Visible = gearItem == nil and reforgeMode,
 						Text = if reforgeMode then reforgeLabel else "???",
 						TextColor3 = if reforgeMode
 							then Color3.fromRGB(24, 60, 79)

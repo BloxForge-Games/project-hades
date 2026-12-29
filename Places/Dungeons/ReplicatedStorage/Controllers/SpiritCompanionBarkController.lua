@@ -47,6 +47,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 --[ Imports ]--
 
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local SpiritCompanionLines = require(ReplicatedStorage.Submodules.Core.Shared.Data.SpiritCompanionLines)
 local ChatBubbleController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.ChatBubbleController)
@@ -111,6 +112,9 @@ local function localCompanion(): Model?
 end
 
 -- Dead, in a cutscene or mid-conversation: she keeps quiet.
+-- Under this GameClock scale the game counts as frozen.
+local FROZEN_CLOCK_SCALE = 0.1
+
 local function mayTalk(): boolean
 	local character = Players.LocalPlayer.Character
 	if not character then
@@ -123,6 +127,11 @@ local function mayTalk(): boolean
 		return false
 	end
 	if character:GetAttribute(Attributes.TalkingToNPC) == true then
+		return false
+	end
+	-- Not while the game is frozen (the tutorial's lessons, 2026-12-25:
+	-- she talked on over the paused screen).
+	if GameClock.Scale() < FROZEN_CLOCK_SCALE then
 		return false
 	end
 	return true

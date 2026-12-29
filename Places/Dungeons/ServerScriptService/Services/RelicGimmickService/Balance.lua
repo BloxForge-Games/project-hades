@@ -1,8 +1,8 @@
 --!strict
 --[[
-	Module: RelicGimmickService/Neutral
+	Module: RelicGimmickService/Balance
 	Description:
-	Neutral's gimmick relics that ride the combat hooks:
+	Balance's gimmick relics that ride the combat hooks:
 	  Midnight Sword  MANA ON HIT: a melee swing that connects (once per
 	                  swing, 2026-12-08), or a gun shot that lands,
 	                  restores manaFraction (2%) of the owner's max Mana. Per hit EVENT, never per enemy: a cleave
@@ -54,7 +54,7 @@ local PAINTBALL_DELAY = 0.1
 -- (as far, slower; 2026-11-11).
 local PAINTBALL_SPEED_SCALE = 0.6
 
-local Neutral = {}
+local Balance = {}
 
 local volleyballShots: { [Player]: number } = {}
 -- Magenta Paintball Gun: gun shots since the last Paintball.
@@ -80,11 +80,11 @@ end
 -- latch did this before.)
 local meleeSwingHit: { [Player]: boolean } = {}
 
-function Neutral.onMeleeHit(player: Player, _model: Model, _damage: number)
+function Balance.onMeleeHit(player: Player, _model: Model, _damage: number)
 	meleeSwingHit[player] = true
 end
 
-function Neutral.onMeleeSwing(
+function Balance.onMeleeSwing(
 	player: Player,
 	_origin: Vector3,
 	_look: Vector3,
@@ -101,7 +101,7 @@ function Neutral.onMeleeSwing(
 end
 
 -- Once per gun shot that lands.
-function Neutral.onRangedHit(player: Player, _model: Model, _dealt: number, _wasCrit: boolean)
+function Balance.onRangedHit(player: Player, _model: Model, _dealt: number, _wasCrit: boolean)
 	restoreMana(player)
 end
 
@@ -134,7 +134,7 @@ local function paintballHit(player: Player, target: Model?, weaponName: string)
 	if not target or not humanoid or humanoid.Health <= 0 or target:GetAttribute(Attributes.Invulnerable) == true then
 		return
 	end
-	local damage = math.max(math.round(gunDamage(player, weaponName) * helpers.data(PAINTBALL, "shotShare", 0.75)), 1)
+	local damage = math.max(math.round(gunDamage(player, weaponName) * helpers.data(PAINTBALL, "shotShare", 0.5)), 1)
 	helpers.takeDamage(player, humanoid, damage, true, false, false)
 end
 
@@ -161,7 +161,7 @@ end
 
 -- Every gun shot, the moment it is fired: the Paintball's and the
 -- Volleyball's counts (the Nth fires its shot with it).
-function Neutral.onRangedFire(player: Player, origin: Vector3, direction: Vector3, weaponName: string)
+function Balance.onRangedFire(player: Player, origin: Vector3, direction: Vector3, weaponName: string)
 	countPaintball(player, origin, direction, weaponName)
 	if not helpers.owns(player, VOLLEYBALL) then
 		volleyballShots[player] = nil
@@ -181,17 +181,17 @@ function Neutral.onRangedFire(player: Player, origin: Vector3, direction: Vector
 end
 
 -- The gun was put away: the Volleyball's and Paintball's counts start over.
-function Neutral.onWeaponStowed(player: Player, lane: string)
+function Balance.onWeaponStowed(player: Player, lane: string)
 	if lane == "Ranged" then
 		volleyballShots[player] = nil
 		paintballShots[player] = nil
 	end
 end
 
-function Neutral.onPlayerRemoved(player: Player)
+function Balance.onPlayerRemoved(player: Player)
 	meleeSwingHit[player] = nil
 	volleyballShots[player] = nil
 	paintballShots[player] = nil
 end
 
-return Neutral
+return Balance

@@ -22,10 +22,10 @@
 	  3. Vocabulary         tree is an ElementTrees value, combo a RelicCombo
 	                        value, every `grants` entry a RelicTags value.
 	                        A C / C2 relic must belong to a tree with a
-	                        status+aura pair (never Neutral).
+	                        status+aura pair (never Balance).
 	  4. Pool shape         each element tree carries 2 Rare / 2 Epic /
 	                        1 Legendary LIVE relics (2026-10-31; `retired`
-	                        rows and duos are not counted); Neutral
+	                        rows and duos are not counted); Balance
 	                        carries the rest.
 	  5. Runtime text       runtimeDetailCallback runs, returns a
 	                        string, and leaves no unsubstituted %-holes.
@@ -182,7 +182,7 @@ function RelicAudit.Run(): (number, number)
 
 	-- 4) pool shape
 	for tree in ElementTreeData do
-		if tree ~= ElementTrees.Neutral then
+		if tree ~= ElementTrees.Balance then
 			local byRarity = treeCounts[tree] or {}
 			for rarity, expected in TREE_EXPECTED do
 				local got = byRarity[rarity] or 0

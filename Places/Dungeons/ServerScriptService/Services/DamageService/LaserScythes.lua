@@ -2,7 +2,7 @@
 --[[
 	Module: DamageService/LaserScythes.lua
 	Description:
-	The Laser Scythe twins (Neutral Epics), flat always-on sticks synced to
+	The Laser Scythe twins (Balance Epics), flat always-on sticks synced to
 	their cards (2026-10-28; they used to convert bonus Max Health / Mana
 	percentages, which paid nothing without HP or mana bonuses):
 

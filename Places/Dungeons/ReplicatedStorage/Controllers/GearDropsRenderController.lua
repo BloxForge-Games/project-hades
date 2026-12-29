@@ -57,6 +57,11 @@ local HIGHLIGHT_OUTLINE_COLOR = Color3.fromRGB(255, 255, 255)
 -- The floor dim, shared with the relic side (see PickupHoverStyle).
 local HOVER_DEBOUNCE_SECONDS = PickupHoverStyle.HoverDebounceSeconds
 
+-- How long after a dim is lifted its restore tween is given to finish
+-- (PickupHoverStyle.TweenInfo is 0.5 s; longer under the tutorial's slow
+-- clock) before the GearDrop look guard may correct the drop.
+local DIM_RESTORE_GRACE_SECONDS = 2
+
 -- Names — must match the controller / component conventions.
 local SCALE_VALUE_NAME = "GearScale"
 
@@ -100,6 +105,9 @@ local GearDropsRenderController = {
 	_dimCommitPending = false,
 	-- [drop model] = true while this controller holds it dimmed.
 	_dimApplied = setmetatable({}, WEAK_KEYS) :: any,
+	-- [drop model] = os.clock() until which its restore tween may still be
+	-- running (IsDimBusy).
+	_dimRestoreUntil = setmetatable({}, WEAK_KEYS) :: any,
 }
 
 --[ Private helpers ]--
@@ -179,6 +187,17 @@ function GearDropsRenderController._applyDropDim(
 			end
 		end,
 	})
+end
+
+-- True while this controller is driving `model`'s Transparency: dimmed,
+-- or still tweening back from a dim. The GearDrop component's look guard
+-- stands down for that long.
+function GearDropsRenderController.IsDimBusy(self: typeof(GearDropsRenderController), model: Instance): boolean
+	if self._dimApplied[model] == true then
+		return true
+	end
+	local busyUntil = self._dimRestoreUntil[model]
+	return busyUntil ~= nil and os.clock() < busyUntil
 end
 
 -- Re-applies the floor dim to ONE drop that was just revealed (the owner
@@ -261,6 +280,9 @@ function GearDropsRenderController._commitDim(self: typeof(GearDropsRenderContro
 		end
 		self:_applyDropDim(model, wanted)
 		self._dimApplied[model] = if wanted then true else nil
+		if not wanted then
+			self._dimRestoreUntil[model] = os.clock() + DIM_RESTORE_GRACE_SECONDS
+		end
 	end
 end
 

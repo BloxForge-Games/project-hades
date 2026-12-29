@@ -352,10 +352,10 @@ function RelicTriggerController._draw(_self: typeof(RelicTriggerController), cha
 	local seen: { [string]: boolean } = {}
 	for _, relicName in relics do
 		local row = RelicData[relicName]
-		local tree = (row and row.tree) or "Neutral"
+		local tree = (row and row.tree) or "Balance"
 		if not seen[tree] then
 			seen[tree] = true
-			table.insert(colors, RelicTriggerData.Colors[tree] or RelicTriggerData.Colors.Neutral)
+			table.insert(colors, RelicTriggerData.Colors[tree] or RelicTriggerData.Colors.Balance)
 		end
 	end
 	local glows: { BasePart } = {}
