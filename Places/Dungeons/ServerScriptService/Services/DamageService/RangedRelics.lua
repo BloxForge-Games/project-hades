@@ -5,7 +5,12 @@
 	The ranged relics' additive damage halves (2026-10-30), on gun shots
 	only:
 	  Red Hyperlaser Gun    (Blaze) +data.burningBonus against Burning enemies.
-	  Hyperlaser Gun        (Frost) +data.frostburstBonus while Frostburst.
+	  Murder Knife          (Venom, quiet, 2026-12-25) its callback's
+	                        multiplier against Poisoned enemies.
+	  Hyperlaser Gun        (Venom, quiet, 2026-12-25) its callback's
+	                        multiplier against an enemy further than
+	                        data.minDistance from the shooter. (Frost's
+	                        "+30% while Frostburst" before.)
 	Their status halves are StatusConditionService rangedOnly rows; the
 	gimmick ranged relics (War Rocks, Rubber Chicken Launcher, Toxic
 	Mortar) are RelicGimmickService/Ranged. Returns BONUS damage for the
@@ -16,7 +21,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local DamageService = require(script.Parent)
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
-local AuraNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.AuraNames)
 local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
 
@@ -33,7 +37,8 @@ return function(
 	snapshot: RelicSnapshot,
 	damage: number,
 	isGunShot: boolean,
-	statuses: DamageService.TargetStatuses
+	statuses: DamageService.TargetStatuses,
+	targetModel: Model?
 ): number
 	if not isGunShot then
 		return 0
@@ -42,10 +47,19 @@ return function(
 	if statuses.isBurning and DamageService.RelicCount(snapshot, RelicNames["Red Hyperlaser Gun"]) > 0 then
 		fraction += dataOf(RelicNames["Red Hyperlaser Gun"], "burningBonus", 0.20)
 	end
-	if DamageService.RelicCount(snapshot, RelicNames["Hyperlaser Gun"]) > 0 then
+	if statuses.isPoisoned and DamageService.RelicCount(snapshot, RelicNames["Murder Knife"]) > 0 then
+		fraction += (DamageService.RelicEffect(snapshot, RelicNames["Murder Knife"]) or 1) - 1
+	end
+	if targetModel and DamageService.RelicCount(snapshot, RelicNames["Hyperlaser Gun"]) > 0 then
 		local root = getRoot.fromPlayer(player)
-		if root and root:FindFirstChild(AuraNames.Frostburst) then
-			fraction += dataOf(RelicNames["Hyperlaser Gun"], "frostburstBonus", 0.30)
+		local targetRoot = getRoot(targetModel)
+		if
+			root
+			and targetRoot
+			and (targetRoot.Position - root.Position).Magnitude
+				> dataOf(RelicNames["Hyperlaser Gun"], "minDistance", 20)
+		then
+			fraction += (DamageService.RelicEffect(snapshot, RelicNames["Hyperlaser Gun"]) or 1) - 1
 		end
 	end
 	if fraction <= 0 then

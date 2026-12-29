@@ -78,6 +78,12 @@ type Offer = {
 	source: string,
 	expiresAt: number,
 	canSkip: boolean,
+	-- Its own time on screen, in place of OFFER_SECONDS (Offer's `seconds`).
+	seconds: number?,
+	-- Paused (the tutorial's relic lesson, 2026-12-23): the seconds that
+	-- were left, and the deadline's serial (a re-armed one supersedes).
+	pausedLeft: number?,
+	deadlineSerial: number?,
 }
 
 --[ Service ]--
@@ -135,9 +141,11 @@ end
 function RelicOfferService._deal(self: typeof(RelicOfferService), offer: Offer)
 	local player = offer.player
 	-- The first-run tutorial gives more time to read the cards.
-	local seconds = if workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true
-		then TutorialData.OFFER_SECONDS
-		else OFFER_SECONDS
+	-- An offer may carry its own time (`seconds`: the /artcards showcase).
+	local seconds = offer.seconds
+		or if workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true
+			then TutorialData.OFFER_SECONDS
+			else OFFER_SECONDS
 	offer.expiresAt = workspace:GetServerTimeNow() + seconds
 	-- A capped player may Skip (2026-11-24): they can also drop a relic
 	-- from the tray and pick, or wait for the deadline's Skip.
@@ -169,13 +177,48 @@ function RelicOfferService._deal(self: typeof(RelicOfferService), offer: Offer)
 		)
 	)
 
-	task.delay(seconds, function()
+	self:_armDeadline(offer)
+end
+
+-- The auto-pick at `offer.expiresAt`, unless the offer is resolved,
+-- paused or re-armed first.
+function RelicOfferService._armDeadline(self: typeof(RelicOfferService), offer: Offer)
+	local serial = (offer.deadlineSerial or 0) + 1
+	offer.deadlineSerial = serial
+	task.delay(math.max(offer.expiresAt - workspace:GetServerTimeNow(), 0), function()
 		-- Still the open offer? Anything else already resolved it.
-		if self._pending[player.UserId] ~= offer then
+		if self._pending[offer.player.UserId] ~= offer or offer.deadlineSerial ~= serial or offer.pausedLeft then
 			return
 		end
 		self:_autoPick(offer)
 	end)
+end
+
+-- THE TUTORIAL'S PAUSE (2026-12-23, the user's call): while its relic
+-- lesson is up, every open offer's clock stops (TutorialService, on its
+-- freeze); resumed, it runs on from the seconds that were left. The
+-- client stops its own countdown at the same moment
+-- (RelicOfferInterfaceController:SetTimerPaused).
+function RelicOfferService.PauseOffers(self: typeof(RelicOfferService))
+	local now = workspace:GetServerTimeNow()
+	for _, offer in self._pending do
+		if not offer.pausedLeft then
+			offer.pausedLeft = math.max(offer.expiresAt - now, 0)
+			offer.deadlineSerial = (offer.deadlineSerial or 0) + 1
+		end
+	end
+end
+
+function RelicOfferService.ResumeOffers(self: typeof(RelicOfferService))
+	local now = workspace:GetServerTimeNow()
+	for _, offer in self._pending do
+		local left = offer.pausedLeft
+		if left then
+			offer.pausedLeft = nil
+			offer.expiresAt = now + left
+			self:_armDeadline(offer)
+		end
+	end
 end
 
 -- The deadline: a random relic the player can still take, else a Skip.
@@ -327,7 +370,8 @@ function RelicOfferService.Offer(
 	self: typeof(RelicOfferService),
 	player: Player,
 	relicNames: { string },
-	source: string
+	source: string,
+	seconds: number?
 ): boolean
 	-- The public play-test has no relics (Constants.PLAYTEST_NO_RELICS): no
 	-- hand is ever dealt, whatever asks for one.
@@ -351,6 +395,7 @@ function RelicOfferService.Offer(
 		source = source,
 		expiresAt = 0,
 		canSkip = false,
+		seconds = seconds,
 	}
 	self._nextId += 1
 

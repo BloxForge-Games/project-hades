@@ -16,7 +16,9 @@
 	(the gear drop's event, routed per instance on the server). When the
 	server stamps Expired the block fades out and the server destroys it.
 
-	Everyone else never reveals it and never builds a prompt.
+	Everyone else never reveals it and never builds a prompt, unless it is
+	a PUBLIC drop (Attributes.PublicDrop, a death spill, 2026-12-21): then
+	every client shows it and builds the prompt.
 ]]
 
 --[ Roblox Services ]--
@@ -90,7 +92,7 @@ function EnchantmentScrollDrop:_buildPrompt(): ProximityPrompt
 	prompt.ActionText = "Pick Up"
 	prompt.ObjectText = if typeof(enchantment) == "string"
 		then EnchantmentScrollData.DisplayName(enchantment, if typeof(tier) == "number" then tier else nil)
-		else "Enchantment Scroll"
+		else "Enchant Book"
 	prompt.KeyboardKeyCode = PROMPT_KEY
 	prompt.HoldDuration = 0
 	prompt.RequiresLineOfSight = false
@@ -148,7 +150,9 @@ end
 
 function EnchantmentScrollDrop:Construct()
 	self._fading = false
-	self._isOwner = self.Instance:GetAttribute(Attributes.OwnerId) == Players.LocalPlayer.UserId
+	-- "Owner" here: may take it (its owner, or anyone for a public spill).
+	self._isOwner = self.Instance:GetAttribute(Attributes.PublicDrop) == true
+		or self.Instance:GetAttribute(Attributes.OwnerId) == Players.LocalPlayer.UserId
 	if not self._isOwner then
 		-- Someone else's: the server spawned it invisible and it stays so.
 		return

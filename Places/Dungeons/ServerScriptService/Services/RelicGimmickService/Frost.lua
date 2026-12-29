@@ -61,6 +61,7 @@ local relicTriggers = require(script.Parent.Lib.relicTriggers)
 local relicShots = require(script.Parent.Lib.relicShots)
 local azureGlyph = require(script.Parent.Lib.azureGlyph)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
+local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 
 local WYRM = RelicNames["Ice Dragon Slayer"]
 local FOWL = RelicNames["Icy Arctic Fowl"]
@@ -77,6 +78,14 @@ local STAFF = RelicNames["Korblox Mage Staff"]
 local AZURE = RelicNames["Staff of Azure Ever Ice"]
 -- Ice Nova on Arcane takedowns (2026-12-07).
 local SPELL_BOOK = RelicNames["Korblox Spell Book"]
+-- The quiet Frost relics (2026-12-25). Blizzard Wand: a Spell that hits a
+-- Chilled enemy refunds data.manaRefund of what the cast cost, once a
+-- cast. Ice Cream: a takedown of a Chilled enemy cuts the owner's
+-- remaining Spell cooldowns by data.cooldownCut. (A Spell hitting a
+-- Chilled Miniboss or Boss did too for a few hours on 2026-12-25; the
+-- user's call: too complicated, takedowns only.)
+local WAND = RelicNames["Blizzard Wand"]
+local ICE_CREAM = RelicNames["Ice Cream"]
 
 -- Frost Wyrm: where its orbs start in its caster's frame (about where
 -- the client's wyrm floats) and its reach.
@@ -114,12 +123,36 @@ local ARROW_SPEED = 90
 
 local Frost = {}
 
+-- Ice Cream: takes its cut off what is left of the owner's Spell cooldowns.
+local function cutCooldowns(player: Player)
+	local arcane: any = Blitz.OptionalService("ArcaneService")
+	if arcane then
+		arcane:CutCooldowns(player, helpers.data(ICE_CREAM, "cooldownCut", 0.15))
+	end
+end
+
+-- Gives `player` back `points` of Mana (Blizzard Wand), up to their max.
+local function restoreManaPoints(player: Player, points: number)
+	local arcane: any = Blitz.OptionalService("ArcaneService")
+	local data = arcane and arcane:GetPlayerArcaneData(player)
+	if not data or not data.maxMana or points <= 0 then
+		return
+	end
+	local after = math.min(data.mana + points, data.maxMana)
+	if after > data.mana then
+		arcane:SetPlayerArcaneData(player, after, data.maxMana)
+	end
+end
+
 type Wyrm = { expiresAt: number, nextBreath: number }
 local wyrms: { [Player]: Wyrm } = {}
 -- Frozen Blue Ice Crossbow: gun shots since the last arrow.
 local crossbowHits: { [Player]: number } = {}
 -- Mage Staff: [player][spell] = a field is still owed by that cast.
 local pendingFields: { [Player]: { [string]: boolean } } = {}
+-- Blizzard Wand: [player][spell] = the Mana that cast cost, until its
+-- refund is paid (or the spell is cast again).
+local wandCastCosts: { [Player]: { [string]: number } } = {}
 -- Icy Arctic Fowl: how many shards each player has sent (picks the next
 -- spawn offset, and names the shard to the clients).
 local fowlShardsSent: { [Player]: number } = {}
@@ -365,7 +398,12 @@ function Frost.onWeaponStowed(player: Player, lane: string)
 	end
 end
 
-function Frost.onSpellCast(player: Player, vfxName: string, _castCFrame: CFrame?)
+function Frost.onSpellCast(player: Player, vfxName: string, _castCFrame: CFrame?, manaPaid: number?)
+	if helpers.owns(player, WAND) then
+		local costs = wandCastCosts[player] or {}
+		wandCastCosts[player] = costs
+		costs[vfxName] = if manaPaid and manaPaid > 0 then manaPaid else nil
+	end
 	if helpers.owns(player, AZURE) then
 		local pending = pendingFields[player] or {}
 		pendingFields[player] = pending
@@ -434,6 +472,19 @@ end
 -- hit something. Until then it went on the first enemy hit (on `hitAt`
 -- since 2026-11-28, where it stood, so a killing hit still left one).
 function Frost.onSpellHit(player: Player, vfxName: string, model: Model, hitAt: Vector3?, impactAt: (Vector3 | false)?)
+	-- Blizzard Wand: this cast's first hit on a Chilled enemy pays the
+	-- refund; the cast owes nothing after it, however many it hits.
+	local costs = wandCastCosts[player]
+	local paid = costs and costs[vfxName]
+	if costs and paid then
+		if not helpers.owns(player, WAND) then
+			wandCastCosts[player] = nil
+		elseif helpers.statusService():IsStatusActive(model, StatusConditions.Chill) then
+			costs[vfxName] = nil
+			restoreManaPoints(player, paid * helpers.data(WAND, "manaRefund", 0.25))
+		end
+	end
+
 	local pending = pendingFields[player]
 	if not pending or not pending[vfxName] then
 		return
@@ -464,7 +515,11 @@ function Frost.onHeartbeat(now: number)
 			wyrms[player] = nil
 		elseif now >= wyrm.nextBreath then
 			wyrm.nextBreath = now + helpers.data(WYRM, "breathInterval", 1.5)
-			fireOrb(player, root)
+			-- It holds its breath while its owner is down or dead, or a
+			-- cutscene plays (2026-12-24, the user's call).
+			if not helpers.held(player) then
+				fireOrb(player, root)
+			end
 		end
 	end
 end
@@ -501,7 +556,11 @@ end
 -- novaRadius takes damagePerLevel x level (since 2026-12-08; relic-lane
 -- damage, not Arcane, so a Nova's kills never set off more Novas through
 -- it) and is Chilled, and the owner gets manaFraction of max Mana back.
-function Frost.onTakedown(player: Player, _model: Model, position: Vector3, lastHitKind: string?)
+function Frost.onTakedown(player: Player, fallen: Model, position: Vector3, lastHitKind: string?)
+	-- Ice Cream: any takedown of a Chilled enemy, whatever dealt it.
+	if helpers.owns(player, ICE_CREAM) and helpers.statusService():IsStatusActive(fallen, StatusConditions.Chill) then
+		cutCooldowns(player)
+	end
 	if lastHitKind ~= "Arcane" or not helpers.owns(player, SPELL_BOOK) then
 		return
 	end
@@ -523,6 +582,7 @@ function Frost.onPlayerRemoved(player: Player)
 	fowlShardReadyAt[player] = nil
 	fowlRecentShards[player] = nil
 	pendingFields[player] = nil
+	wandCastCosts[player] = nil
 	crossbowHits[player] = nil
 end
 

@@ -65,7 +65,6 @@ local handSeal = Instance.new("Animation")
 handSeal.AnimationId = HAND_SEAL_ID
 local WATER = Color3.fromRGB(70, 160, 255)
 local FOAM = Color3.fromRGB(210, 240, 255)
-local SPRAY_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 -- How high above the caster's root the dragon flies, and its swim: it
 -- rises BOB_STUDS above that line and comes back to it every BOB_LENGTH
 -- studs (2026-11-29: up and down only, and only ever UP from the line, so
@@ -105,11 +104,19 @@ local SWAY_LENGTH = 26
 local GROUND_CLEARANCE = 1
 local FLOOR_RAY_STUDS = 14
 local MARKER_NAME = "WaterDragonMarker"
--- The explosion: a ball of water that opens at this share of the blast's
--- reach and swells to all of it while it fades, with a burst of spray.
-local BLAST_START_SHARE = 0.3
+-- The explosion (see explode): its prefab under ASSET_FOLDER, the blast
+-- radius it was authored at (the player's spell), the burst of an emitter
+-- with no EmitCount of its own, and how far down it looks for the floor.
+-- Its light fades over BLAST_SECONDS. Drawn EXPLOSION_SIZE times the
+-- blast's own size (2026-12-22, the user's call: at 1 it was tiny), its
+-- particles let past the editor's 10 studs (EXPLOSION_MAX_PARTICLE_STUDS).
+local EXPLOSION_ASSET = "Explosion"
+local EXPLOSION_AUTHORED_RADIUS = 12.5
+local EXPLOSION_SIZE = 2.5
+local EXPLOSION_MAX_PARTICLE_STUDS = 60
+local EXPLOSION_DEFAULT_EMIT_COUNT = 1
+local EXPLOSION_GROUND_SNAP_STUDS = 12
 local BLAST_SECONDS = 0.35
-local BLAST_SPRAY_COUNT = 45
 -- The head model, its scale (1 = as authored, about 9 studs long), and its
 -- jaw: the angles are from the pose the mesh was modelled in (open), in
 -- degrees, negative towards shut.
@@ -266,9 +273,11 @@ export type Strip = {
 	cframe: CFrame,
 	length: number,
 	seconds: number,
-	water: Color3,
-	foam: Color3,
-	eye: Color3,
+	-- Its colours; none, the player spell's own (2026-12-22: the Runic
+	-- Executioner's went back to blue).
+	water: Color3?,
+	foam: Color3?,
+	eye: Color3?,
 	blastRadius: number,
 	-- The roar starts this long BEFORE the dragon appears (at the strip's
 	-- start, then on its head).
@@ -291,6 +300,9 @@ export type Strip = {
 	-- fades at once (2026-12-08: the Tidal Requiem, held for the whole
 	-- move, until it ends or he dies).
 	auraWhile: (() -> boolean)?,
+	-- The head and its wind trails drawn this many times their size (the
+	-- Runic Executioner's, 1.3 since 2026-12-25); none, 1.
+	scale: number?,
 }
 
 -- The side each player's last dragon started tipped to (1 or -1).
@@ -374,37 +386,52 @@ local function playJutsuSound(root: BasePart)
 	end
 end
 
--- The explosion at `at`, out to `radius`.
-local function explode(at: Vector3, radius: number, water: Color3, foam: Color3, volume: number)
-	local blast = sphere(radius * 2 * BLAST_START_SHARE, water, 0.25)
-	blast.CFrame = CFrame.new(at)
-	local core = sphere(radius * BLAST_START_SHARE, foam, 0.1)
-	core.CFrame = CFrame.new(at)
-	local burst = Instance.new("ParticleEmitter")
-	burst.Texture = SPRAY_TEXTURE
-	burst.Color = ColorSequence.new(foam)
-	burst.Size = NumberSequence.new(3, 7)
-	burst.Transparency = NumberSequence.new(0.2, 1)
-	burst.Lifetime = NumberRange.new(0.4, 0.8)
-	burst.Speed = NumberRange.new(radius * 1.2, radius * 2.4)
-	burst.Drag = 3
-	burst.SpreadAngle = Vector2.new(180, 180)
-	burst.Rate = 0
-	burst.Parent = core
+-- The explosion at `at`, out to `radius`: the artist's burst
+-- (GameAssets.VFX.WaterDragon.Explosion, 2026-12-22; a swelling ball of
+-- water and a puff of spray before), sized to the blast and set on the
+-- floor. `recolor` turns its blue to another hue, keeping each colour's
+-- own shade and its whites (the Runic Executioner's red dragons).
+local function recolorEmitters(clone: Instance, recolor: Color3)
+	local hue = recolor:ToHSV()
+	for _, descendant in clone:GetDescendants() do
+		if descendant:IsA("ParticleEmitter") then
+			local keypoints = {}
+			for _, keypoint in descendant.Color.Keypoints do
+				local _, saturation, value = keypoint.Value:ToHSV()
+				table.insert(
+					keypoints,
+					ColorSequenceKeypoint.new(keypoint.Time, Color3.fromHSV(hue, saturation, value))
+				)
+			end
+			descendant.Color = ColorSequence.new(keypoints)
+		end
+	end
+end
+
+local function explode(at: Vector3, radius: number, water: Color3, recolor: Color3?, volume: number)
+	emitVFXPart(ASSET_FOLDER .. "/" .. EXPLOSION_ASSET, CFrame.new(at), effectsFolder(), {
+		Scale = radius / EXPLOSION_AUTHORED_RADIUS * EXPLOSION_SIZE,
+		MaxParticleSize = EXPLOSION_MAX_PARTICLE_STUDS,
+		DefaultEmitCount = EXPLOSION_DEFAULT_EMIT_COUNT,
+		GroundSnapDistance = EXPLOSION_GROUND_SNAP_STUDS,
+		Prepare = if recolor
+			then function(clone: BasePart)
+				recolorEmitters(clone, recolor)
+			end
+			else nil,
+	})
 	local light = Instance.new("PointLight")
 	light.Color = water
 	light.Range = radius * 2
 	light.Brightness = 3
-	light.Parent = core
-	blast.Parent = effectsFolder()
-	core.Parent = effectsFolder()
-	burst:Emit(BLAST_SPRAY_COUNT)
-	local info = TweenInfo.new(BLAST_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-	TweenService:Create(blast, info, { Size = Vector3.one * radius * 2, Transparency = 1 }):Play()
-	TweenService:Create(core, info, { Size = Vector3.one * radius * 1.2, Transparency = 1 }):Play()
-	TweenService:Create(light, info, { Brightness = 0 }):Play()
-	GameClock.Debris(blast, BLAST_SECONDS + 0.1)
-	GameClock.Debris(core, 1.5)
+	local lightHolder = Instance.new("Attachment")
+	lightHolder.WorldPosition = at
+	light.Parent = lightHolder
+	lightHolder.Parent = workspace.Terrain
+	TweenService:Create(light, TweenInfo.new(BLAST_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Brightness = 0,
+	}):Play()
+	GameClock.Debris(lightHolder, BLAST_SECONDS + 0.1)
 	-- Its two sounds, on a holder of their own that outlives the blast.
 	local holder = Instance.new("Attachment")
 	holder.WorldPosition = at
@@ -507,7 +534,7 @@ local function ballHead(folder: Instance): Head
 	}
 end
 
-local function buildHead(folder: Instance): Head
+local function buildHead(folder: Instance, scale: number?): Head
 	local assets = ReplicatedStorage.GameAssets.VFX:FindFirstChild(ASSET_FOLDER)
 	local template = (assets and assets:FindFirstChild(HEAD_ASSET))
 		or ReplicatedStorage.GameAssets.VFX:FindFirstChild(HEAD_ASSET)
@@ -515,7 +542,7 @@ local function buildHead(folder: Instance): Head
 		return ballHead(folder)
 	end
 	local model = template:Clone()
-	model:ScaleTo(model:GetScale() * HEAD_SCALE)
+	model:ScaleTo(model:GetScale() * HEAD_SCALE * (scale or 1))
 	local headPart = model:FindFirstChild("Head")
 	local jaw = model:FindFirstChild("Jaw")
 	local hinge = headPart and headPart:FindFirstChild("JawHinge")
@@ -884,8 +911,9 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 		castBy(player, character, data)
 	end
 	local start: CFrame = if strip then strip.cframe elseif cframe then cframe else (root :: BasePart).CFrame
-	local water = if strip then strip.water else WATER
-	local foam = if strip then strip.foam else FOAM
+	local recolor = if strip then strip.water else nil
+	local water = recolor or WATER
+	local foam = (if strip then strip.foam else nil) or FOAM
 	-- A strip dragon does not rear up: it runs its strip flat, end to end.
 	local riseHeight = if strip then 0 else RISE_HEIGHT
 	local look = Vector3.new(start.LookVector.X, 0, start.LookVector.Z)
@@ -910,14 +938,15 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 
 	local folder = Instance.new("Folder")
 	folder.Name = "WaterDragon"
-	local head = buildHead(folder)
-	if strip then
+	local stripScale = (if strip then strip.scale else nil) or 1
+	local head = buildHead(folder, stripScale)
+	if strip and recolor then
 		-- Its own colours: the head's meshes, and the eye.
 		for _, descendant in folder:GetDescendants() do
 			if descendant:IsA("BasePart") then
-				descendant.Color = if descendant.Name == "Eye" then strip.eye else water
+				descendant.Color = if descendant.Name == "Eye" then strip.eye or water else water
 			elseif descendant:IsA("ParticleEmitter") or descendant:IsA("Beam") or descendant:IsA("Trail") then
-				(descendant :: any).Color = ColorSequence.new(strip.foam, water)
+				(descendant :: any).Color = ColorSequence.new(foam, water)
 			end
 		end
 	end
@@ -949,10 +978,12 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 		copy.Transparency = 1
 		for _, descendant in copy:GetDescendants() do
 			if descendant:IsA("Beam") then
-				if strip then
+				if recolor then
 					descendant.Color = ColorSequence.new(foam)
 				end
 				descendant.Brightness = TRAIL_BRIGHTNESS
+				descendant.Width0 *= stripScale
+				descendant.Width1 *= stripScale
 				descendant.Segments = math.min(math.ceil(descendant.Segments * TRAIL_LENGTH_SCALE), 1000)
 				table.insert(trailBeams, descendant)
 			end
@@ -991,7 +1022,7 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 		DefaultEmitCount = GROUND_EMIT_COUNT,
 		GroundSnapDistance = 10,
 		GroundLift = 0,
-		Tint = if strip then water else nil,
+		Tint = recolor,
 	})
 	-- A point on the dragon's path, by studs along it. Below 0 is the rise:
 	-- straight up behind the caster, from -RISE_HEIGHT (the flight
@@ -1129,7 +1160,7 @@ local function fly(player: Player, preload: boolean?, cframe: CFrame?, strip: St
 					origin + look * reach,
 					explosionRadius,
 					water,
-					foam,
+					recolor,
 					if strip then crowdVolume("burst", STRIP_SOUND_VOLUME) else SOUND_VOLUME
 				)
 				fadeBeams(trailBeams, TRAIL_FADE_SECONDS)

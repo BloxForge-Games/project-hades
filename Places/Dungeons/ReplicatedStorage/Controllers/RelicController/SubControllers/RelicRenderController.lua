@@ -258,7 +258,10 @@ function RelicRenderController._syncPlayerRelics(
 	end
 end
 
-function RelicRenderController._renderRelics(self: typeof(RelicRenderController), dt: number)
+function RelicRenderController._renderRelics(self: typeof(RelicRenderController), realDt: number)
+	-- Game time (2026-12-23, the user's call: the relics kept circling at
+	-- full speed through a slow-motion pause).
+	local dt = GameClock.Dt(realDt)
 	self._orbitClock += dt * 0.35
 
 	local visible = self:ComputeVisibility()

@@ -69,6 +69,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local PathfindingService = game:GetService("PathfindingService")
+local RunService = game:GetService("RunService")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 --[ Imports ]--
@@ -105,6 +106,32 @@ local BOSS_DESPAWN_TIMER = 30
 local DEFAULT_KNOCKBACK = 2.5
 local MODEL_LOAD_DURATION = 0.25
 local START_GRACE_DELAY = 1
+-- How long a boss's opener (MobData `openingAttack`) stays armed.
+local OPENING_ATTACK_SECONDS = 3
+-- The longest the fight waits on a boss's intro animation after its 10 s
+-- hold (MobData introAnimation; the Executioner's is 6 s).
+local INTRO_WAIT_MAX_SECONDS = 8
+-- A follow-up swing with its own animation turns onto its target over
+-- this long, out of its wind-up, never leaving less than the minimum.
+local FOLLOW_UP_TURN_SECONDS = 0.2
+local MIN_FOLLOW_UP_WIND_UP = 0.3
+-- The attack a mob threw last, in its next roll (_selectAttack).
+local MAX_REPEATS = 2
+local REPEAT_WEIGHT_SCALE = 0.6
+-- The longest a finishMoves mob waits for its move to play out.
+local FINISH_MOVES_MAX_SECONDS = 4
+-- _turnToTarget's announcement, drawn by MobController (same names there).
+local TURN_FROM_ATTRIBUTE = "MobTurnFromYaw"
+local TURN_TO_ATTRIBUTE = "MobTurnToYaw"
+local TURN_SECONDS_ATTRIBUTE = "MobTurnSeconds"
+local TURN_START_ATTRIBUTE = "MobTurnStart"
+-- LAYERED BLENDING (MobData finishMoves, the Runic Executioner,
+-- 2026-12-22; the weapons' way, MeleeWeapon): his idle loops under
+-- everything and is never stopped or restarted, his run fades in and out
+-- over it this fast, and his moves fade over both. Stopping the run and
+-- restarting the idle as a move faded in left the rig's weights short of
+-- whole for a few frames, and his bind pose (a T-pose) showed through.
+local LAYER_BLEND_SECONDS = 0.25
 local MINIBOSS_ATTRIBUTE = Attributes.IsMiniBoss
 local DEATH_SOUND_PITCH_MIN = 0.9
 local DEATH_SOUND_PITCH_MAX = 1.12
@@ -376,6 +403,15 @@ type Fields = {
 	-- The picked attack it threw last (not an automatic one): the next roll
 	-- leaves it out when anything else can be thrown (_selectAttack).
 	_lastAttack: AttackPoolEntry?,
+	-- THE OPENER (MobData `openingAttack`, 2026-12-26, the user's call: a
+	-- boss stood about 2 s after his intro before doing anything): the
+	-- attack he throws the moment the intro lets him go, whatever the
+	-- roll, the chase spell and its cooldown say. Dropped once thrown, or
+	-- at _openingUntil if the target never came into its range.
+	_openingAttack: AttackPoolEntry?,
+	_openingUntil: number,
+	-- How many times running it has thrown that one.
+	_lastAttackRuns: number,
 	-- A CHASE SPELL (MobData `chaseChance`, 2026-12-02): until this time the
 	-- mob throws nothing from range (no `minRange` attack) and walks its
 	-- target down instead. Rolled after each attack (_afterAttack).
@@ -492,6 +528,9 @@ function MobBase.new(model: Model): MobBase
 	self._attackIntent = nil
 	self._intentSince = 0
 	self._lastAttack = nil
+	self._lastAttackRuns = 0
+	self._openingAttack = nil
+	self._openingUntil = 0
 
 	self._attackGeneration = 0
 
@@ -629,13 +668,38 @@ function MobBase.Start(self: MobBase)
 		-- The intro holds the AI. When it lets go, open the fight facing
 		-- the nearest player rather than wherever the intro left the body.
 		task.wait(10)
-		if self._model.Parent and self:FindTarget() and self._currentTargetHRP then
-			local rootPosition = self._rootPart.Position
-			local targetPosition = self._currentTargetHRP.Position
-			local flatTarget = Vector3.new(targetPosition.X, rootPosition.Y, targetPosition.Z)
-			if (flatTarget - rootPosition).Magnitude > 0.05 then
-				self._rootPart.CFrame = CFrame.lookAt(rootPosition, flatTarget)
+		-- His entrance plays out first (2026-12-22): cued now if nothing
+		-- cued it (a mob spawned outside an encounter), then waited for,
+		-- with the encounter's cutscene (its camera holds through the
+		-- intro, EncounterService).
+		MobService:CueMobIntro(self._model)
+		local introDeadline = os.clock() + INTRO_WAIT_MAX_SECONDS
+		while
+			self._model.Parent
+			and os.clock() < introDeadline
+			and (
+				MobService:IsMobIntroPlaying(self._model)
+				or self._model:GetAttribute(Attributes.InvulnerableReason) == "Cutscene"
+			)
+		do
+			task.wait(0.1)
+		end
+		-- His opener (MobData `openingAttack`, an attack's animation): armed
+		-- now, thrown on the AI's first ticks. It turns him as it winds up,
+		-- so there is no turn first.
+		local opening = (self._data :: any).openingAttack
+		if opening then
+			for _, entry in self._attackPool do
+				if entry.entry and entry.entry.animation == opening then
+					self._openingAttack = entry
+					self._openingUntil = GameClock.Now() + OPENING_ATTACK_SECONDS
+					break
+				end
 			end
+		end
+		-- Turning as he would for an attack (MobData turnSeconds), else at once.
+		if not self._openingAttack and self._model.Parent and self:FindTarget() and self._currentTargetHRP then
+			self:_turnToTarget((self._data :: any).turnSeconds or 0)
 		end
 	end
 
@@ -722,9 +786,13 @@ function MobBase._setupAnimations(self: MobBase)
 	self._idleTrack:Play()
 	-- MobData `introAnimation` (2026-12-16): a boss's entrance, played as
 	-- he appears (the encounter intro holds his AI meanwhile).
+	-- HELD ON ITS FIRST FRAME (2026-12-22, the Runebark Executioner's
+	-- cleaver planted in the floor) until the encounter's camera reaches
+	-- him and cues it (EncounterService, MobService:CueMobIntro): played
+	-- from spawn, most of it was over before the camera got there.
 	local intro = (self._data :: any).introAnimation
 	if intro then
-		MobService:PlayMobMove(self._model, { animation = intro })
+		MobService:HoldMobIntro(self._model, intro)
 	end
 end
 
@@ -810,6 +878,11 @@ function MobBase._setupListeners(self: MobBase)
 		if (self._data :: any).flinch == false then
 			return
 		end
+		-- A layered mob (finishMoves) never flinches on the run (2026-12-22,
+		-- the user's call: the Executioner's played over his run).
+		if (self._data :: any).finishMoves == true and self._runTrack.IsPlaying then
+			return
+		end
 		self._damagedTrack:Play()
 	end))
 
@@ -820,14 +893,23 @@ function MobBase._setupListeners(self: MobBase)
 			return
 		end
 
+		local layered = (self._data :: any).finishMoves == true
 		if speed > 0 and self._walking then
 			self._walking = false
-			self:_stopNonAttackTracks()
-			self._runTrack:Play()
+			if layered then
+				self:_setRunLayer(true)
+			else
+				self:_stopNonAttackTracks()
+				self._runTrack:Play()
+			end
 		elseif speed < 1 and not self._walking then
 			self._walking = true
-			self:_stopNonAttackTracks()
-			self._idleTrack:Play()
+			if layered then
+				self:_setRunLayer(false)
+			else
+				self:_stopNonAttackTracks()
+				self._idleTrack:Play()
+			end
 		end
 	end))
 
@@ -839,6 +921,30 @@ function MobBase._setupListeners(self: MobBase)
 	self._janitor:Add(self._humanoid.Died:Connect(function()
 		self:OnDeath()
 	end))
+end
+
+-- The idle under everything (LAYER_BLEND_SECONDS): started if it is not
+-- playing, never restarted.
+function MobBase._holdIdleLayer(self: MobBase)
+	if not self._idleTrack.IsPlaying then
+		self._idleTrack:Play(0)
+	end
+end
+
+-- The run over the idle, faded in or out (LAYER_BLEND_SECONDS).
+function MobBase._setRunLayer(self: MobBase, on: boolean)
+	self:_holdIdleLayer()
+	if on then
+		-- No flinch on the run (2026-12-22): one he took standing ends here.
+		if self._damagedTrack.IsPlaying then
+			self._damagedTrack:Stop(LAYER_BLEND_SECONDS)
+		end
+		if not self._runTrack.IsPlaying then
+			self._runTrack:Play(LAYER_BLEND_SECONDS)
+		end
+	elseif self._runTrack.IsPlaying then
+		self._runTrack:Stop(LAYER_BLEND_SECONDS)
+	end
 end
 
 function MobBase._stopNonAttackTracks(self: MobBase)
@@ -1179,8 +1285,29 @@ end
 
 --[ State transitions ]--
 
-function MobBase._enterRoaming(self: MobBase)
+-- `noTarget`: no one left to fight (everyone down or dead). A boss or
+-- miniboss then stands where he is (2026-12-22, the user's call: one
+-- wandering his empty arena looked odd); a grunt roams.
+function MobBase._enterRoaming(self: MobBase, noTarget: boolean?)
 	self._state = STATE_ROAMING
+	-- After his attack: the one he hit may be the last one standing.
+	local targetHRP0 = self._currentTargetHRP
+	local targetHumanoid = targetHRP0 and targetHRP0.Parent and targetHRP0.Parent:FindFirstChildOfClass("Humanoid")
+	if not targetHumanoid or targetHumanoid.Health <= 0 then
+		noTarget = true
+	end
+	if
+		noTarget
+		and (
+			self._model:GetAttribute(Attributes.IsBoss) == true
+			or self._model:GetAttribute(Attributes.IsMiniBoss) == true
+		)
+	then
+		self._stateEndTime = GameClock.Now() + ROAM_DURATION_MIN
+		self._chosenAttack = nil
+		self._humanoid:MoveTo(self._rootPart.Position)
+		return
+	end
 	-- Roam pace = default/3, through the status pipe (Jailed→0 handled
 	-- inside the resync; Chill keeps its bite while roaming).
 	self:_setBaseWalkSpeed(self._defaultWalkSpeed / 2)
@@ -1278,6 +1405,18 @@ end
 -- pick for the whole chase.
 function MobBase._selectAttack(self: MobBase, distance: number): AttackPoolEntry?
 	local now = GameClock.Now()
+	-- The opener goes first, past every rule but its own range.
+	local opener = self._openingAttack
+	if opener then
+		if now > self._openingUntil then
+			self._openingAttack = nil
+		elseif distance <= opener.attackRange then
+			self._openingAttack = nil
+			self._attackIntent = opener
+			self._intentSince = now
+			return opener
+		end
+	end
 	local chasing = now < self._chaseUntil
 	local intent = self._attackIntent
 	-- A PICK IT CANNOT LAND IS DROPPED (2026-12-02). A committed pick was
@@ -1308,17 +1447,26 @@ function MobBase._selectAttack(self: MobBase, distance: number): AttackPoolEntry
 		self._attackIntent = nil
 		return self._plainAttack
 	end
-	-- NOT THE SAME MOVE TWICE RUNNING (2026-12-03: a player standing close
-	-- got the melee again and again, its weight being the highest of what
-	-- could be thrown there). The attack thrown last is left out of the
-	-- roll whenever something else can be thrown; with nothing else, it
-	-- goes again.
+	-- NOT THE SAME MOVE AGAIN AND AGAIN (2026-12-03: a player standing
+	-- close got the melee over and over, its weight being the highest of
+	-- what could be thrown there). The attack thrown last was left out of
+	-- the roll whenever something else could be thrown, which made a mob
+	-- with two moves ALTERNATE them (2026-12-25, the user's call: the
+	-- Executioner could be read). Now it may go a second time, at
+	-- REPEAT_WEIGHT_SCALE of its odds, and is left out only after
+	-- MAX_REPEATS running; with nothing else to throw, it goes again.
 	local last = self._lastAttack
+	local repeatWeight = -1
 	if last and #candidates > 1 then
 		for index, entry in candidates do
 			if entry == last then
-				table.remove(candidates, index)
-				totalWeight -= entry.weight
+				if self._lastAttackRuns >= MAX_REPEATS then
+					table.remove(candidates, index)
+					totalWeight -= entry.weight
+				else
+					repeatWeight = entry.weight * REPEAT_WEIGHT_SCALE
+					totalWeight += repeatWeight - entry.weight
+				end
 				break
 			end
 		end
@@ -1326,7 +1474,7 @@ function MobBase._selectAttack(self: MobBase, distance: number): AttackPoolEntry
 
 	local roll = math.random() * totalWeight
 	for _, entry in candidates do
-		roll -= entry.weight
+		roll -= if entry == last and repeatWeight >= 0 then repeatWeight else entry.weight
 		if roll <= 0 then
 			self._attackIntent = entry
 			self._intentSince = now
@@ -1346,7 +1494,7 @@ function MobBase._chaseStep(self: MobBase)
 	end
 	if not self._currentTarget or not self._currentTargetHRP or not self._currentTargetHRP.Parent then
 		-- Target lost. Fall back to Roaming.
-		self:_enterRoaming()
+		self:_enterRoaming(true)
 		return
 	end
 
@@ -1368,7 +1516,8 @@ function MobBase._chaseStep(self: MobBase)
 		end
 	end
 
-	if self._chosenAttack then
+	-- /noattacks (see _runAttack): he keeps running at the target instead.
+	if self._chosenAttack and workspace:GetAttribute("DebugMobsNoAttacks") ~= true then
 		if distance <= self._chosenAttack.attackRange then
 			local entry = self._chosenAttack.entry
 			local needsLOS = entry and entry.requiresLineOfSight
@@ -1396,6 +1545,11 @@ function MobBase._runAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 	if self._state == STATE_ATTACKING then
 		return -- re-entry guard
 	end
+	-- /noattacks (Studio debug, ChatCommandsService): no attack at all, so
+	-- the mob only chases (2026-12-22, to watch a run animation).
+	if workspace:GetAttribute("DebugMobsNoAttacks") == true then
+		return
+	end
 	self._state = STATE_ATTACKING
 	-- A cooldown attack starts its clock the moment it fires, and the next
 	-- attack is a fresh roll (_selectAttack).
@@ -1405,6 +1559,7 @@ function MobBase._runAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 	self._attackIntent = nil
 	self._intentSince = 0
 	if not chosenAttack.autoEvery and not chosenAttack.autoAtHealth then
+		self._lastAttackRuns = if self._lastAttack == chosenAttack then self._lastAttackRuns + 1 else 1
 		self._lastAttack = chosenAttack
 	end
 
@@ -1421,18 +1576,34 @@ function MobBase._runAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 		-- every change while MobIsAttacking is set, so a run track left
 		-- playing would loop under the whole attack (legs walking through a
 		-- swing, or after the Mist Ambush's teleport).
-		self:_stopNonAttackTracks()
+		-- MobData finishMoves (the Runic Executioner, 2026-12-22): his run
+		-- fades out over his idle, which carries on under the attack, so
+		-- his turn and the gaps a move blends through never drop to his
+		-- bind pose (LAYER_BLEND_SECONDS).
+		if (self._data :: any).finishMoves then
+			self:_setRunLayer(false)
+		else
+			self:_stopNonAttackTracks()
+		end
 
 		self._model:SetAttribute("MobHighlightAttackActive", true)
 
-		local targetHRP = self._currentTargetHRP
-		if targetHRP and targetHRP.Parent then
-			local root = self._rootPart
-			local targetPos = targetHRP.Position
-			local flatTarget = Vector3.new(targetPos.X, root.Position.Y, targetPos.Z)
-			if (flatTarget - root.Position).Magnitude > 0.05 then
-				root.CFrame = CFrame.lookAt(root.Position, flatTarget)
-			end
+		-- Face the target: at once, or (MobData turnSeconds, the Runic
+		-- Executioner, 2026-12-22: he snapped round) turning over that long.
+		-- A move marked `turnWhileWindingUp` (his Cleave) winds up AS he
+		-- turns (later that day, the user's call: turning first held it back
+		-- by the turn, after his flash); any other turns first, as a move
+		-- aimed by his facing as it starts (his Water Dragon) must.
+		local turnSeconds = (self._data :: any).turnSeconds or 0
+		local entry = chosenAttack.entry
+		if turnSeconds > 0 and entry and entry.turnWhileWindingUp then
+			-- On the server he faces the target AT ONCE, so the swing's
+			-- hitbox (placed off his facing as the move starts) is aimed
+			-- where he ends up; every client still draws the eased turn
+			-- (2026-12-22: turning underneath left the hitbox behind).
+			self:_turnToTarget(turnSeconds, true)
+		else
+			self:_turnToTarget(turnSeconds)
 		end
 
 		-- Dispatch on attack kind. Each path handles its own timing.
@@ -1453,7 +1624,11 @@ function MobBase._runAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 		-- Settle into idle under whatever swing is still finishing (attack
 		-- tracks play over it), and leave the locomotion state at "standing"
 		-- so the next movement starts the run again.
-		self._idleTrack:Play()
+		if (self._data :: any).finishMoves then
+			self:_holdIdleLayer()
+		else
+			self._idleTrack:Play()
+		end
 		self._walking = true
 
 		self._model:SetAttribute("MobHighlightAttackActive", false)
@@ -1462,6 +1637,17 @@ function MobBase._runAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 		-- (_buildAttackPool / _addAttacks). `or 0` keeps an attack that omits it at
 		-- "next frame" instead of erroring on task.wait(nil).
 		GameClock.Wait(chosenAttack.recoveryDuration or 0)
+		-- MobData finishMoves (the Runic Executioner, 2026-12-22): his move
+		-- plays out to its end before he runs or swings again.
+		if (self._data :: any).finishMoves then
+			MobService:WaitForMobMoves(self._model, FINISH_MOVES_MAX_SECONDS)
+			-- And counts a cooldown from there (2026-12-22): his Water Dragon
+			-- took about as long as its 4 s cooldown, so it was ready again
+			-- the moment it ended and he never walked in.
+			if chosenAttack.cooldown then
+				chosenAttack.readyAt = GameClock.Now() + chosenAttack.cooldown
+			end
+		end
 
 		if self._attackGeneration ~= generation then
 			return
@@ -1490,17 +1676,62 @@ function MobBase._runGenericAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 	-- strike n plays swing n (round the list) from its `from`, paced so its
 	-- `hit` lands as that strike's wind-up ends; it fades at its `to`.
 	local swings = entry.animationSwings
+	local function swingFor(strike: number): any
+		if swings and #swings > 0 then
+			return swings[(strike - 1) % #swings + 1]
+		end
+		return nil
+	end
+	-- A swing's own `windUp` (2026-12-22, the Executioner's faster sweeps
+	-- and slow slam), else the attack's.
+	local function windUpFor(strike: number): number
+		local swing = swingFor(strike)
+		if swing and swing.windUp then
+			return swing.windUp
+		end
+		return if strike > 1 then (entry.followUpWindUpDuration or entry.windUpDuration) else entry.windUpDuration
+	end
+	-- The attack as this strike plays it: a swing's `attack` fields laid
+	-- over it (2026-12-22: the slam's circle and damage).
+	local function strikeAttack(strike: number): any
+		local swing = swingFor(strike)
+		local overrides = swing and swing.attack
+		if not overrides then
+			return entry
+		end
+		local merged = table.clone(entry)
+		for key, value in overrides do
+			merged[key] = value
+		end
+		return merged
+	end
 	local function playSwing(strike: number)
-		if swings and #swings > 0 and entry.animation then
-			local swing = swings[(strike - 1) % #swings + 1]
-			local windUp = if strike > 1
-				then (entry.followUpWindUpDuration or entry.windUpDuration)
-				else entry.windUpDuration
+		local swing = swingFor(strike)
+		if swing and entry.animation then
+			-- A swing's `hold` (2026-12-22, the Executioner's slam): the
+			-- clip creeps to `hold.at` over `hold.seconds` first, the last
+			-- swing's end held, and its wind-up (which counts the hold) runs on.
+			local beats = { { at = swing.hit, seconds = windUpFor(strike) } }
+			if swing.hold then
+				table.insert(beats, 1, { at = swing.hold.at, seconds = swing.hold.seconds })
+			end
+			-- A swing's `pace` (2026-12-23, the Executioner's Cleave): its
+			-- own beats, { clip time, seconds } every 1/30 s, so its speed
+			-- follows a real swing's rather than one rate to the hit. Timed
+			-- to its windUp, so stretched with it if the wind-up differs.
+			if swing.pace then
+				local stretch = if swing.windUp and swing.windUp > 0 then windUpFor(strike) / swing.windUp else 1
+				beats = {}
+				for _, point in swing.pace do
+					table.insert(beats, { at = point[1], seconds = point[2] * stretch })
+				end
+			end
 			MobService:PlayMobMove(self._model, {
 				animation = entry.animation,
 				from = swing.from,
-				beats = { { at = swing.hit, seconds = windUp } },
+				beats = beats,
 				stopAt = swing.to,
+				continuing = strike > 1,
 			})
 		elseif animTrack then
 			animTrack:Play()
@@ -1527,6 +1758,8 @@ function MobBase._runGenericAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 	if entry.strikesMin then
 		strikes = math.random(math.clamp(math.floor(entry.strikesMin), 1, strikes), strikes)
 	end
+	-- Seconds of this strike's wind-up spent turning (taken off it).
+	local turnSeconds = 0
 	for strike = 1, strikes do
 		if strike > 1 then
 			if
@@ -1536,15 +1769,33 @@ function MobBase._runGenericAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 			then
 				return
 			end
-			local targetHRP = self._currentTargetHRP
-			if targetHRP and targetHRP.Parent then
-				local rootPosition = self._rootPart.Position
-				local flatTarget = Vector3.new(targetHRP.Position.X, rootPosition.Y, targetHRP.Position.Z)
-				if (flatTarget - rootPosition).Magnitude > 0.05 then
-					self._rootPart.CFrame = CFrame.lookAt(rootPosition, flatTarget)
-				end
-			end
 			playSwing(strike)
+			-- A swing that has its own animation TURNS onto the target over
+			-- FOLLOW_UP_TURN_SECONDS as it winds up (2026-12-22: the snap
+			-- between the Executioner's sweeps looked off), out of its
+			-- wind-up, so its telegraph is laid where he ends up facing.
+			local swing = swingFor(strike)
+			if swing then
+				-- The swing's own `turnSeconds` first (2026-12-25: the
+				-- Executioner's second sweep comes round faster than his
+				-- slam), then the mob's, then the default.
+				local seconds = swing.turnSeconds or (self._data :: any).followUpTurnSeconds or FOLLOW_UP_TURN_SECONDS
+				if entry.turnWhileWindingUp then
+					-- As the move's first swing (2026-12-25, the user's call:
+					-- the turn between his sweeps should be longer and
+					-- smoother, and the hitbox may be laid at once): on the
+					-- server he faces the target AT ONCE, so the telegraph is
+					-- where he will end up facing from the swing's start,
+					-- while every client eases him round over `seconds`.
+					-- Nothing comes off the wind-up.
+					self:_turnToTarget(seconds, true)
+				else
+					local turned = self:_turnToTarget(seconds)
+					turnSeconds = if turned then seconds else 0
+				end
+			else
+				self:_turnToTarget(0)
+			end
 		end
 		-- MobData `onStrike(mob, entry, strike)`: something else goes off on
 		-- the same tell (the Runic Puppets' echo of the Thread Lash).
@@ -1553,11 +1804,63 @@ function MobBase._runGenericAttack(self: MobBase, chosenAttack: AttackPoolEntry)
 		end
 		MobService:ExecuteMobAttack(
 			self._model,
-			entry,
-			if strike > 1 then entry.followUpWindUpDuration else nil,
+			strikeAttack(strike),
+			math.max(windUpFor(strike) - turnSeconds, MIN_FOLLOW_UP_WIND_UP),
 			strike
 		)
+		turnSeconds = 0
 	end
+end
+
+-- Faces the current target, flat: at once (`seconds` 0) or turning over
+-- `seconds`. Whether there was a turn to make.
+function MobBase._turnToTarget(self: MobBase, seconds: number, snapOnServer: boolean?): boolean
+	local targetHRP = self._currentTargetHRP
+	if not targetHRP or not targetHRP.Parent then
+		return false
+	end
+	local root = self._rootPart
+	local rootPosition = root.Position
+	local flatTarget = Vector3.new(targetHRP.Position.X, rootPosition.Y, targetHRP.Position.Z)
+	if (flatTarget - rootPosition).Magnitude <= 0.05 then
+		return false
+	end
+	local goal = CFrame.lookAt(rootPosition, flatTarget).Rotation
+	if seconds <= 0 then
+		root.CFrame = goal + rootPosition
+		return true
+	end
+	local from = root.CFrame.Rotation
+	-- DRAWN BY EVERY CLIENT (2026-12-22): the server's rotation reaches
+	-- the clients a few times a second, so a turn written here frame by
+	-- frame showed as a judder (and through an AlignOrientation, as snaps).
+	-- The turn is announced on the mob (MobTurn* attributes, MobTurnStart
+	-- last, on the shared clock) and MobController eases the body round
+	-- every render frame; the server turns the same way underneath, for
+	-- the hitboxes that read his facing.
+	local _, fromYaw = from:ToOrientation()
+	local _, goalYaw = goal:ToOrientation()
+	local model = self._model
+	model:SetAttribute(TURN_FROM_ATTRIBUTE, fromYaw)
+	model:SetAttribute(TURN_TO_ATTRIBUTE, goalYaw)
+	model:SetAttribute(TURN_SECONDS_ATTRIBUTE, seconds)
+	model:SetAttribute(TURN_START_ATTRIBUTE, GameClock.Now())
+	if snapOnServer then
+		root.CFrame = goal + root.Position
+		return true
+	end
+	local started = os.clock()
+	while self._humanoid.Health > 0 and model.Parent do
+		local alpha = math.min((os.clock() - started) / seconds, 1)
+		-- Eased in and out, so it neither jerks off nor snaps on.
+		local eased = alpha * alpha * (3 - 2 * alpha)
+		root.CFrame = from:Lerp(goal, eased) + root.Position
+		if alpha >= 1 then
+			break
+		end
+		RunService.Heartbeat:Wait()
+	end
+	return true
 end
 
 function MobBase._runRangedSwing(self: MobBase, entry)
@@ -1694,15 +1997,20 @@ function MobBase._tryAutoAttack(self: MobBase): boolean
 	return false
 end
 
-function MobBase._afterAttack(self: MobBase)
-	-- Sometimes it does not throw another move at once but comes after its
-	-- target for a while (MobData chaseChance / chaseSeconds).
+-- Sometimes it does not throw another move at once but comes after its
+-- target for a while (MobData chaseChance / chaseSeconds), throwing
+-- nothing from range meanwhile. Rolled after each attack.
+function MobBase._rollChase(self: MobBase)
 	local data = self._data :: any
 	local chance = data.chaseChance
 	if chance and math.random() < chance then
 		local seconds = data.chaseSeconds or { 2, 3 }
 		self._chaseUntil = GameClock.Now() + seconds[1] + math.random() * (seconds[2] - seconds[1])
 	end
+end
+
+function MobBase._afterAttack(self: MobBase)
+	self:_rollChase()
 	self:_enterRoaming()
 end
 
@@ -1713,8 +2021,17 @@ function MobBase._interruptAttack(self: MobBase)
 	self._model:SetAttribute(Attributes.MobIsAttacking, false)
 	self._model:SetAttribute(Attributes.SuperArmor, false)
 	self._humanoid.AutoRotate = true
+	-- A boss that finishes his moves (MobData finishMoves) keeps his idle
+	-- under whatever comes next (his death), so he never shows his bind
+	-- pose between the two (2026-12-22).
+	local keepIdle = (self._data :: any).finishMoves == true
 	for _, track in self._animator:GetPlayingAnimationTracks() do
-		track:Stop()
+		if not (keepIdle and track == self._idleTrack) then
+			track:Stop()
+		end
+	end
+	if keepIdle and not self._idleTrack.IsPlaying then
+		self._idleTrack:Play(0.1)
 	end
 end
 
@@ -1779,7 +2096,7 @@ function MobBase._startAILoop(self: MobBase)
 				else
 					-- No target + timer expired → pick a new roam point
 					-- (this also resets _stateEndTime for the next cycle).
-					self:_enterRoaming()
+					self:_enterRoaming(true)
 				end
 				continue
 			end
@@ -1788,7 +2105,7 @@ function MobBase._startAILoop(self: MobBase)
 			if self._state == STATE_CHASE then
 				local targetHRP = self._currentTargetHRP
 				if not hasTarget or not targetHRP then
-					self:_enterRoaming()
+					self:_enterRoaming(true)
 					continue
 				end
 				-- Target escaped detection? Back to Roaming.
@@ -1913,9 +2230,14 @@ function MobBase._relocateToDeadFolder(self: MobBase)
 	-- resync a stale (living) base speed onto the corpse.
 	self:_setBaseWalkSpeed(0)
 
-	-- Stop locomotion tracks regardless of death style.
+	-- Stop locomotion tracks regardless of death style. A mob that blends
+	-- in layers (MobData finishMoves) keeps his idle under his death until
+	-- it has faded in, so his bind pose never shows (2026-12-22).
+	local layered = (self._data :: any).finishMoves == true
 	for _, animation in self._animator:GetPlayingAnimationTracks() do
-		animation:Stop()
+		if not (layered and animation == self._idleTrack) then
+			animation:Stop(if layered then LAYER_BLEND_SECONDS else nil)
+		end
 	end
 
 	if self:_ragdollOnDeath() then

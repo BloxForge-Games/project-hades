@@ -12,8 +12,9 @@
 	    INSTANCE, so each class only ever hears its own models and no new
 	    Blink event is needed.
 	  * This component checks the player is alive, in reach and the owner
-	    (Attributes.OwnerId), then EnchantmentScrollService:Grant adds the
-	    scroll to the profile at once (unlike gear, which rides the Run Bag).
+	    (Attributes.OwnerId; anyone for a PublicDrop, a death spill), then
+	    RunEscrowService:AddScroll puts it in the Run Bag (2026-12-21; it
+	    went straight into the profile before).
 	  * On a grant it stamps CollectedById and Expired, which every client
 	    watches, and destroys the model once the client fade has played.
 
@@ -31,7 +32,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Component = require(ReplicatedStorage.Submodules.Core.Packages.Component)
 local DungeonNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Dungeon)
-local EnchantmentScrollService = require(ServerScriptService.Services.EnchantmentScrollService)
+local RunEscrowService = require(ServerScriptService.Services.RunEscrowService)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local InstanceRouter = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Network.InstanceRouter)
 local LifeService = require(ServerScriptService.Services.LifeService)
@@ -77,9 +78,12 @@ function EnchantmentScrollDrop:Start()
 		if self._collected then
 			return
 		end
-		-- The client only builds the prompt for the owner; a spoofed fire
-		-- from anyone else stops here.
-		if player.UserId ~= self.Instance:GetAttribute(Attributes.OwnerId) then
+		-- The client only builds the prompt for the owner (anyone, for a
+		-- public spill); a spoofed fire from anyone else stops here.
+		if
+			self.Instance:GetAttribute(Attributes.PublicDrop) ~= true
+			and player.UserId ~= self.Instance:GetAttribute(Attributes.OwnerId)
+		then
 			return
 		end
 
@@ -93,7 +97,7 @@ function EnchantmentScrollDrop:Start()
 		-- Latched BEFORE the grant so two triggers in one frame pay once;
 		-- released if the grant is refused (the scroll stays to retry).
 		self._collected = true
-		if not EnchantmentScrollService:Grant(player, enchantment, tier) then
+		if not RunEscrowService:AddScroll(player, enchantment, tier) then
 			self._collected = false
 			return
 		end

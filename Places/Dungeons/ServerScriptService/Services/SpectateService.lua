@@ -87,6 +87,15 @@ end
 -- client side already does a smooth 2s lerp to the new origin, so we
 -- get the "lerp between spectated players" feel for free.
 function SpectateService._routeCameraTo(_self: typeof(SpectateService), spectator: Player, target: Player?)
+	-- THE WORLD REPLICATES ROUND WHOEVER IS WATCHED (2026-12-24, the user's
+	-- report: dead and spectating, the mobs' movement and turns stuttered).
+	-- The engine sends physics most often for what is near a player's
+	-- ReplicationFocus, by default their own character, and a dead player's
+	-- body lies where it fell, often rooms from the fight on screen. The
+	-- focus follows the spectated player's root; nil (no target, a revive)
+	-- hands it back to their own character.
+	local targetRoot = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+	spectator.ReplicationFocus = if targetRoot and targetRoot:IsA("BasePart") then targetRoot else nil
 	if not IsometricCameraService then
 		return
 	end

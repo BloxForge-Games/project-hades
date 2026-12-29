@@ -262,9 +262,15 @@ local BAN_HAMMER_FADE_IN_SHARE = 0.4
 local BAN_HAMMER_SQUASH_HEIGHT = 0.6
 local BAN_HAMMER_SQUASH_WIDTH = 1.3
 local BAN_HAMMER_SQUASH_SECONDS = 0.07
-local BAN_HAMMER_RECOVER_SECONDS = 0.18
-local BAN_HAMMER_HOLD_SECONDS = 0.15
-local BAN_HAMMER_FADE_SECONDS = 0.4
+-- THE SPRING BACK (2026-12-27, the user's call: it landed flat). It
+-- rebounds past its own height and settles, a damped wobble of
+-- RECOVER_WOBBLES swings over RECOVER_SECONDS (0.18 s straight back
+-- before), then fades out eased over FADE_SECONDS (0.4 linear before).
+local BAN_HAMMER_RECOVER_SECONDS = 0.5
+local BAN_HAMMER_RECOVER_WOBBLES = 1.5
+local BAN_HAMMER_RECOVER_DAMPING = 5
+local BAN_HAMMER_HOLD_SECONDS = 0.1
+local BAN_HAMMER_FADE_SECONDS = 0.6
 
 -- Orbiting Shield: its slab and how it fades in and out.
 -- Taller and a touch wider (2026-10-31; 3 x 3.4 before), and carried
@@ -337,7 +343,11 @@ local FROST_FIELD_WINDUP_SECONDS = 0.55
 -- The Frost Zone's first burst: the emitters authored to fire from this
 -- EmitDelay on, and the share of their size they are drawn at (frostField).
 local FROST_FIELD_BURST_FROM_DELAY = 0.5
-local FROST_FIELD_BURST_SCALE = 0.6
+-- A BIGGER BURST (2026-12-24, the user's call: it was hard to tell when
+-- the zone triggers). 0.9 of the authored size (0.6 since 2026-12-04, when
+-- the full-size one was too much), with a fuller puff of dust under it
+-- (FROST_BURST_DUST_EMIT_SCALE) and the snowflake thrown out by it (below).
+local FROST_FIELD_BURST_SCALE = 0.9
 -- The part inside GameAssets.VFX.RelicFX.FrostField that holds the
 -- lingering disc's layers.
 local FROST_FIELD_DISC_NAME = "Enabled"
@@ -345,17 +355,23 @@ local FROST_FIELD_DISC_NAME = "Enabled"
 -- Authored as a stream of flat copies (eleven at once), it popped in and,
 -- once each copy was set turning, read as several flakes spinning over
 -- each other. Now the stream is off and exactly ONE particle is emitted
--- with the cast, living as long as the zone does. Over its first
--- FROST_SNOWFLAKE_FADE_IN_SECONDS it fades in from nothing and grows from
--- FROST_SNOWFLAKE_START_SCALE of its size to its full size; it turns at
--- FROST_SNOWFLAKE_SPIN degrees a second throughout, holds at
--- FROST_SNOWFLAKE_PEAK_TRANSPARENCY, and fades out over the last
--- FROST_SNOWFLAKE_FADE_OUT_SECONDS as the zone ends. Its emitter is the one
--- of this name inside the disc part.
+-- and lives as long as the zone does.
+-- THE BURST THROWS IT OUT (2026-12-24, the user's call: it "just kind of
+-- appears"; it faded in quietly through the build-up before). It is now
+-- emitted AS the burst goes off: over FROST_SNOWFLAKE_POP_SECONDS it snaps
+-- out from FROST_SNOWFLAKE_START_SCALE of its size, past it to
+-- FROST_SNOWFLAKE_OVERSHOOT_SCALE, and settles; it flashes at
+-- FROST_SNOWFLAKE_FLASH_TRANSPARENCY on the way and dims to
+-- FROST_SNOWFLAKE_PEAK_TRANSPARENCY, where it holds. It turns at
+-- FROST_SNOWFLAKE_SPIN degrees a second throughout and fades out over the
+-- last FROST_SNOWFLAKE_FADE_OUT_SECONDS as the zone ends. Its emitter is
+-- the one of this name inside the disc part.
 local FROST_SNOWFLAKE_NAME = "Snowflake"
-local FROST_SNOWFLAKE_FADE_IN_SECONDS = 0.6
+local FROST_SNOWFLAKE_POP_SECONDS = 0.35
 local FROST_SNOWFLAKE_FADE_OUT_SECONDS = 0.8
-local FROST_SNOWFLAKE_START_SCALE = 0.55
+local FROST_SNOWFLAKE_START_SCALE = 0.25
+local FROST_SNOWFLAKE_OVERSHOOT_SCALE = 1.2
+local FROST_SNOWFLAKE_FLASH_TRANSPARENCY = 0.05
 local FROST_SNOWFLAKE_SPIN = 12
 local FROST_SNOWFLAKE_PEAK_TRANSPARENCY = 0.35
 -- The OTHER big snowflakes in the two prefabs, switched off so the disc's
@@ -982,8 +998,9 @@ local RELIC_SOUNDS: { [string]: { ids: { string }, volume: number, skip: number?
 	BanHammerDrop = { ids = { "rbxassetid://97955031766345" }, volume = 0.3 },
 	BanHammerSmash = { ids = { "rbxassetid://129405412975757" }, volume = 1.3 },
 	-- Staff of Azure Ever Ice: the Frost Zone bursting open.
-	-- (0.6 until 2026-11-29: too loud.)
-	FrostFieldBurst = { ids = { "rbxassetid://120052762591633" }, volume = 0.3 },
+	-- (0.6 until 2026-11-29: too loud. 0.3 until 2026-12-24: the burst was
+	-- hard to notice.)
+	FrostFieldBurst = { ids = { "rbxassetid://120052762591633" }, volume = 0.4 },
 	-- Earth Summoning Horn's ring.
 	-- (0.5 until 2026-11-28: it could barely be heard.)
 	HornPulse = { ids = { "rbxassetid://93989620006639" }, volume = 1.2 },
@@ -1382,11 +1399,14 @@ local FROST_DUST_EMIT_SCALE = 0.35
 local FROST_DUST_SNAP_STUDS = 10
 local FROST_DUST_MAX_PARTICLE_STUDS = 40
 
-local function frostDust(center: Vector3, radius: number)
+-- The first burst's puff: fuller than a tick's (2026-12-24).
+local FROST_BURST_DUST_EMIT_SCALE = 0.8
+
+local function frostDust(center: Vector3, radius: number, emitScale: number?)
 	emitVFXPart(FROST_DUST_VFX, CFrame.new(center + Vector3.new(0, 1, 0)), nil, {
 		GroundSnapDistance = FROST_DUST_SNAP_STUDS,
 		Scale = radius / FROST_DUST_AUTHORED_RADIUS,
-		EmitScale = FROST_DUST_EMIT_SCALE,
+		EmitScale = emitScale or FROST_DUST_EMIT_SCALE,
 		MaxParticleSize = FROST_DUST_MAX_PARTICLE_STUDS,
 		Tint = ICE_DUST_TINT,
 	})
@@ -1451,30 +1471,34 @@ local function frostField(payload: Payload)
 				for _, keypoint in emitter.Size.Keypoints do
 					size = math.max(size, keypoint.Value)
 				end
-				-- One life, the zone's whole span from now (a late joiner's is
-				-- shorter), and the fades as shares of it.
-				local life = math.max(FROST_FIELD_WINDUP_SECONDS + payload.Duration - elapsedOf(payload), 1)
-				local fadeIn = math.min(FROST_SNOWFLAKE_FADE_IN_SECONDS / life, 0.45)
-				local fadeOut = math.max(1 - FROST_SNOWFLAKE_FADE_OUT_SECONDS / life, fadeIn + 0.05)
+				-- It leaves with the burst, as the build-up ends (at once for
+				-- a late joiner who missed that), and lives from there to the
+				-- zone's end; the pop and the fade are shares of that life.
+				local late = elapsedOf(payload)
+				local burstIn = math.max(FROST_FIELD_WINDUP_SECONDS - late, 0)
+				local life = math.max(FROST_FIELD_WINDUP_SECONDS + payload.Duration - late - burstIn, 1)
+				local pop = math.min(FROST_SNOWFLAKE_POP_SECONDS / life, 0.3)
+				local fadeOut = math.max(1 - FROST_SNOWFLAKE_FADE_OUT_SECONDS / life, pop * 2 + 0.05)
 				emitter.Size = NumberSequence.new({
 					NumberSequenceKeypoint.new(0, size * FROST_SNOWFLAKE_START_SCALE),
-					-- Most of the growth early, then settling into its size.
-					NumberSequenceKeypoint.new(fadeIn * 0.5, size * (0.85 + FROST_SNOWFLAKE_START_SCALE * 0.15)),
-					NumberSequenceKeypoint.new(fadeIn, size),
+					-- Thrown out past its size, then settling back into it.
+					NumberSequenceKeypoint.new(pop * 0.45, size * FROST_SNOWFLAKE_OVERSHOOT_SCALE),
+					NumberSequenceKeypoint.new(pop, size),
 					NumberSequenceKeypoint.new(1, size * 1.04),
 				})
 				emitter.Transparency = NumberSequence.new({
-					NumberSequenceKeypoint.new(0, 1),
-					NumberSequenceKeypoint.new(fadeIn, FROST_SNOWFLAKE_PEAK_TRANSPARENCY),
+					NumberSequenceKeypoint.new(0, 0.6),
+					NumberSequenceKeypoint.new(pop * 0.45, FROST_SNOWFLAKE_FLASH_TRANSPARENCY),
+					NumberSequenceKeypoint.new(pop * 2, FROST_SNOWFLAKE_PEAK_TRANSPARENCY),
 					NumberSequenceKeypoint.new(fadeOut, FROST_SNOWFLAKE_PEAK_TRANSPARENCY),
 					NumberSequenceKeypoint.new(1, 1),
 				})
 				emitter.Rotation = NumberRange.new(0, 360)
 				emitter.RotSpeed = NumberRange.new(FROST_SNOWFLAKE_SPIN)
 				emitter.Lifetime = NumberRange.new(life)
-				-- One burst of one, at the cast, and no stream after it.
+				-- One burst of one, with the zone's burst, and no stream after it.
 				emitter:SetAttribute("EmitCount", 1)
-				emitter:SetAttribute("EmitDelay", 0)
+				emitter:SetAttribute("EmitDelay", burstIn)
 				emitter:SetAttribute("EmitDuration", 0)
 				continue
 			end
@@ -1492,7 +1516,8 @@ local function frostField(payload: Payload)
 	end)
 	if field then
 		local late = elapsedOf(payload)
-		-- A SMALLER FIRST BURST (2026-12-04, the user's call): every emitter
+		-- THE FIRST BURST'S SIZE (smaller 2026-12-04, most of the way back
+		-- 2026-12-24, both the user's call; FROST_FIELD_BURST_SCALE): every emitter
 		-- that fires as the build-up ends (its EmitDelay at or past
 		-- FROST_FIELD_BURST_FROM_DELAY: the flash, the two waves, the smoke,
 		-- the spikes and the sparkles) is drawn at this share of its size.
@@ -1504,6 +1529,9 @@ local function frostField(payload: Payload)
 				type(delay) == "number"
 				and delay >= FROST_FIELD_BURST_FROM_DELAY
 				and not (type(streams) == "number" and streams > 0)
+				-- The disc's flake leaves with the burst now, but it is
+				-- sized to the zone, not to the burst.
+				and emitter.Name ~= FROST_SNOWFLAKE_NAME
 			then
 				local keypoints = {}
 				for _, keypoint in emitter.Size.Keypoints do
@@ -1523,7 +1551,7 @@ local function frostField(payload: Payload)
 		local center = payload.From
 		GameClock.Delay(math.max(FROST_FIELD_WINDUP_SECONDS - late, 0), function()
 			playRelicSound("FrostFieldBurst", center)
-			frostDust(center, payload.Radius)
+			frostDust(center, payload.Radius, FROST_BURST_DUST_EMIT_SCALE)
 		end)
 		loopAt(
 			FROST_FIELD_LOOP_SOUND_ID,
@@ -3337,6 +3365,20 @@ local function banHammer(payload: Payload)
 		if clone:IsA("Model") then
 			clone:ScaleTo(clone:GetScale() * BAN_HAMMER_SCALE)
 		end
+		-- The display model's rarity dressing (its Legendary sparkle, any
+		-- beam, trail, light or highlight) stays off the falling hammer
+		-- (2026-12-27, the user's call: it showed for a moment).
+		for _, descendant in clone:GetDescendants() do
+			if
+				descendant:IsA("ParticleEmitter")
+				or descendant:IsA("Beam")
+				or descendant:IsA("Trail")
+				or descendant:IsA("Light")
+				or descendant:IsA("Highlight")
+			then
+				descendant:Destroy()
+			end
+		end
 		hammer = clone :: any
 	else
 		hammer = makePart("BanHammer", Vector3.new(3, 6, 3), BAN_COLOR, Enum.Material.SmoothPlastic)
@@ -3477,17 +3519,14 @@ local function banHammer(payload: Payload)
 				squash(1 - (1 - t) * (1 - t))
 			else
 				local t = (elapsed - BAN_HAMMER_SQUASH_SECONDS) / BAN_HAMMER_RECOVER_SECONDS
-				squash((1 - t) * (1 - t))
+				local wobble = math.cos(2 * math.pi * BAN_HAMMER_RECOVER_WOBBLES * t)
+				squash(if t >= 1 then 0 else math.exp(-BAN_HAMMER_RECOVER_DAMPING * t) * wobble)
 			end
 		end, function()
 			GameClock.Delay(BAN_HAMMER_HOLD_SECONDS, function()
-				for _, descendant in (hammer :: Instance):GetDescendants() do
-					if descendant:IsA("ParticleEmitter") then
-						descendant.Enabled = false
-					end
-				end
 				animate(BAN_HAMMER_FADE_SECONDS, 0, function(alpha: number)
-					setVisibility(1 - alpha)
+					-- Eased both ways, so it neither pops nor lingers.
+					setVisibility(1 - alpha * alpha * (3 - 2 * alpha))
 				end, function()
 					hammer:Destroy()
 				end)

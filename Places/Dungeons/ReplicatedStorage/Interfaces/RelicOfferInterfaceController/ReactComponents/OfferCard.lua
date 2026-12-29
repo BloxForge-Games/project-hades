@@ -67,6 +67,11 @@
 	tile scroll (the label sliding one tile along its tilted axis). None
 	of it moves per frame from Lua.
 
+	Every ambient motion (the bob, the tile scroll, the embers, the gleam,
+	the periodic shine and the Legendary halo) runs on GAME time
+	(GameClock, 2026-12-23, the user's call): a pause or slow motion slows
+	the hand with the world.
+
 	Frames, outermost in: Face (the card's rectangle in the part's gui) >
 	Bob (idle tween) > Offset (legacy 2D nudges) > Card (CanvasGroup:
 	scale, fade, shadow) > Art (the button and everything drawn).
@@ -90,6 +95,7 @@ local getRelicDescription = require(ReplicatedStorage.Submodules.Core.Shared.Fun
 local getRelicKeywords = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Relic.getRelicKeywords)
 local KeywordData = require(ReplicatedStorage.Submodules.Core.Shared.Data.KeywordData)
 
+local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 local CardStage = require(script.Parent.CardStage)
 
 --[ Tuning ]--
@@ -99,16 +105,16 @@ local CardStage = require(script.Parent.CardStage)
 -- rarity's (RarityColors:GetCard(rarity).tint), so colour reads as tier.
 -- Each tree's art covers its status and aura (Blaze + Enflamed, Storm +
 -- Stormcharged, Frost + Frostburst, Venom + Blighted, Earth + Stonebound
--- and shields). Neutral, which holds every Cursed relic, is the fallback.
+-- and shields). Balance, which holds every Cursed relic, is the fallback.
 local CARD_IMAGES: { [string]: string } = {
 	[ElementTrees.Blaze] = "rbxassetid://105369649773171",
 	[ElementTrees.Storm] = "rbxassetid://99232530276305",
 	[ElementTrees.Frost] = "rbxassetid://77047957089894",
 	[ElementTrees.Venom] = "rbxassetid://88646270168092",
 	[ElementTrees.Earth] = "rbxassetid://104765754040829",
-	[ElementTrees.Neutral] = "rbxassetid://130599641461508",
+	[ElementTrees.Balance] = "rbxassetid://130599641461508",
 }
-local DEFAULT_CARD_IMAGE = CARD_IMAGES[ElementTrees.Neutral]
+local DEFAULT_CARD_IMAGE = CARD_IMAGES[ElementTrees.Balance]
 -- Every relic's icon until the per-relic art lands (RelicData.icon wins
 -- when a relic has one).
 local DEFAULT_ICON = "rbxassetid://91274990645548"
@@ -374,8 +380,11 @@ local PHONE_DESCRIPTION_TEXT_SIZE = 7
 -- description (getRelicKeywords), stacked in a UIListLayout column that
 -- slides out past the card's right edge on hover.
 --
--- Always to the RIGHT, on every card, because a tooltip that switches
--- sides is a tooltip the player has to look for. It is drawn on this
+-- To the RIGHT on every card that has room for it, because a tooltip
+-- that switches sides is a tooltip the player has to look for. The one
+-- exception (2026-12-26): a card whose column would run off the screen
+-- opens it to the LEFT (useTooltipOnLeft), which in practice is the last
+-- card on a narrow viewport. It is drawn on this
 -- card's own part (the stage leaves a wide margin right of the face for
 -- it), so it turns, tilts and lifts with the card. On cards 1 and 2 the
 -- column lands over the neighbouring card: the hovered card is lifted
@@ -460,7 +469,7 @@ local emberConnection: RBXScriptConnection? = nil
 local emberClock = 0
 
 local function stepEmbers(deltaTime: number)
-	emberClock += deltaTime
+	emberClock += GameClock.Dt(deltaTime)
 	for _, field in emberFields do
 		for _, ember in field do
 			-- 1 at the bottom of the field, 0 at the top.
@@ -554,6 +563,40 @@ end
 -- Optional (the relic offer's hand):
 --   hoverGlow      true: the card front carries the hover glow, on while
 --                  the card is hovered (handle.setHover)
+-- Whether this card's keyword column opens to the LEFT: only when it
+-- would not fit on screen to the right (CardStage.tooltipFitsRight), so
+-- it is the last card on a narrow viewport and no other. Follows the
+-- viewport.
+local function useTooltipOnLeft(index: number, count: number): boolean
+	local function measure(): boolean
+		return not CardStage.tooltipFitsRight(index, count, TOOLTIP_GAP + TOOLTIP_WIDTH)
+	end
+	local onLeft, setOnLeft = React.useState(measure)
+	React.useEffect(function()
+		local mounted = true
+		-- Deferred: the Container sets the stage's layout in its own
+		-- effect, which runs after this one on the first mount.
+		task.defer(function()
+			if mounted then
+				setOnLeft(measure())
+			end
+		end)
+		local camera = workspace.CurrentCamera
+		local connection = if camera
+			then camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+				setOnLeft(measure())
+			end)
+			else nil
+		return function()
+			mounted = false
+			if connection then
+				connection:Disconnect()
+			end
+		end
+	end, { index, count })
+	return onLeft
+end
+
 local function OfferCard(props: any)
 	local face = props.face
 	local relicName: string = if face then face.title else props.relicName
@@ -589,6 +632,12 @@ local function OfferCard(props: any)
 		return CardStage.create(cardKey, index, count)
 	end)
 	local tooltipRef = React.useRef(nil)
+	-- The column's side, and the way its plates tuck back toward the card
+	-- (read by setTooltip at call time, so a resize mid-offer follows).
+	local tooltipOnLeft = useTooltipOnLeft(index, count)
+	local tooltipSlideFrom = if tooltipOnLeft then -TOOLTIP_SLIDE_FROM else TOOLTIP_SLIDE_FROM
+	local tooltipSlideRef = React.useRef(tooltipSlideFrom)
+	tooltipSlideRef.current = tooltipSlideFrom
 	local descriptionRef = React.useRef(nil)
 	local groupRef = React.useRef(nil)
 	local bobRef = React.useRef(nil)
@@ -694,7 +743,7 @@ local function OfferCard(props: any)
 				if state ~= Enum.PlaybackState.Completed or generation ~= haloGeneration or not alive then
 					return
 				end
-				local loop = TweenService:Create(
+				local loop = GameClock.Tween(
 					haloShadow,
 					TweenInfo.new(HALO_BREATHE_SECONDS, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
 					{ Transparency = if hovered then HALO_HOVER_BRIGHT_TRANSPARENCY else HALO_BRIGHT_TRANSPARENCY }
@@ -822,7 +871,7 @@ local function OfferCard(props: any)
 						return
 					end
 					TweenService:Create(plate, info, {
-						Position = UDim2.fromScale(if on then 0 else TOOLTIP_SLIDE_FROM, 0),
+						Position = UDim2.fromScale(if on then 0 else tooltipSlideRef.current, 0),
 						BackgroundTransparency = if on then TOOLTIP_PLATE_TRANSPARENCY else 1,
 					}):Play()
 					local created = TweenService:Create(label, info, {
@@ -880,10 +929,13 @@ local function OfferCard(props: any)
 			end
 		end
 
-		local function setDim(on: boolean)
+		-- `veil`: the veil's transparency in place of DIM_TRANSPARENCY (the
+		-- tutorial's pause, a lighter one; Container PAUSE_CARD_VEIL).
+		local function setDim(on: boolean, veil: number?)
 			local dim = dimRef.current
 			if dim then
-				TweenService:Create(dim, DIM_TWEEN, { BackgroundTransparency = if on then DIM_TRANSPARENCY else 1 })
+				TweenService
+					:Create(dim, DIM_TWEEN, { BackgroundTransparency = if on then (veil or DIM_TRANSPARENCY) else 1 })
 					:Play()
 			end
 			-- The embers dim with the card. The HOVERED card never gets
@@ -966,7 +1018,7 @@ local function OfferCard(props: any)
 			end
 			gradient.Offset = Vector2.new(-1, 0)
 			sweepFrame.Visible = true
-			local tween = TweenService:Create(
+			local tween = GameClock.Tween(
 				gradient,
 				TweenInfo.new(SWEEP_SECONDS, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
 				{ Offset = Vector2.new(1, 0) }
@@ -1125,7 +1177,7 @@ local function OfferCard(props: any)
 		local bob = bobRef.current
 		if bob then
 			bob.Position = UDim2.fromScale(0, -BOB_AMPLITUDE)
-			local created = TweenService:Create(
+			local created = GameClock.Tween(
 				bob,
 				TweenInfo.new(BOB_SECONDS, Enum.EasingStyle.Back, Enum.EasingDirection.InOut, -1, true),
 				{ Position = UDim2.fromScale(0, BOB_AMPLITUDE) }
@@ -1150,7 +1202,7 @@ local function OfferCard(props: any)
 			local from = TILE_POSITION - step * 0.5
 			local to = TILE_POSITION + step * 0.5
 			tile.Position = UDim2.fromScale(from.X, from.Y)
-			local created = TweenService:Create(
+			local created = GameClock.Tween(
 				tile,
 				TweenInfo.new(TILE_SECONDS_PER_TILE, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1),
 				{ Position = UDim2.fromScale(to.X, to.Y) }
@@ -1165,7 +1217,7 @@ local function OfferCard(props: any)
 		local gleam = gleamRef.current
 		if gleam then
 			gleam.Offset = Vector2.new(-1, 0)
-			local created = TweenService:Create(
+			local created = GameClock.Tween(
 				gleam,
 				TweenInfo.new(
 					GLEAM_SECONDS,
@@ -1185,7 +1237,7 @@ local function OfferCard(props: any)
 		-- on its own random beat, only while it is actually on screen.
 		task.spawn(function()
 			while alive do
-				task.wait(
+				GameClock.Wait(
 					SWEEP_PERIOD_MIN_SECONDS + math.random() * (SWEEP_PERIOD_MAX_SECONDS - SWEEP_PERIOD_MIN_SECONDS)
 				)
 				if alive and alpha.Value < 0.5 then
@@ -1326,7 +1378,7 @@ local function OfferCard(props: any)
 			}, {
 				Plate = React.createElement("Frame", {
 					Name = "Plate",
-					Position = UDim2.fromScale(TOOLTIP_SLIDE_FROM, 0),
+					Position = UDim2.fromScale(tooltipSlideFrom, 0),
 					Size = UDim2.fromScale(1, 1),
 					BackgroundColor3 = TOOLTIP_PLATE_COLOR,
 					BackgroundTransparency = 1,
@@ -1381,8 +1433,10 @@ local function OfferCard(props: any)
 		tooltip = React.createElement("Frame", {
 			ref = tooltipRef,
 			Name = "Tooltip_" .. cardKey,
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.fromScale(1 + TOOLTIP_GAP, 0.5),
+			-- Off the right edge, or the left when the right has no room
+			-- (useTooltipOnLeft).
+			AnchorPoint = Vector2.new(if tooltipOnLeft then 1 else 0, 0.5),
+			Position = UDim2.fromScale(if tooltipOnLeft then -TOOLTIP_GAP else 1 + TOOLTIP_GAP, 0.5),
 			Size = UDim2.fromScale(TOOLTIP_WIDTH, columnHeight),
 			BackgroundTransparency = 1,
 			Visible = false,

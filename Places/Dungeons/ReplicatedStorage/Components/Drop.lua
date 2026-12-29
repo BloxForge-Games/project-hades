@@ -8,6 +8,7 @@ local waitForPrimaryPart = require(ReplicatedStorage.Submodules.Core.Shared.Func
 local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local JanitorAdder = require(ReplicatedStorage.Submodules.Core.Source.ComponentExtensions.JanitorAdder)
 local DropIndicatorController = require(ReplicatedStorage.Controllers.DropIndicatorController)
+local ScreenGradientInterfaceController = require(ReplicatedStorage.Interfaces.ScreenGradientInterfaceController)
 local DropFloatController = require(ReplicatedStorage.Controllers.DropFloatController)
 local DropPickupSweepController = require(ReplicatedStorage.Controllers.DropPickupSweepController)
 local EarthOrbBankController = require(ReplicatedStorage.Controllers.EarthOrbBankController)
@@ -95,6 +96,12 @@ local TRAIL_COLORS: { [string]: Color3 } = {
 	[DropTypes.Mana] = Color3.fromRGB(108, 196, 255),
 	[DropTypes.SuperMana] = Color3.fromRGB(108, 196, 255),
 }
+-- The screen's edge glow on picking an orb up: green health, blue mana.
+local PICKUP_GLOW_COLORS: { [string]: Color3 } = {
+	[DropTypes.Health] = Color3.fromRGB(85, 255, 127),
+	[DropTypes.Mana] = Color3.fromRGB(60, 150, 255),
+	[DropTypes.SuperMana] = Color3.fromRGB(60, 150, 255),
+}
 -- How long a point of the streak lives (its length), its width at the
 -- drop, and the white mixed into its head so it reads as a glow.
 local TRAIL_LIFETIME = 0.2
@@ -175,6 +182,12 @@ function Drop:_collect(root: BasePart)
 	local cueOnArrival = ARRIVAL_CUE_TYPES[dropType] == true
 	local function cue()
 		DropIndicatorController.OnDropIndicatorRequested:Fire(Players.LocalPlayer.Character, dropType, dropValue)
+		-- The screen's edge glow for an orb, full or not (2026-12-23, the
+		-- user's call: healing only showed when health actually rose).
+		local glow = PICKUP_GLOW_COLORS[dropType]
+		if glow then
+			ScreenGradientInterfaceController.Signals.OnPulseGradient:Fire(glow)
+		end
 	end
 	if not cueOnArrival then
 		cue()

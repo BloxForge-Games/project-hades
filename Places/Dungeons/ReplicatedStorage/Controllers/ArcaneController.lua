@@ -25,6 +25,8 @@ local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneD
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Signal = require(ReplicatedStorage.Submodules.Core.Packages.Signal)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
+local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
+local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
 
 -- How fast the weapon's idle fades back in as a spell's cutscene ends.
 local WEAPON_IDLE_RESUME_FADE_SECONDS = 0.25
@@ -71,6 +73,8 @@ local ArcaneController = {
 	-- ArcaneEnabled (and the debounce) 0.65 s in, right after Wind Bomb had
 	-- set them for its own second, which unlocked dodging mid-cast.
 	_castSerial = 0,
+	-- The Player's ArcaneCooldownCuts this client has applied (Ice Cream).
+	_cooldownCutsSeen = 0,
 	-- Cloned MobileHitMarkers, keyed by marker name; indexed by child name.
 	_studMarkers = {} :: { [string]: any },
 	_arrowBeamPart = nil :: any,
@@ -78,6 +82,9 @@ local ArcaneController = {
 	Signals = {
 		OnArcaneCasted = Signal.new(),
 		OnArcaneComplete = Signal.new(),
+		-- (equipSlot, remainingSeconds): a running cooldown was cut short
+		-- (Ice Cream). The slot UI restarts its sweep and countdown.
+		OnArcaneCooldownCut = Signal.new(),
 		OnArcane3CooldownUpdated = Signal.new(),
 		OnArcane4CooldownUpdated = Signal.new(),
 		OnNoManaRequested = Signal.new(),
@@ -234,10 +241,11 @@ function ArcaneController.CastArcane(self: typeof(ArcaneController), equipSlot: 
 	local floor = if ArcaneData[vfxName].isAura then ArcaneData[vfxName].lifetime else ArcaneData[vfxName].duration
 	newCooldown = math.clamp(newCooldown, math.min(floor or 0, baseCooldown), baseCooldown)
 
-	-- Korblox Mage Staff's free cast leaves no cooldown (the server mirrors
-	-- this in VFXService._onCastRequested).
+	-- Korblox Mage Staff's free cast has half the cooldown (the server
+	-- mirrors this in VFXService._onCastRequested; none until 2026-12-26).
 	if Players.LocalPlayer:GetAttribute("NextSpellFree") == true then
-		newCooldown = 0
+		local staff = RelicData[RelicNames["Korblox Mage Staff"]] :: any
+		newCooldown *= (staff and staff.data and staff.data.freeCooldownMultiplier) or 0.5
 	end
 	-- Studio test sessions have no cooldowns (the server mirrors this).
 	if RunService:IsStudio() then
@@ -398,6 +406,36 @@ function ArcaneController.Start(self: typeof(ArcaneController))
 	-- And Korblox Mage Staff's free cast coming up.
 	Players.LocalPlayer:GetAttributeChangedSignal("NextSpellFree"):Connect(function()
 		self.Signals.OnManaCostsChanged:Fire()
+	end)
+
+	-- Ice Cream: the server cut every running Spell cooldown
+	-- (ArcaneService.CutCooldowns) and bumped this counter once per cut.
+	-- Do the same to the local mirror, once for each cut not yet seen.
+	Players.LocalPlayer:GetAttributeChangedSignal("ArcaneCooldownCuts"):Connect(function()
+		local cuts = (Players.LocalPlayer:GetAttribute("ArcaneCooldownCuts") :: number?) or 0
+		local unseen = cuts - self._cooldownCutsSeen
+		self._cooldownCutsSeen = cuts
+		if unseen <= 0 then
+			return
+		end
+		local row = RelicData[RelicNames["Ice Cream"]] :: any
+		local fraction = (row and row.data and row.data.cooldownCut) or 0.15
+		local keep = (1 - fraction) ^ unseen
+		local now = GameClock.Now()
+		local loadouts = ArcaneLoadoutController:GetArcaneLoadoutRegistry() :: any
+		for vfxName, entry in self._arcaneCooldownRegistry do
+			local remaining = entry.lastUsed + entry.cooldown - now
+			if remaining <= 0 then
+				continue
+			end
+			local left = remaining * keep
+			entry.cooldown -= remaining - left
+			for slotKey, loadout in loadouts do
+				if loadout and loadout.name == vfxName then
+					self.Signals.OnArcaneCooldownCut:Fire(tonumber(slotKey), left)
+				end
+			end
+		end
 	end)
 
 	RemoteProperty.Client({ changed = PlayerNetwork.ArcaneDataChanged, get = PlayerNetwork.GetArcaneData })

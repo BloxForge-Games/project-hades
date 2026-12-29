@@ -72,6 +72,10 @@ local ShieldService = {
 -- (holder, applier, tag): applier's last `tag` bucket on holder ended,
 -- expired or absorbed dry. Fired only for TAGGED grants.
 ShieldService.OnTaggedShieldEnded = Signal.new() :: Signal.Signal<Player, Player, string>
+-- (holder): the holder's LAST Shield just ended, expired or absorbed
+-- dry, so they have none left (2026-12-26: Bundle of TNT goes off once
+-- for the whole stack; on each Shield in it before).
+ShieldService.OnShieldEnded = Signal.new() :: Signal.Signal<Player>
 
 --[ Constants ]--
 
@@ -95,6 +99,9 @@ type ShieldState = {
 	emitters: { ParticleEmitter },
 	attachments: { Instance },
 	running: boolean,
+	-- The bucket count as last reported (OnShieldEnded fires when it
+	-- falls to none).
+	reported: number,
 }
 
 -- [userId] = { character, userId, buckets, emitters, attachments, running }
@@ -124,6 +131,7 @@ function ShieldService._getState(self: typeof(ShieldService), player: Player): S
 			emitters = {},
 			attachments = {},
 			running = false,
+			reported = 0,
 		}
 		self._pools[player.UserId] = fresh
 		state = fresh
@@ -227,6 +235,11 @@ function ShieldService._fireEndedTags(
 )
 	local after = taggedSetOf(state)
 	local holder = Players:GetPlayerFromCharacter(state.character)
+	local ended = state.reported > 0 and #state.buckets == 0
+	state.reported = #state.buckets
+	if ended and holder then
+		self.OnShieldEnded:Fire(holder)
+	end
 	for key, entry in before do
 		if after[key] then
 			continue
@@ -388,6 +401,7 @@ function ShieldService.GrantShield(
 		ownerId = applierPlayer.UserId,
 		tag = tag,
 	})
+	state.reported = #state.buckets
 	self:_stamp(state)
 
 	-- The Shield's own sound on EVERY grant, fresh or stacked (2026-11-28;
@@ -481,7 +495,13 @@ function ShieldService.GetShieldValue(self: typeof(ShieldService), player: Playe
 	if not state or state.character ~= player.Character then
 		return 0
 	end
-	pruneExpired(state)
+	-- Reported like every other prune: a Shield that ran out in the
+	-- watcher's gap must not be dropped here in silence.
+	local before = taggedSetOf(state)
+	if pruneExpired(state) then
+		self:_stamp(state)
+		self:_fireEndedTags(state, before)
+	end
 	return totalOf(state)
 end
 

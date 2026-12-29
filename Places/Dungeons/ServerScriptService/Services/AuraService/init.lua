@@ -153,36 +153,8 @@ function AuraService.GetStoneboundPayload(_self: typeof(AuraService), character:
 		(marker:GetAttribute(STONEBOUND_REDUCTION_ATTRIBUTE) or 0) :: number
 end
 
--- Riot Shield (Earth Rare): a MELEE hit that LANDS has the relic's chance
--- to grant its owner Stonebound.
---
--- The SPREAD is not this relic's job any more. Every Stonebound grant
--- carries to nearby allies now (see _spreadStonebound), so this rolls and
--- grants, and the aura handles the rest.
---
--- ONE caller: MeleeWeapon, once per SWING, owning a per-swing latch — so
--- a cleave through three mobs is ONE roll. It briefly also fired on ranged
--- hits; the card is "Melee Weapon Damage" again, and a shot has no swing
--- to latch onto anyway (a shotgun would have rolled per pellet).
-function AuraService.TryRiotShieldStonebound(self: typeof(AuraService), player: Player)
-	if not RelicService then
-		return
-	end
-	if (RelicService:GetSpecificRelicRegistry(player, RelicNames["Riot Shield"]) or 0) <= 0 then
-		return
-	end
-
-	local chance = RelicService:GetRelicEffect(player, RelicNames["Riot Shield"]) or 0
-	if chance <= 0 or math.random() > chance then
-		return
-	end
-
-	local character = player.Character
-	if not character then
-		return
-	end
-	self:SetAura(player, AuraNames.Stonebound, character)
-end
+-- (Riot Shield's melee roll for Stonebound, TryRiotShieldStonebound, left
+-- 2026-12-25: the relic is a quiet Earth relic now, MobDeath's orb roll.)
 
 -- Pushes a fresh Stonebound out to every ally within
 -- STONEBOUND_SPREAD_RADIUS, and plays the shockwave once on the source.

@@ -50,10 +50,12 @@ local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local CollisionGroups = require(ReplicatedStorage.Submodules.Core.Shared.Enums.CollisionGroups)
 local DropTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.DropTypes)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
+local TutorialData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TutorialData)
 local BreakableLootData = require(ReplicatedStorage.Submodules.Core.Shared.Data.BreakableLootData)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local DropService = require(ServerScriptService.Services.DropService)
 local Breakable = require(ServerScriptService.Components.Breakable)
+local Signal = require(ReplicatedStorage.Submodules.Core.Shared.Types.Signal)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
@@ -81,10 +83,13 @@ local PLACEMENT = BreakableLootData.Placement
 
 --[ Types ]--
 
-type VeinState = { units: number }
+type VeinState = { units: number, room: Model }
 type WallHit = { position: Vector3, normal: Vector3 }
 
 --[ Module ]--
+
+-- How many times a forced vein's placement is tried (see _spawnRoom).
+local FORCED_VEIN_TRIES = 6
 
 local BreakableLootService = {
 	Name = "BreakableLootService",
@@ -93,6 +98,11 @@ local BreakableLootService = {
 	-- This floor's live loot, keyed by model.
 	_veins = {} :: { [Model]: VeinState },
 	_pots = {} :: { [Model]: boolean },
+
+	Signals = {
+		-- A crystal vein was broken (the tutorial's "Break a crystal").
+		VeinBroken = Signal.new() :: Signal.Signal<Model>,
+	},
 	-- What one vein UNIT pays in Arcane Crystals (the floor's vein budget
 	-- over the units placed), and one Gold handful in Gold, on the current
 	-- floor (set when the floor is built).
@@ -368,7 +378,8 @@ function BreakableLootService._spawnRoom(
 	self: typeof(BreakableLootService),
 	roomModel: Model,
 	withVein: boolean,
-	doorways: { Vector3 }
+	doorways: { Vector3 },
+	forceVein: boolean?
 ): (number, number)
 	local floors = roomFloors(roomModel)
 	if #floors == 0 then
@@ -429,13 +440,24 @@ function BreakableLootService._spawnRoom(
 
 	-- The vein: one, in about half the rooms.
 	local veinUnits = 0
-	if withVein and math.random() < VEIN.chancePerRoom then
+	-- `forceVein` (the tutorial's first Combat room, 2026-12-25: its
+	-- "Break a crystal" needs one there): no roll, and the placement is
+	-- tried FORCED_VEIN_TRIES times over.
+	if withVein and (forceVein or math.random() < VEIN.chancePerRoom) then
 		local size = weightedPick(VEIN.sizes, function(entry)
 			return entry.weight
 		end)
 		local model = self:_makeModel(size.model, size.scale)
 		if model then
 			local spot, wall = wallSpot(VEIN.wallInset, model:GetExtentsSize())
+			if forceVein then
+				for _ = 2, FORCED_VEIN_TRIES do
+					if spot and wall then
+						break
+					end
+					spot, wall = wallSpot(VEIN.wallInset, model:GetExtentsSize())
+				end
+			end
 			if spot and wall then
 				table.insert(taken, spot)
 				placeModel(model, spot, wall.normal, folder, {
@@ -445,7 +467,7 @@ function BreakableLootService._spawnRoom(
 					[Attributes.BreakStyle] = "Sink",
 					[Attributes.ShardColor] = VEIN.shardColor,
 				})
-				self._veins[model] = { units = size.units }
+				self._veins[model] = { units = size.units, room = roomModel }
 				veinUnits += size.units
 			else
 				miss("veinGaveUp")
@@ -514,13 +536,34 @@ function BreakableLootService._spawnFloor(self: typeof(BreakableLootService), du
 
 	local totalUnits, totalPots = 0, 0
 	local doorways: { Vector3 }? = nil
+	-- A first-run tutorial: its first Combat room always has a vein.
+	-- A "combat room" is a SEGMENT of several room pieces joined up
+	-- (combatSegmentIndex), each with its own fight; the guaranteed vein
+	-- goes in the first segment's LAST piece (2026-12-26, the user's
+	-- call; its first piece earlier that day). The earlier pieces still
+	-- roll theirs as any room does, and TutorialService's "Break a
+	-- crystal" step only shows once a vein stands in a room the player
+	-- has reached, so the step waits for that last piece when none did.
+	local tutorialRun = workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true
+	local forceRoom: any = nil
+	if tutorialRun then
+		for _, room in dungeon.rooms do
+			if room.roomType == RoomTypes.Combat and (room.combatSegmentIndex or 1) == 1 then
+				forceRoom = room
+			end
+		end
+	end
 	local function spawnIn(room: any)
 		local loot = lootFor(room)
 		if not loot then
 			return
 		end
 		doorways = doorways or doorwaysIn(room.model.Parent or workspace)
-		local units, pots = self:_spawnRoom(room.model, loot == "all", doorways :: { Vector3 })
+		local force = tutorialRun and room == forceRoom
+		local units, pots = self:_spawnRoom(room.model, loot == "all", doorways :: { Vector3 }, force)
+		if force and units == 0 then
+			warn("[BreakableLootService] The tutorial's first room got no crystal vein")
+		end
 		totalUnits += units
 		totalPots += pots
 	end
@@ -563,6 +606,29 @@ function BreakableLootService._spawnFloor(self: typeof(BreakableLootService), du
 	)
 end
 
+-- The standing crystal vein nearest `position` within `range` studs (in
+-- the `rooms` given only, when given), if
+-- any (the tutorial's "Break a crystal" points at it).
+function BreakableLootService.NearestVein(
+	self: typeof(BreakableLootService),
+	position: Vector3,
+	range: number,
+	rooms: { [Model]: boolean }?
+): Model?
+	local best: Model? = nil
+	local bestDistance = range
+	for model, vein in self._veins do
+		if model.Parent and (rooms == nil or rooms[vein.room]) then
+			local distance = (model:GetPivot().Position - position).Magnitude
+			if distance < bestDistance then
+				best = model
+				bestDistance = distance
+			end
+		end
+	end
+	return best
+end
+
 --[ Payouts ]--
 
 function BreakableLootService._onBroken(self: typeof(BreakableLootService), model: Model)
@@ -576,6 +642,7 @@ function BreakableLootService._onBroken(self: typeof(BreakableLootService), mode
 	local vein = self._veins[model]
 	if vein then
 		self._veins[model] = nil
+		self.Signals.VeinBroken:Fire(model)
 		-- Every player in the run gets their OWN Crystals from it, whoever
 		-- broke it (private pickups, DropService).
 		dropPrivate(dropOrigin(primary.Position), DropTypes.ArcaneCrystals, VEIN.maxCrystalPickups, function()

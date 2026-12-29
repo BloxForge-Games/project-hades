@@ -219,7 +219,9 @@ end
 -- Orb restores: the base fraction of the bar's max each Orb gives.
 local ORB_RESTORE_FRACTIONS: { [string]: number } = {
 	-- 0.05 -> 0.10 (2026-11-02): one orb now undoes about half a Hard hit.
-	[DropTypes.Health] = 0.10,
+	-- Health back to 0.05 (2026-12-26, the user's call: too much sustain);
+	-- Mana stays 0.10.
+	[DropTypes.Health] = 0.05,
 	[DropTypes.Mana] = 0.10,
 }
 
@@ -250,6 +252,13 @@ function DropService.RestoreOrb(
 		local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
 		if not humanoid then
 			return 0
+		end
+		-- Leland the Lolturtle (2026-12-27): its holder's Health Orbs
+		-- restore data.healthOrbBonus more, a banked or shared one too.
+		local leland = RelicNames["Leland the Lolturtle"]
+		if RelicService:GetSpecificRelicRegistry(player, leland) > 0 then
+			local row = RelicData[leland]
+			multiplier *= 1 + ((row and row.data and row.data.healthOrbBonus) or 1)
 		end
 		return PlayerStatsService:ApplyHealing(player, humanoid.MaxHealth * fraction * multiplier)
 	end

@@ -13,8 +13,8 @@
 	  Wand
 	  Stonebound    +damage payload from the marker attributes (base 25% +
 	                the owner's Leland and Spartan riders), weapon AND arcane.
-	  Granite       +25% on MELEE hits while Stonebound (relic callback,
-	  Gauntlet      2026-10-30).
+	  (Rolling Pin's "+25% on MELEE hits while Stonebound" left 2026-12-25:
+	  it is a quiet Earth relic now, DamageService._sumOwnerConditionalBonuses.)
 
 	Returns BONUS damage (damage x summed fractions + flats) for the
 	orchestrator's additive pool.
@@ -42,7 +42,7 @@ local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Chara
 
 type RelicSnapshot = DamageService.RelicSnapshot
 
-return function(player: Player, snapshot: RelicSnapshot, damage: number, isMagic: boolean, isMelee: boolean?)
+return function(player: Player, snapshot: RelicSnapshot, damage: number, isMagic: boolean, _isMelee: boolean?)
 	local character: Model? = player.Character
 
 	local hrp = getRoot(character)
@@ -77,14 +77,6 @@ return function(player: Player, snapshot: RelicSnapshot, damage: number, isMagic
 	if AuraService then
 		local stoneboundDamage = AuraService:GetStoneboundPayload(character)
 		fraction += stoneboundDamage
-	end
-
-	if
-		isMelee
-		and hrp:FindFirstChild(AuraNames.Stonebound)
-		and DamageService.RelicCount(snapshot, RelicNames["Rolling Pin"]) > 0
-	then
-		fraction += DamageService.RelicEffect(snapshot, RelicNames["Rolling Pin"]) or 0
 	end
 
 	-- Stonefist Gauntlet (2026-10-31): while Stonebound, the owner's live

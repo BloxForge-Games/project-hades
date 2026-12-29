@@ -1132,7 +1132,12 @@ function MobRenderController._die(self: typeof(MobRenderController), entry: Entr
 				stopAt = math.min(holdAt, stopAt)
 			end
 			if deathTrack.TimePosition + deltaTime * deathTrack.Speed >= stopAt then
-				deathTrack:AdjustSpeed(0)
+				-- Through GameClock, so the stop is the track's OWN speed
+				-- (2026-12-27: a bare AdjustSpeed(0) left its recorded speed
+				-- at 1, and the next change of the time scale, a kill's slow
+				-- motion ending, set it playing again: the Wolf went on
+				-- over, past the frame it is held on).
+				GameClock.SetAnimationSpeed(deathTrack, 0)
 				deathTrack.TimePosition = stopAt
 				hold:Disconnect()
 				if holdAt and not airborne and entry.rigRoot == rigRoot then

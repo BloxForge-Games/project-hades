@@ -925,7 +925,7 @@ local RELIC_HIT_STATUSES: {
 		-- read in ApplyWeaponOnHitStatuses) and from each tree's own relics
 		-- (a wave, an arrow, a cloud, a strike, a shard).
 		-- (Magenta Paintball Gun's Paint row left 2026-11-05: the relic is a
-		-- splash now, RelicGimmickService/Neutral.)
+		-- splash now, RelicGimmickService/Balance.)
 	}
 
 -- Status Chance: percentage points added to EVERY status the player
@@ -937,7 +937,7 @@ local RELIC_HIT_STATUSES: {
 -- Short Sword inherited the role, where it can be gated properly.
 --
 -- "Your Elemental Statuses" = the five tree statuses and their upgrades.
--- Painted is deliberately absent: it belongs to a Neutral relic, and a
+-- Painted is deliberately absent: it belongs to a Balance relic, and a
 -- Venom card should not quietly buff Magenta Paintball Gun.
 local ELEMENTAL_STATUSES: { [string]: boolean } = {
 	[StatusConditions.Burn] = true,
@@ -1142,9 +1142,32 @@ function StatusConditionService:_dotTick(record: StatusRecord)
 	local config = record.config
 	local humanoid = record.humanoid
 	local damage = tickDamageOf(record)
+	-- Flaming Mace (2026-12-25, a quiet Blaze relic): "Your Burn can
+	-- Critically Strike". A Burn or Black Flame tick rolls its applier's
+	-- Critical Hit Chance and, on a crit, deals their Critical Damage.
+	local tickCrit = false
+	if
+		BURN_FAMILY[record.status]
+		and RelicService
+		and (RelicService:GetSpecificRelicRegistry(record.sourcePlayer, RelicNames["Flaming Mace"]) or 0) > 0
+	then
+		local critChance, critMultiplier =
+			DamageService:GetCritParameters(record.sourcePlayer, false, false, record.model)
+		if math.random() * 100 <= critChance then
+			damage = math.floor(damage * critMultiplier)
+			tickCrit = true
+		end
+	end
 	-- Tick number renders in THIS status's colour — the same
 	-- StatusConditionData tint the proc burst uses.
-	DamageService:TakeDamage(record.sourcePlayer, humanoid, damage, false, true, nil, nil, nil, config.color)
+	DamageService._statusTickCrit = tickCrit
+	local ok, err: any = pcall(function()
+		DamageService:TakeDamage(record.sourcePlayer, humanoid, damage, false, true, nil, nil, nil, config.color)
+	end)
+	DamageService._statusTickCrit = false
+	if not ok then
+		error(err, 0)
+	end
 
 	-- The tick gimmicks (Foul Poison Fowl's Toxic Spit).
 	local gimmicks = Blitz.OptionalService("RelicGimmickService")
@@ -1278,6 +1301,10 @@ function StatusConditionService:ApplyStatus(
 		local unlocks = Blitz.OptionalService("RelicUnlockService")
 		if unlocks then
 			unlocks:AddFeat(sourcePlayer, "StatusesApplied")
+			-- Lightning Orb's achievement (2026-12-25).
+			if status == StatusConditions.Shock or status == StatusConditions.CoilShocked then
+				unlocks:AddFeat(sourcePlayer, "ShocksApplied")
+			end
 		end
 	end
 	if applied ~= nil and status then

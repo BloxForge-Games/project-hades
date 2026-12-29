@@ -6,11 +6,14 @@
 	diffing the profile snapshots (DataController), so no remote of its own:
 	  * a relic picked up for the first time ever (profile.RelicProgress.Found
 	    gains a name): "New Relic Discovered!";
-	  * a monster met for the first time (profile.Codex.Monsters gains a
-	    name): "New Monster Discovered!";
+	  * a monster DEFEATED for the first time (profile.Codex.Monsters gains
+	    a name with a takedown; 2026-12-26, on the first hit before):
+	    "New Monster Discovered!";
 	  * a level reached that unlocks a relic (profile.Level rises past a
 	    RelicUnlockData.ByLevel slot, 2026-11-08): "New Relic Unlocked!".
-	    Earlier relics this was the only unlock path, so it announces again.
+	  * a relic earned by an achievement (profile.RelicUnlocks gains a
+	    name, 2026-12-25): the same toast. More than MAX_UNLOCK_TOASTS at
+	    once (/unlockrelics all) is one toast with the count.
 	The name stands out in colour: a relic in its rarity's (RarityColors), a
 	monster in gold (MONSTER_NAME_COLOR). The two "Discovered!" toasts are
 	System notifications (blue; 2026-11-09, Reward gold before); "Unlocked!"
@@ -37,6 +40,7 @@ local UserNotificationSystem = require(ReplicatedStorage.Submodules.Core.Librari
 
 -- A monster's name in the toast (the relic palette's gold).
 local MONSTER_NAME_COLOR = Color3.fromRGB(255, 170, 0)
+local MAX_UNLOCK_TOASTS = 3
 
 --[ Module ]--
 
@@ -46,14 +50,19 @@ local RelicUnlockController = {
 	_knownRelics = nil :: { [string]: boolean }?,
 	_knownMonsters = nil :: { [string]: boolean }?,
 	_knownLevel = nil :: number?,
+	_knownEarned = nil :: { [string]: boolean }?,
 }
 
 --[ Private ]--
 
-local function namesIn(value: any): { [string]: boolean }
+local function namesIn(value: any, countedOnly: boolean?): { [string]: boolean }
 	local out = {}
 	if type(value) == "table" then
-		for name in value do
+		for name, count in value do
+			-- `countedOnly`: a name whose count is still 0 is not in yet.
+			if countedOnly and (tonumber(count) or 0) <= 0 then
+				continue
+			end
 			if type(name) == "string" then
 				out[name] = true
 			end
@@ -100,14 +109,31 @@ function RelicUnlockController._onProfile(self: typeof(RelicUnlockController), p
 	end
 	local progress = profile.RelicProgress
 	local relics = namesIn(if type(progress) == "table" then progress.Found else nil)
-	local monsters = namesIn(if type(profile.Codex) == "table" then profile.Codex.Monsters else nil)
+	local monsters = namesIn(if type(profile.Codex) == "table" then profile.Codex.Monsters else nil, true)
 	local level = tonumber(profile.Level) or 1
+	local earned = namesIn(profile.RelicUnlocks)
 	local knownRelics, knownMonsters, knownLevel = self._knownRelics, self._knownMonsters, self._knownLevel
+	local knownEarned = self._knownEarned
 	self._knownRelics, self._knownMonsters, self._knownLevel = relics, monsters, level
-	if not knownRelics or not knownMonsters or not knownLevel then
+	self._knownEarned = earned
+	if not knownRelics or not knownMonsters or not knownLevel or not knownEarned then
 		return
 	end
-	for _, relicName in relicUnlocks.unlockedBetween(knownLevel, level) do
+	local unlocked = relicUnlocks.unlockedBetween(knownLevel, level)
+	for relicName in earned do
+		if not knownEarned[relicName] and RelicData[relicName] and not table.find(unlocked, relicName) then
+			table.insert(unlocked, relicName)
+		end
+	end
+	if #unlocked > MAX_UNLOCK_TOASTS then
+		announce(
+			"New Relics Unlocked!",
+			string.format("You've unlocked %d relics. They can now appear in your runs!", #unlocked),
+			NotificationColors.Reward
+		)
+		unlocked = {}
+	end
+	for _, relicName in unlocked do
 		announce(
 			"New Relic Unlocked!",
 			"You've unlocked: "
@@ -131,7 +157,7 @@ function RelicUnlockController._onProfile(self: typeof(RelicUnlockController), p
 		if not knownMonsters[mobName] then
 			announce(
 				"New Monster Discovered!",
-				"You have discovered the Monster: " .. colored(mobName, MONSTER_NAME_COLOR) .. ", for the first time!",
+				"You have defeated the Monster: " .. colored(mobName, MONSTER_NAME_COLOR) .. ", for the first time!",
 				NotificationColors.System
 			)
 		end

@@ -71,7 +71,20 @@ RelicOfferInterfaceController.Signals = {
 	OnOffered = Signal.new(),
 	-- (payload: RelicOfferResolvedPayload) -- how the hand ended.
 	OnResolved = Signal.new(),
+	-- (paused: boolean) -- SetTimerPaused.
+	TimerPaused = Signal.new(),
+	-- (offerId: number) -- a hand's deal landed: its cards are up and
+	-- answer to the cursor.
+	OnHandOpened = Signal.new(),
 }
+
+-- Stops or restarts the hand's countdown on this screen (2026-12-23, the
+-- tutorial's relic lesson): it holds the second it was on, and runs on
+-- from there. The server stops its own clock alongside
+-- (RelicOfferService:PauseOffers, on the tutorial's freeze).
+function RelicOfferInterfaceController.SetTimerPaused(self: typeof(RelicOfferInterfaceController), paused: boolean)
+	self.Signals.TimerPaused:Fire(paused)
+end
 
 function RelicOfferInterfaceController._render(self: typeof(RelicOfferInterfaceController))
 	return function()
@@ -85,6 +98,8 @@ function RelicOfferInterfaceController._render(self: typeof(RelicOfferInterfaceC
 			Container = React.createElement(Container, {
 				offeredSignal = self.Signals.OnOffered,
 				resolvedSignal = self.Signals.OnResolved,
+				timerPausedSignal = self.Signals.TimerPaused,
+				handOpenedSignal = self.Signals.OnHandOpened,
 				onChoose = function(offerId: number, relicName: string?)
 					RelicNetwork.RelicOfferChosen.Fire({ OfferId = offerId, RelicName = relicName })
 				end,

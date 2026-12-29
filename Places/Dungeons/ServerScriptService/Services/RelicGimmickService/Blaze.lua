@@ -67,6 +67,9 @@ local PHOENIX_KEEPALIVE_SECONDS = 2
 local PHOENIX = RelicNames["Phoenix Dash"]
 local RONIN = RelicNames["Flame Ronin Katana"]
 local RED_LASER = RelicNames["Red Laser Scythe"]
+-- Ye Olde Fire Breath Potion (2026-12-25, a quiet relic): swing faster
+-- while a Burning enemy is within its radius.
+local POTION = RelicNames["Ye Olde Fire Breath Potion"]
 
 -- Flame Wave: its travel and its hit width.
 -- Slower and further 2026-11-26 (55 studs a second over 28 before), so the
@@ -421,6 +424,9 @@ end
 -- Red Laser Scythe (2026-10-30): the character's MeleeSwingSpeed is its
 -- data.enflamedSwingSpeed while Enflamed, and unset otherwise. The one
 -- writer of Attributes.MeleeSwingSpeed; both MeleeWeapon halves read it.
+-- The relic is retired; since 2026-12-22 the live source is the skill
+-- tree's swing speed (Blaze's Quick Strikes and Fervor: the Player's
+-- MeleeSwingSpeedBonus from PlayerStatsService), which multiplies in.
 -- (Eight Inner Gates' open gate multiplied in until the spell was removed,
 -- 2026-11-29.)
 function Blaze.onHeartbeat(now: number)
@@ -437,6 +443,22 @@ function Blaze.onHeartbeat(now: number)
 		local speed: number? = nil
 		if root:FindFirstChild(AuraNames.Enflamed) and helpers.owns(player, RED_LASER) then
 			speed = helpers.data(RED_LASER, "enflamedSwingSpeed", 1.25)
+		end
+		if helpers.owns(player, POTION) then
+			local burningNear = false
+			local statusService = helpers.statusService()
+			forEachEnemyInRadius(root.Position, helpers.data(POTION, "radius", 15), function(model: Model)
+				if not burningNear and statusService:IsBurning(model) then
+					burningNear = true
+				end
+			end)
+			if burningNear then
+				speed = (speed or 1) * helpers.data(POTION, "swingSpeed", 1.15)
+			end
+		end
+		local treeBonus = tonumber(player:GetAttribute("MeleeSwingSpeedBonus")) or 0
+		if treeBonus > 0 then
+			speed = (speed or 1) * (1 + treeBonus)
 		end
 		if character:GetAttribute(Attributes.MeleeSwingSpeed) ~= speed then
 			character:SetAttribute(Attributes.MeleeSwingSpeed, speed)
