@@ -121,6 +121,18 @@ local BARRICADE_RAYCAST_DEPTH = 50 -- studs downward search distance
 -- them (filter in MobBase's alive-players cache).
 local ACTION_HIGHLIGHT_NAME = "ActionHighlight"
 local GATE_BILLBOARD_ACTION_TEXT = "Waiting for Players...(%d)"
+-- The Start barricade's ward (_wardStartBarricade).
+local START_WARD_NAME = "StartBarricadeWard"
+local START_WARD_SECONDS = 25
+local START_WARD_TEXT = "Waiting for Players (%d/%d)...(%d)"
+-- Its dots count up, one to three, a step every START_WARD_DOT_SECONDS;
+-- the ones not yet shown are there unseen, so the line does not shift.
+local START_WARD_TUTORIAL_TEXT = "Claim a Relic first"
+local START_WARD_DOT_SECONDS = 0.45
+local START_WARD_COLOR = Color3.fromRGB(170, 225, 255)
+-- Why the next-gate marker is off the screen meanwhile (DungeonService).
+local START_WARD_MARKER_REASON = "StartWard"
+local START_WARD_PADDING = 1.2
 local GATE_WAIT_SECONDS = 15
 -- Event rooms hold their exit door LONGER — players are shopping or
 -- bargaining, not just grabbing one relic. Countdown starts on the
@@ -132,6 +144,9 @@ local EVENT_GATE_WAIT_SECONDS = 30
 -- Beat between the LAST player completing an event and its exit door
 -- actually moving — an instant open on the final click reads glitchy.
 local EVENT_GATE_OPEN_DELAY_SECONDS = 1
+-- Under this GameClock scale the game counts as frozen (the tutorial's
+-- lessons run it at 0.01), and a gate's countdown holds.
+local FROZEN_CLOCK_SCALE = 0.1
 local GATE_COUNTDOWN_POLL_SECONDS = 0.25
 
 -- An event hold's suspended-billboard text may be a string or a function
@@ -218,14 +233,14 @@ function GateService._placeGateBarricade(
 	gate: BasePart,
 	square: boolean?,
 	distanceFromGate: number?
-)
+): Model?
 	local breakablesFolder = ReplicatedStorage:FindFirstChild("GameAssets")
 		and ReplicatedStorage.GameAssets:FindFirstChild("Breakables")
 	local template = breakablesFolder and breakablesFolder:FindFirstChild(BARRICADE_PREFAB_NAME)
 
 	if not template then
 		warn("[GateService] Missing ReplicatedStorage.GameAssets.Breakables." .. BARRICADE_PREFAB_NAME)
-		return
+		return nil
 	end
 
 	-- Horizontal direction from the gate toward the room's center = the
@@ -273,6 +288,7 @@ function GateService._placeGateBarricade(
 	local bottomY = boxCFrame.Position.Y - boxSize.Y / 2
 	barricade:PivotTo(barricade:GetPivot() + Vector3.new(0, floorY - bottomY, 0))
 	barricade.Parent = workspace.IgnoreInstances.Map.DungeonRooms
+	return barricade
 end
 
 -- A breakable DungeonBarricade across a Treasure branch's doorway, on the
@@ -320,7 +336,11 @@ function GateService.SetupGateTrigger(
 	-- bump the gate's Touched trigger until they've destroyed it. Skipped
 	-- for segment-final gates — those should just open after a clear.
 	if placeBarricade ~= false then
-		self:_placeGateBarricade(model, gate)
+		local barricade = self:_placeGateBarricade(model, gate)
+		-- The Start room's (nextRoomId 1): warded while the party loads in.
+		if barricade and nextRoomId == 1 then
+			task.spawn(self._wardStartBarricade, self, barricade)
+		end
 	end
 
 	local fired = false
@@ -423,6 +443,172 @@ local function tweenGateVisuals(highlight: Instance?, billboard: Instance?, fade
 			end
 		end
 	end
+end
+
+-- THE START BARRICADE'S WARD (2026-12-26, the user's design: the party
+-- sets off together, and the tutorial's steps come one at a time). The
+-- floor's first barricade cannot be hit (Attributes.BreakableLocked)
+-- behind a force field until:
+--   * a normal run: every player the run was made for has landed, or
+--     START_WARD_SECONDS after the first one did. Its billboard counts
+--     down and reads who is in: "Waiting for Players (2/4)...(18)".
+--   * the first-run tutorial: every player has taken their first relic
+--     (the starter vending machine), with no clock.
+-- The field is a pale highlight and the gate hold's own billboard, in
+-- the highlight's colour (a ForceField shell too until 2026-12-27), in a model beside the barricade (not inside it: its
+-- parts fly apart on the break).
+function GateService._wardStartBarricade(_self: typeof(GateService), barricade: Model)
+	barricade:SetAttribute(Attributes.BreakableLocked, true)
+
+	local ward = Instance.new("Model")
+	ward.Name = START_WARD_NAME
+	local boxCFrame, boxSize = barricade:GetBoundingBox()
+	local shell = Instance.new("Part")
+	shell.Name = "Shell"
+	shell.Anchored = true
+	shell.CanCollide = false
+	shell.CanQuery = false
+	shell.CanTouch = false
+	shell.CastShadow = false
+	-- Unseen since 2026-12-27 (the user's call: the force-field box round
+	-- the barricade went, its pale highlight and outline say enough). It
+	-- still carries the billboard.
+	shell.Transparency = 1
+	shell.Size = boxSize + Vector3.new(START_WARD_PADDING, START_WARD_PADDING, START_WARD_PADDING)
+	shell.CFrame = boxCFrame
+	shell.Parent = ward
+	-- THE EXIT GATE'S OWN HOLD LOOK (later on 2026-12-27, the user's call):
+	-- the same highlight (GameAssets.VFX.ActionHighlight's, at the gate's
+	-- transparencies) and the same billboard text colours as a gate that
+	-- waits for players, so the two holds read as one thing. A pale
+	-- blue-white highlight and text of its own until then; that colour is
+	-- only the fallback now, for a place without the template.
+	local vfxFolder = ReplicatedStorage.GameAssets:FindFirstChild("VFX")
+	local template = vfxFolder and vfxFolder:FindFirstChild(ACTION_HIGHLIGHT_NAME)
+	local highlightTemplate = template and template:FindFirstChildOfClass("Highlight")
+	local highlight: Highlight
+	if highlightTemplate then
+		highlight = highlightTemplate:Clone()
+	else
+		highlight = Instance.new("Highlight")
+		highlight.FillColor = START_WARD_COLOR
+		highlight.OutlineColor = START_WARD_COLOR
+	end
+	highlight.Adornee = barricade
+	highlight.DepthMode = Enum.HighlightDepthMode.Occluded
+	highlight.FillTransparency = 1
+	highlight.OutlineTransparency = 1
+	highlight.Enabled = true
+	highlight.Parent = ward
+
+	local billboardTemplate = template and template:FindFirstChildOfClass("BillboardGui")
+	local billboard = billboardTemplate and billboardTemplate:Clone()
+	if billboard then
+		billboard.Adornee = shell
+		billboard.Parent = shell
+	end
+	local billboardFrame = billboard and billboard:FindFirstChild("Frame")
+	local actionText = billboardFrame and billboardFrame:FindFirstChild("ActionText") :: TextLabel?
+	if actionText then
+		actionText.Text = ""
+		actionText.RichText = true
+	end
+	ward.Parent = barricade.Parent
+
+	local fade = TweenInfo.new(GATE_VISUALS_FADE_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	GameClock.Tween(highlight, fade, {
+		FillTransparency = GATE_HIGHLIGHT_FILL_TRANSPARENCY,
+		OutlineTransparency = GATE_HIGHLIGHT_OUTLINE_TRANSPARENCY,
+	}):Play()
+	if billboard then
+		tweenGateVisuals(nil, billboard, true)
+	end
+
+	-- Until it is gone: a floor's teardown takes it with the rooms. (Not
+	-- keyed to the active dungeon: this starts while the floor is still
+	-- being generated, before it is the active one.)
+	local function standing(): boolean
+		return barricade.Parent ~= nil
+	end
+	local function setText(text: string)
+		if actionText and actionText.Text ~= text then
+			actionText.Text = text
+		end
+	end
+
+	local tutorial = Blitz.OptionalService("TutorialService")
+	local tutorialRun = tutorial ~= nil and tutorial:ResolveRun() == true
+	local landing = Blitz.OptionalService("LandingService")
+	local roster = Blitz.OptionalService("DungeonRosterService")
+	local relics = Blitz.OptionalService("RelicService")
+	local firstLandedAt: number? = nil
+	-- NO MARKER UNTIL THE PARTY IS IN (2026-12-27, the user's call): the
+	-- next-gate marker comes up as the ward lifts. (The tutorial's is on
+	-- its vending machine meanwhile, TutorialService.)
+	DungeonService:SetNextGateMarkerHidden(START_WARD_MARKER_REASON, true)
+	while standing() do
+		-- Who the barricade waits for: everyone alive and still in the run.
+		local waiting, landed, relicsTaken = 0, 0, 0
+		for _, player in Players:GetPlayers() do
+			if DungeonService:IsPlayerExtracted(player) then
+				continue
+			end
+			local character = player.Character
+			if character and not isGateEligible(player) then
+				continue -- dead: they spectate this floor
+			end
+			waiting += 1
+			if landing and landing:HasLanded(player) then
+				landed += 1
+				local done = tutorial ~= nil and tutorial:IsDone(player)
+				if done or (relics and relics:GetOwnedRelicCount(player) > 0) then
+					relicsTaken += 1
+				end
+			end
+		end
+		if landed > 0 and not firstLandedAt then
+			firstLandedAt = os.clock()
+		end
+
+		if tutorialRun then
+			if landed > 0 and relicsTaken >= waiting then
+				break
+			end
+			local dots = math.floor(os.clock() / START_WARD_DOT_SECONDS) % 3 + 1
+			setText(
+				START_WARD_TUTORIAL_TEXT
+					.. string.rep(".", dots)
+					.. '<font transparency="1">'
+					.. string.rep(".", 3 - dots)
+					.. "</font>"
+			)
+		else
+			-- The party the run was made for, on its first floor; whoever
+			-- is here after that.
+			local expected = waiting
+			if DungeonService:GetFloor() <= 1 and roster then
+				expected = math.max(expected, roster:GetExpectedCount() or 0)
+			end
+			local left = if firstLandedAt then START_WARD_SECONDS - (os.clock() - firstLandedAt) else START_WARD_SECONDS
+			if landed > 0 and (landed >= expected or left <= 0) then
+				break
+			end
+			setText(START_WARD_TEXT:format(landed, expected, math.max(math.ceil(left), 0)))
+		end
+		task.wait(GATE_COUNTDOWN_POLL_SECONDS)
+	end
+
+	if barricade.Parent then
+		barricade:SetAttribute(Attributes.BreakableLocked, nil)
+	end
+	DungeonService:SetNextGateMarkerHidden(START_WARD_MARKER_REASON, false)
+	GameClock.Tween(highlight, fade, { FillTransparency = 1, OutlineTransparency = 1 }):Play()
+	if billboard then
+		tweenGateVisuals(nil, billboard, false)
+	end
+	task.delay(GATE_VISUALS_FADE_SECONDS + 0.1, function()
+		ward:Destroy()
+	end)
 end
 
 -- Horizontal unit vector pointing from `gate` toward the room's center —
@@ -561,7 +747,15 @@ function GateService._runGateHold(
 			break
 		end
 
-		task.wait(GATE_COUNTDOWN_POLL_SECONDS)
+		-- A FROZEN game holds the countdown (2026-12-25: the tutorial's
+		-- Events lesson froze the world and this clock ran on under it, so
+		-- the door opened onto the boss with the lesson still up). Only a
+		-- near-stop counts (GameClock's scale under FROZEN_CLOCK_SCALE), so
+		-- the room-clear slow motion does not stretch the wait.
+		local waited = task.wait(GATE_COUNTDOWN_POLL_SECONDS)
+		if GameClock.Scale() < FROZEN_CLOCK_SCALE then
+			deadline += waited
+		end
 	end
 	-- Early-open pause (event holds only): everyone just finished — let
 	-- the moment land for openDelaySeconds before the door moves. The
@@ -1283,7 +1477,19 @@ function GateService.Start(self: typeof(GateService))
 			if timeScale then
 				timeScale:Slow(ROOM_CLEAR_SLOW_SCALE, ROOM_CLEAR_SLOW_HOLD_SECONDS, ROOM_CLEAR_SLOW_OUT_SECONDS)
 			end
-			self:OpenSegmentGate(room.segmentId)
+			-- The first-run tutorial holds its first Combat room shut until
+			-- a crystal is broken (2026-12-26, TutorialService).
+			local segmentId = room.segmentId
+			local tutorial = Blitz.OptionalService("TutorialService")
+			if
+				tutorial
+				and tutorial:HoldSegmentForCrystal(segmentId, function()
+					self:OpenSegmentGate(segmentId)
+				end)
+			then
+				return
+			end
+			self:OpenSegmentGate(segmentId)
 		end
 	end)
 end

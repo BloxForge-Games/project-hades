@@ -39,11 +39,10 @@
 	Motion (all imperative, on the OfferCard handles; the part poses go
 	through handle.tweenPose, CardStage):
 	  * deal:    the cards fly in ONE BY ONE straight up from below the
-	             bottom edge of the view to their slots, each turning
-	             exactly once about its spine as it rises. Both faces show
-	             the card back until the turn passes edge-on at
-	             DEAL_REVEAL_YAW, when the front's cover drops, so the
-	             player sees back, edge, back, edge, front. A light sweep
+	             bottom edge of the view to their slots, back toward the
+	             camera, each turning half way about its spine as it
+	             rises (back, edge, front; a full turn under a cover until
+	             2026-12-25, edge-on twice). A light sweep
 	             crosses each as it lands (and again on the card's own
 	             timer, OfferCard)
 	  * hover:   the card grows in place (toward the camera along the ray
@@ -94,6 +93,24 @@ local COUNTDOWN_URGENT_SECONDS = 5 -- 10 until 2026-11-19
 local COUNTDOWN_FLASH_COLOR = Color3.fromRGB(255, 72, 72)
 local COUNTDOWN_URGENT_COLOR = Color3.fromRGB(205, 50, 50)
 local COUNTDOWN_FLASH_TWEEN = TweenInfo.new(0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+-- Paused (2026-12-23, the user's call: the lesson's own grey and veil on
+-- top of this screen's dim read as black): only the hand greys, every
+-- card under its veil and the title, number and bar in this grey.
+local PAUSED_TEXT_COLOR = Color3.fromRGB(120, 120, 120)
+local PAUSE_SHADE_TWEEN = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+-- The paused cards' veil: LIGHT (2026-12-24, the user's report: the cards
+-- were black). Paused, the cards leave AlwaysOnTop so the lesson's blur
+-- reaches them, and so does the place's ColorCorrection (Contrast 0.3),
+-- which pushes anything dark darker; under the hover veil (0.3: 70% black)
+-- that left nothing of them. 0.65 keeps the cards readable as cards,
+-- dimmed and blurred, behind the lesson.
+-- THE CARDS ARE LEFT ALONE since 2026-12-25 (the user's report, a third
+-- time: still black, and the call: just pause, one semi-transparent black
+-- frame over everything, the lesson on top). They keep AlwaysOnTop, their
+-- own brightness and no veil; the lesson's ScreenGui veil
+-- (TutorialController) dims them with everything else. They are not
+-- blurred: a Lighting blur only reaches a gui that leaves AlwaysOnTop,
+-- and that is what drew them black. The title and countdown still fade.
 local COUNTDOWN_PULSE_SCALE = 1.35
 local COUNTDOWN_PULSE_TWEEN = TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local COUNTDOWN_TICK_SOUND_ID = "rbxassetid://134410911353980"
@@ -165,15 +182,21 @@ local HEADER_OUT_FADE_TWEEN = TweenInfo.new(0.35, Enum.EasingStyle.Sine, Enum.Ea
 local DEAL_STAGGER = 0.3
 local DEAL_LEAD_SECONDS = 0.12
 local DEAL_MOVE_TWEEN = TweenInfo.new(1.05, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-local DEAL_SPIN_TWEEN = TweenInfo.new(1.05, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+-- A HALF TURN FROM ITS BACK (2026-12-25, the user's report: the cards
+-- went invisible for a split second in the flip). A card is a flat part,
+-- so edge-on it has no width; the full turn (0 to 360 under a cover)
+-- passed edge-on TWICE, at 90 and 270, at half its top speed. It now
+-- rises showing its real back (DEAL_START_YAW) and turns half way, so it
+-- is edge-on once, at the Quad-InOut's fastest point. 0.8 s (1.05 for
+-- the full turn).
+local DEAL_SPIN_TWEEN = TweenInfo.new(0.8, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+local DEAL_START_YAW = 180
 local DEAL_SPIN = 360
-local DEAL_REVEAL_YAW = 270
 -- The spin starts this long after the card starts rising (2026-11-06): it
 -- slides up first, then turns over.
 local DEAL_FLIP_DELAY = 0.25
--- When, into the spin, the face turns up: the Quad-InOut passing
--- DEAL_REVEAL_YAW (past the halfway point, t = 1 - sqrt((1 - share) / 2)).
-local DEAL_REVEAL_AT = DEAL_SPIN_TWEEN.Time * (1 - math.sqrt((1 - DEAL_REVEAL_YAW / DEAL_SPIN) / 2))
+-- When, into the spin, the face turns up: half way through the half turn.
+local DEAL_REVEAL_AT = DEAL_SPIN_TWEEN.Time / 2
 local DEAL_FADE_TWEEN = TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
 -- 2026-11-05: Legendary cards (handle.legendaryReveal, OfferCard) are
 -- dealt AFTER the rest: this beat behind the last other card's start,
@@ -236,6 +259,8 @@ local sceneOut = CardScene.sceneOut
 -- Props:
 --   offeredSignal   fires (payload) when the server deals a hand
 --   resolvedSignal  fires (payload) when the server reports an outcome
+--   timerPausedSignal  fires (paused) to stop / restart the countdown
+--   handOpenedSignal   fired (offerId) once a hand's deal has landed
 --   onChoose        (offerId, relicName | nil)
 --   isMobile        () -> boolean  any touch device (tablet card height)
 --   isPhone         () -> boolean  a phone (desktop card height, fixed card text)
@@ -260,6 +285,13 @@ local function Container(props: any)
 	-- The seconds the bar reads as full for this hand (see
 	-- COUNTDOWN_BAR_FULL_SECONDS); reset by the deal.
 	local countdownBarFullRef = React.useRef(COUNTDOWN_BAR_FULL_SECONDS)
+	-- The countdown's pause (the tutorial's relic lesson, 2026-12-23):
+	-- when it stopped (server time), and the seconds paused so far this
+	-- hand, added to its deadline.
+	local pausedAtRef = React.useRef(nil :: number?)
+	local pausedExtraRef = React.useRef(0)
+	-- Whether the pause's grey is on the hand (applied once it is open).
+	local shadedRef = React.useRef(false)
 	local titleAlphaRef = React.useRef(nil)
 	local countdownAlphaRef = React.useRef(nil)
 
@@ -447,17 +479,18 @@ local function Container(props: any)
 
 		local entries = {}
 		forEachHandle(function(relicName, handle)
-			-- Parked out of view below the bottom edge, front toward the
-			-- camera but under its back cover.
+			-- Parked out of view below the bottom edge, its back toward the
+			-- camera.
 			handle.alpha.Value = 1
 			handle.setScale(1)
 			handle.setOffset(UDim2.new())
-			handle.setCover(true)
-			handle.setPose({ x = 0, y = offscreenBelow(), depth = 0, yaw = 0, pitch = 0, roll = 0 })
+			handle.setCover(false)
+			handle.setPose({ x = 0, y = offscreenBelow(), depth = 0, yaw = DEAL_START_YAW, pitch = 0, roll = 0 })
 			table.insert(entries, { name = relicName, handle = handle })
 		end)
 		if #entries == 0 then
 			phaseRef.current = "open"
+			props.handOpenedSignal:Fire(offerRef.current and offerRef.current.OfferId)
 			return
 		end
 		table.sort(entries, function(a, b)
@@ -494,7 +527,6 @@ local function Container(props: any)
 					if offerRef.current ~= thisOffer or phaseRef.current == "closed" then
 						return
 					end
-					handle.revealAtYaw(DEAL_REVEAL_YAW)
 					local spin = handle.tweenPose({ yaw = DEAL_SPIN }, DEAL_SPIN_TWEEN)
 					-- The text follows the art in, a beat later (OfferCard).
 					handle.revealDescription()
@@ -533,6 +565,7 @@ local function Container(props: any)
 		task.delay(lastStart + math.max(DEAL_MOVE_TWEEN.Time, DEAL_FLIP_DELAY + DEAL_SPIN_TWEEN.Time) + 0.05, function()
 			if offerRef.current == thisOffer and phaseRef.current == "dealing" then
 				phaseRef.current = "open"
+				props.handOpenedSignal:Fire(thisOffer.OfferId)
 				applyPendingHover()
 			end
 		end)
@@ -610,8 +643,14 @@ local function Container(props: any)
 		end
 	end
 
+	-- Paused (the tutorial's relic lesson, 2026-12-23): the cards take no
+	-- hover or pick either. They read the cursor themselves, so the
+	-- lesson's veil over them does not stop them.
 	local function isInteractable(): boolean
-		return phaseRef.current == "open" and offerRef.current ~= nil and not trayOpenRef.current
+		return phaseRef.current == "open"
+			and offerRef.current ~= nil
+			and not trayOpenRef.current
+			and pausedAtRef.current == nil
 	end
 
 	-- The relic tray opened: drop any hover so no card stays lifted or
@@ -770,7 +809,27 @@ local function Container(props: any)
 				return
 			end
 			offerRef.current = payload
+			pausedExtraRef.current = 0
+			shadedRef.current = false
+			if pausedAtRef.current then
+				pausedAtRef.current = workspace:GetServerTimeNow()
+			end
 			setOffer(payload)
+		end)
+		local pausedConnection = props.timerPausedSignal:Connect(function(paused: boolean)
+			local now = workspace:GetServerTimeNow()
+			if paused and not pausedAtRef.current then
+				pausedAtRef.current = now
+				-- Drop any hover or selection, as the relic tray does.
+				hoveredRef.current = nil
+				forEachHandle(function(_, handle)
+					handle.setHover(false)
+					handle.setDim(false)
+				end)
+			elseif not paused and pausedAtRef.current then
+				pausedExtraRef.current += now - pausedAtRef.current
+				pausedAtRef.current = nil
+			end
 		end)
 		local resolvedConnection = props.resolvedSignal:Connect(function(payload)
 			local current = offerRef.current
@@ -797,6 +856,7 @@ local function Container(props: any)
 		return function()
 			offeredConnection:Disconnect()
 			resolvedConnection:Disconnect()
+			pausedConnection:Disconnect()
 			-- Unmounting mid-hand must not leave the HUD held or the world
 			-- receded.
 			holdHud(false)
@@ -860,13 +920,48 @@ local function Container(props: any)
 	-- the last COUNTDOWN_URGENT_SECONDS also tick (red flash, pulse, sound)
 	-- while the hand is still up.
 	React.useEffect(function()
+		-- The pause's grey, on and off (see PAUSED_TEXT_COLOR): on once the
+		-- hand is open, so a deal in progress does not lift it.
+		local function applyPauseShade(on: boolean)
+			shadedRef.current = on
+			forEachHandle(function(_, handle)
+				-- A card dimmed by the hover focus comes back to full.
+				if on then
+					handle.setDim(false)
+				end
+			end)
+			-- The header comes back only on a hand still up: a leaving
+			-- hand's exit tweens own its alpha.
+			if on or phaseRef.current == "open" then
+				local alpha = if on then 1 else 0
+				tween(titleAlphaRef.current, PAUSE_SHADE_TWEEN, { Value = alpha })
+				tween(countdownAlphaRef.current, PAUSE_SHADE_TWEEN, { Value = alpha })
+			end
+			tween(titleRef.current, PAUSE_SHADE_TWEEN, { TextColor3 = if on then PAUSED_TEXT_COLOR else TEXT_COLOR })
+			tween(
+				countdownRef.current,
+				PAUSE_SHADE_TWEEN,
+				{ TextColor3 = if on then PAUSED_TEXT_COLOR else COUNTDOWN_COLOR }
+			)
+			tween(
+				countdownBarFillRef.current,
+				PAUSE_SHADE_TWEEN,
+				{ BackgroundColor3 = if on then PAUSED_TEXT_COLOR else COUNTDOWN_BAR_FILL_COLOR }
+			)
+		end
+
 		local connection = RunService.RenderStepped:Connect(function()
+			local wantShade = pausedAtRef.current ~= nil
+			if wantShade ~= shadedRef.current and (not wantShade or phaseRef.current == "open") then
+				applyPauseShade(wantShade)
+			end
 			local current = offerRef.current
 			local countdown = countdownRef.current
 			if not current or not countdown then
 				return
 			end
-			local secondsLeft = math.max(0, current.ExpiresAt - workspace:GetServerTimeNow())
+			local now = pausedAtRef.current or workspace:GetServerTimeNow()
+			local secondsLeft = math.max(0, current.ExpiresAt + pausedExtraRef.current - now)
 			-- The bar drains continuously, every frame, on the exact time.
 			local fill = countdownBarFillRef.current
 			if fill then

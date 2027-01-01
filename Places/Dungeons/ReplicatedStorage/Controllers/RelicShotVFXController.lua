@@ -450,7 +450,7 @@ local function flat(vector: Vector3): Vector3
 	return Vector3.new(vector.X, 0, vector.Z)
 end
 
--- The Paintball's second draw (Neutral's PaintballDraw): the shooter's own
+-- The Paintball's second draw (Balance's PaintballDraw): the shooter's own
 -- client plays it `delay` seconds after the shot that set it off, so its
 -- release meets the Paintball leaving (2026-11-08).
 function RelicShotVFXController.DoubleShot(_self: typeof(RelicShotVFXController), caster: Player?, delay: number)

@@ -141,6 +141,12 @@ local DROP_ATTACHMENT_NAME = "DropAttachment"
 -- Marks gear that fell out of a Miniboss / Boss chest rather than off a
 -- corpse. Read by Client/Components/GearDrop for the pop-out blip.
 local ATTR_FROM_CHEST = "ChestDrop"
+-- Treasure Hunter (skill tree): the rarity one step up from each.
+local CHEST_RARITY_UPGRADES: { [string]: string } = {
+	[ItemRarity.Common] = ItemRarity.Rare,
+	[ItemRarity.Rare] = ItemRarity.Epic,
+	[ItemRarity.Epic] = ItemRarity.Legendary,
+}
 -- Set on every item but the first of a death spill: the client skips the
 -- throw pop for it, so a burst of gear makes one sound, not one per item.
 local ATTR_SILENT_POP = "SilentPop"
@@ -149,6 +155,12 @@ local ATTR_SILENT_POP = "SilentPop"
 -- the relic system since the same name + rarity layout fits gear too.
 
 --[ Service ]--
+
+-- The tutorial's sure drop (see DropGear): the kills counted for each
+-- first-run player, the kill it falls on, and whether one has fallen.
+local TUTORIAL_DROP_FROM_KILL = 2
+local TUTORIAL_DROP_BY_KILL = 7
+local tutorialDrops: { [Player]: { kills: number, at: number, done: boolean } } = setmetatable({}, { __mode = "k" }) :: any
 
 local GearDropService = {
 	Name = "GearDropService",
@@ -1111,7 +1123,32 @@ function GearDropService.DropGear(
 	-- drop chance for owners (its rarity half is the escalating floor
 	-- below).
 	local dropChance = enemyConfig.dropChance
-	if math.random() > dropChance then
+	-- THE TUTORIAL'S ONE SURE DROP (2026-12-25, the user's call): a first
+	-- run always sees a piece of gear fall from an ordinary enemy, on a
+	-- kill picked at random among its first TUTORIAL_DROP_BY_KILL, unless
+	-- luck has dropped one already.
+	local sure = false
+	if not fromChest and enemyType ~= EnemyTypes.Boss and enemyType ~= EnemyTypes.Miniboss then
+		local tutorial = Blitz.OptionalService("TutorialService")
+		if tutorial and tutorial:IsTutorialPlayer(player) then
+			local record = tutorialDrops[player]
+			if not record then
+				record = { kills = 0, at = math.random(TUTORIAL_DROP_FROM_KILL, TUTORIAL_DROP_BY_KILL), done = false }
+				tutorialDrops[player] = record
+			end
+			record.kills += 1
+			if not record.done and record.kills >= record.at then
+				sure = true
+			end
+			if sure or math.random() <= dropChance then
+				record.done = true
+			else
+				return {}
+			end
+			sure = true
+		end
+	end
+	if not sure and math.random() > dropChance then
 		return {}
 	end
 
@@ -1161,6 +1198,15 @@ function GearDropService.DropGear(
 		-- nothing. (2026-12-04: Mythic was "Legendary" and the downgrade
 		-- "Epic"; every standard piece can now roll Legendary.)
 		local rolledRarity = rollItemRarity(self:_getLuckyRarityWeights(player) or {}, ItemRarity.Common)
+		-- Treasure Hunter (the Balance skill tree, 2026-12-25): a boss
+		-- chest's piece has the node's chance to come one rarity higher,
+		-- up to Legendary (never into Mythic: those are the uniques).
+		if fromChest and player then
+			local upgraded = CHEST_RARITY_UPGRADES[rolledRarity]
+			if upgraded and math.random() < PlayerStatsService:GetGearStat(player, "ChestRarityChance") then
+				rolledRarity = upgraded
+			end
+		end
 		-- The run's weapon + armor guarantee may pin this slot's type.
 		local requiredType = self:_guaranteedType(player, enemyType, dropCount - slot + 1)
 		local slotPool = poolOfType(pool, requiredType)

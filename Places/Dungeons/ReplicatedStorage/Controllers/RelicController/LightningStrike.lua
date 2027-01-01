@@ -44,7 +44,9 @@ local IMPACT_EMIT = 10
 local BODY_EMIT_DELAY = 0.1
 local CLEANUP_SECONDS = 5
 -- The bolt, of the size authored on the asset.
-local STRIKE_SCALE = 1.15
+-- 1.35 since 2026-12-25 (1.15 before; the user's call: a bit larger, in
+-- step with the hit's radius, DamageService LIGHTNING_STRIKE_RADIUS).
+local STRIKE_SCALE = 1.35
 -- The small camera shake as the bolt lands, for a local player this
 -- close to the strike.
 local SHAKE_DELAY = 0.25
@@ -53,7 +55,7 @@ local SHAKE_RANGE_STUDS = 45
 local DUST_VFX = "GroundDust"
 local DUST_GROUND_SNAP_STUDS = 12
 -- Of its authored size (2026-11-28: at 1 it read too big under the bolt).
-local DUST_SCALE = 0.6
+local DUST_SCALE = 0.75
 -- The strike's sound (2026-11-28, in place of the two explosions authored
 -- on the asset). Quiet on purpose: the Horn's trail lands three strikes
 -- 0.12 s apart and they overlap.

@@ -54,6 +54,7 @@ local EnemyType = require(ReplicatedStorage.Submodules.Core.Shared.Enums.EnemyTy
 local ArcaneNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ArcaneNames)
 local StatusConditions = require(ReplicatedStorage.Submodules.Core.Shared.Enums.StatusConditions)
 local StatusConditionData = require(ReplicatedStorage.Submodules.Core.Shared.Data.StatusConditionData)
+local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicData)
 local TagList = require(ReplicatedStorage.Submodules.Core.Shared.Enums.TagList)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
 local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneData)
@@ -171,7 +172,7 @@ local TRICK_OR_TRAP_BOMBS: BombSpec = {
 	end,
 }
 
--- Fuse Bomb (Neutral Rare): the pumpkin recipe — same fuse, same cap
+-- Fuse Bomb (Balance Rare): the pumpkin recipe — same fuse, same cap
 -- machinery (its OWN BOMB_LIMIT_PER_RELIC counter, not one shared with the
 -- pumpkins), same hitbox — but ONE bomb per takedown (no 1-3 roll), the
 -- Fuse Bomb model (relicName rides the client payload), and the blast is
@@ -522,6 +523,16 @@ local function handleAssists(context: Context)
 			context.model:SetAttribute("FractureShattered", true)
 			local fractureConfig = StatusConditionData[StatusConditions.Fractured]
 			local orbChance = (fractureConfig and fractureConfig.fractureOrbChance) or 0
+			-- Riot Shield (2026-12-25, a quiet Earth relic): the player who
+			-- Fractured this enemy owns it -> its data.orbChanceBonus more.
+			local fracturedBy = (StatusConditionService :: any):GetStatusSourcePlayer(
+				context.model,
+				StatusConditions.Fractured
+			)
+			if fracturedBy and RelicService:GetSpecificRelicRegistry(fracturedBy, RelicNames["Riot Shield"]) > 0 then
+				local riotShield = RelicData[RelicNames["Riot Shield"]]
+				orbChance += (riotShield and riotShield.data and riotShield.data.orbChanceBonus) or 0
+			end
 			if math.random() < orbChance then
 				DropService.OnDropRequested:Fire(
 					context.rootPart,
@@ -564,6 +575,11 @@ end
 -- corrupted grunt rolls its own row (DungeonData, EnemyTypes.Corrupted).
 local function dropGear(context: Context)
 	if not GearDropService then
+		return
+	end
+	-- A boss fight's sent-in enemies (MobService.CheckBossAdds): Orbs and
+	-- Takedowns, no gear.
+	if context.model:GetAttribute(Attributes.NoGearDrop) == true then
 		return
 	end
 	local dropKey = if isCorrupted(context.model) then EnemyType.Corrupted else context.enemyType

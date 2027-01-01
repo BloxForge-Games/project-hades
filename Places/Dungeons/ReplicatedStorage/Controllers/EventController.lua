@@ -126,6 +126,8 @@ local EventController = {
 	-- The coins the active fountain's Pray pays (its PrayCoins attribute,
 	-- stamped by EventService), read by the graph's option text.
 	FountainPrayCoins = 0,
+	-- The Arcane Crystals the Blessing Shrine's Meditate pays (PrayCrystals).
+	FountainPrayCrystals = 0,
 	-- The percent of Maximum Health its heal restores (HealPercent, also
 	-- stamped by EventService; it grows with the layer).
 	FountainHealPercent = 0,
@@ -368,6 +370,8 @@ function EventController.BeginFountainDialogue(self: typeof(EventController))
 	end
 	local prayCoins = model:GetAttribute("PrayCoins")
 	self.FountainPrayCoins = if type(prayCoins) == "number" then prayCoins else 0
+	local prayCrystals = model:GetAttribute("PrayCrystals")
+	self.FountainPrayCrystals = if type(prayCrystals) == "number" then prayCrystals else 0
 	local healPercent = model:GetAttribute("HealPercent")
 	self.FountainHealPercent = if type(healPercent) == "number" then healPercent else 0
 	local ok, spent = pcall(function()
@@ -399,6 +403,18 @@ function EventController.ChooseFountainPray(self: typeof(EventController))
 	end
 	pcall(function()
 		DungeonNetwork.PrayAtFountain.Invoke(model)
+	end)
+end
+
+-- The Blessing Shrine's third choice (2026-12-25): its Crystals.
+function EventController.ChooseFountainMeditate(self: typeof(EventController))
+	self.FountainChoice = "meditate"
+	local model = DialogueBillboardInterface and DialogueBillboardInterface:GetActiveDialogueModel()
+	if not model then
+		return
+	end
+	pcall(function()
+		DungeonNetwork.MeditateAtFountain.Invoke(model)
 	end)
 end
 

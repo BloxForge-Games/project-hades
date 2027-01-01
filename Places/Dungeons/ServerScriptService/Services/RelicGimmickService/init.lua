@@ -99,7 +99,7 @@ type TreeModule = {
 	-- The moment a dodge BEGINS (2026-12-01, the Katana's prime).
 	onDodgeStart: ((player: Player) -> ())?,
 	onPerfectDodge: ((player: Player) -> ())?,
-	onSpellCast: ((player: Player, vfxName: string, castCFrame: CFrame?) -> ())?,
+	onSpellCast: ((player: Player, vfxName: string, castCFrame: CFrame?, manaPaid: number?) -> ())?,
 	onSpellHit: ((player: Player, vfxName: string, model: Model, hitAt: Vector3?, impactAt: (Vector3 | false)?) -> ())?,
 	onStatusTick: ((player: Player, model: Model, status: string) -> ())?,
 	onStatusApplied: ((player: Player, model: Model, status: string) -> ())?,
@@ -160,11 +160,13 @@ function RelicGimmickService.OnSpellCast(
 	self: typeof(RelicGimmickService),
 	player: Player,
 	vfxName: string,
-	castCFrame: CFrame?
+	castCFrame: CFrame?,
+	-- The Mana this cast cost its caster (Blizzard Wand's refund).
+	manaPaid: number?
 )
 	for _, tree in self._trees do
 		if tree.onSpellCast then
-			tree.onSpellCast(player, vfxName, castCFrame)
+			tree.onSpellCast(player, vfxName, castCFrame, manaPaid)
 		end
 	end
 end
@@ -386,6 +388,11 @@ function RelicGimmickService.Start(self: typeof(RelicGimmickService))
 		while true do
 			GameClock.Wait(1)
 			for _, player in Players:GetPlayers() do
+				-- Not for a player who is down or dead, nor in a cutscene
+				-- (gimmickHelpers.held, 2026-12-24): their relics wait.
+				if gimmickHelpers.held(player) then
+					continue
+				end
 				for _, tree in self._trees do
 					if tree.onTick then
 						tree.onTick(player)

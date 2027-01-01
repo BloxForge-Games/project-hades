@@ -6,12 +6,12 @@
 	hit here is a relic burst on the untyped lane; every number is the
 	relic's RelicData `data`:
 
-	  Golden Steampunk Gloves  every swingsDaggers / swingsSword /
-	                        swingsGreatsword melee SWING (4 / 3 / 2) sends a
-	                        shockwave out of the enemy the swing struck
-	                        (or just ahead when it struck nothing):
-	                        Power-scaled damage in `radius` and Fracture on
-	                        everything in it.
+	  Golden Steampunk Gloves  every `everyHits` melee swings THAT HIT
+	                        (one a swing, however many it hit) sends a
+	                        shockwave out just ahead of the owner:
+	                        Power-scaled damage in `radius`, Fracture on
+	                        everything in it, and a push knockbackScale
+	                        times the melee weapon's (2026-12-25).
 	  Earth Protection Orb  THE ORB BANK: a Health or Mana Orb collected
 	                        while that bar is at storeThreshold (95%) of
 	                        its max is stored (up to maxOrbs; DropService
@@ -22,9 +22,11 @@
 	                        character's EarthOrbBank attribute (one letter
 	                        per orb, H / M) for EarthOrbBankController.
 	  Bundle of TNT         an Orb pickup grants a shieldPercent Shield for
-	                        shieldSeconds, tagged; when the owner's last
-	                        tagged Shield ends (expired or broken,
-	                        ShieldService.OnTaggedShieldEnded) it explodes
+	                        shieldSeconds; when the owner's WHOLE Shield
+	                        is gone (the last of it expired or broken,
+	                        ShieldService.OnShieldEnded; 2026-12-26: one
+	                        blast per stack, each Shield in it went off
+	                        before) it explodes
 	                        for damagePerLevel x level in `radius`,
 	                        Fracturing everything hit, once per
 	                        cooldownSeconds.
@@ -42,6 +44,9 @@
 	                        damagePerLevel x level in `radius`, x
 	                        fracturedMultiplier on enemies already
 	                        Fractured, then Fractures everything hit.
+	                        Every quake also grants the owner and each
+	                        ally inside it a shieldPercent Shield for
+	                        shieldSeconds (2026-12-25).
 
 	The visuals are helpers.fx packets (RelicGimmickFXController draws
 	Boulder and Quake) and the TNT blast's own broadcast
@@ -61,6 +66,7 @@ local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Fu
 local combatProximity = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.combatProximity)
 local RelicNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Relic)
 local helpers = require(script.Parent.Lib.gimmickHelpers)
+local relicTriggers = require(script.Parent.Lib.relicTriggers)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
 
 local GLOVES = RelicNames["Golden Steampunk Gloves"]
@@ -75,7 +81,6 @@ local HORN = RelicNames["Earth Summoning Horn"]
 local GOLEM = RelicNames["Golem's Hammer"]
 -- Health and Mana back on Fractured takedowns (2026-12-07; Space
 -- Sandwich's until 2026-12-08).
-local LELAND = RelicNames["Leland the Lolturtle"]
 
 -- The character attribute carrying the bank: one letter per stored orb
 -- (ORB_LETTERS), nil when empty. EarthOrbBankController reads it.
@@ -85,8 +90,8 @@ local ORB_LETTERS: { [string]: string } = {
 	[DropTypes.Mana] = "M",
 }
 
--- Bundle of TNT's Shields carry this tag, so only THEY detonate when they
--- end (ShieldService.OnTaggedShieldEnded).
+-- Bundle of TNT's Shields carry this tag (nothing reads it since
+-- 2026-12-26: the blast waits for the owner's whole Shield to go).
 local TNT_SHIELD_TAG = "BundleOfTnt"
 
 -- Golem's Hammer: damage dealt or taken keeps the owner "in combat" this
@@ -150,9 +155,10 @@ end
 
 --[ Golden Steampunk Gloves ]--
 
--- Enemies each owner's CURRENT melee swing has hit so far (onMeleeHit
--- counts them; the swing's own hook, which runs after its hits, reads and
--- clears it).
+-- Melee swings THAT HIT each owner has landed since their last shockwave
+-- (2026-12-25, later: one per swing that connects, however many enemies
+-- it hit; each enemy hit counted that morning, so one wide swing set it
+-- off). With one to go the weapon glows (relicTriggers, Earth's orange).
 local glovesHits: { [Player]: number } = {}
 
 -- The shockwave out of `center`: every enemy in `radius` takes the
@@ -163,22 +169,39 @@ local function glovesShockwave(player: Player, center: Vector3)
 	helpers.fx("Shockwave", center - Vector3.new(0, 2.5, 0), nil, radius, 0.4, player)
 	helpers.hitBreakables(player, center, radius)
 	local damage = helpers.levelDamage(player, helpers.data(GLOVES, "damagePerLevel", 30))
+	local damageService = helpers.damageService()
+	local push = damageService:GetMeleeKnockbackStuds(player) * helpers.data(GLOVES, "knockbackScale", 2)
 	forEachEnemyInRadius(center, radius, function(other: Model, humanoid: Humanoid)
 		fractureHit(player, other, humanoid, damage)
+		damageService:PushMob(player, other, push)
 	end)
 end
 
--- A melee swing has resolved: one that hit minEnemies (3) or more enemies
--- bursts the shockwave in front of the player (2026-11-29). This hook runs
--- after the swing's hits, which onMeleeHit counted.
--- (Every 3rd swing, a whiff included, before; "charged when you are hit"
--- and "the first melee hit on each enemy" were tried on 2026-11-28.)
-local function resolveGlovesSwing(player: Player)
-	local hits = glovesHits[player] or 0
-	glovesHits[player] = nil
-	if hits < helpers.data(GLOVES, "minEnemies", 3) or not helpers.owns(player, GLOVES) then
+-- A melee swing has resolved: once the owner's hits reach everyHits (3)
+-- it bursts the shockwave in front of them and the count starts again
+-- (2026-12-25). This hook runs after the swing's hits, which onMeleeHit
+-- counted.
+-- (A swing that hit 3+ enemies from 2026-11-29; every 3rd swing, a whiff
+-- included, before; "charged when you are hit" and "the first melee hit
+-- on each enemy" were tried on 2026-11-28.)
+local function resolveGlovesSwing(player: Player, connected: boolean)
+	if not helpers.owns(player, GLOVES) then
+		glovesHits[player] = nil
+		relicTriggers.set(player, GLOVES, false)
 		return
 	end
+	if not connected then
+		return
+	end
+	local needed = helpers.data(GLOVES, "everyHits", 3)
+	local count = (glovesHits[player] or 0) + 1
+	if count < needed then
+		glovesHits[player] = count
+		relicTriggers.set(player, GLOVES, count == needed - 1)
+		return
+	end
+	glovesHits[player] = nil
+	relicTriggers.set(player, GLOVES, false)
 	local root = getRoot.fromPlayer(player)
 	if root then
 		local flat = root.CFrame.LookVector * Vector3.new(1, 0, 1)
@@ -337,7 +360,7 @@ local function detonateTnt(owner: Player, holder: Player)
 
 	local position = root.Position
 	local radius = helpers.data(TNT, "radius", 10)
-	local damage = helpers.levelDamage(owner, helpers.data(TNT, "damagePerLevel", 25))
+	local damage = helpers.levelDamage(owner, helpers.data(TNT, "damagePerLevel", 40))
 	-- Every client plays GameAssets.VFX.BundleOfTNT.Explosion there
 	-- (RelicController's handler).
 	RelicNetwork.TntExplosionEffect.FireAll(position)
@@ -464,13 +487,13 @@ local function inCombat(state: GolemState, root: BasePart, now: number): boolean
 	if now - state.lastCombat < COMBAT_LINGER_SECONDS then
 		return true
 	end
-	return combatProximity.isNearLivingMob(root.Position, helpers.data(GOLEM, "radius", 12))
+	return combatProximity.isNearLivingMob(root.Position, helpers.data(GOLEM, "radius", 14))
 end
 
 local function quake(player: Player, root: BasePart)
-	local radius = helpers.data(GOLEM, "radius", 12)
+	local radius = helpers.data(GOLEM, "radius", 14)
 	local damage = helpers.levelDamage(player, helpers.data(GOLEM, "damagePerLevel", 25))
-	local fracturedMultiplier = helpers.data(GOLEM, "fracturedMultiplier", 2)
+	local fracturedMultiplier = helpers.data(GOLEM, "fracturedMultiplier", 1.5)
 	local center = root.Position
 	helpers.fx("Quake", center, nil, radius, nil, player)
 	GameClock.Delay(QUAKE_WINDUP_SECONDS, function()
@@ -482,6 +505,17 @@ local function quake(player: Player, root: BasePart)
 			local dealt = if isFractured(model) then math.round(damage * fracturedMultiplier) else damage
 			fractureHit(player, model, humanoid, dealt)
 		end)
+		-- Its Shield: the owner, and every ally standing in the quake.
+		local shieldPercent = helpers.data(GOLEM, "shieldPercent", 0.05)
+		local shieldSeconds = helpers.data(GOLEM, "shieldSeconds", 5)
+		for _, other in Players:GetPlayers() do
+			if other == player or not isDown(other) then
+				local otherRoot = getRoot.fromPlayer(other)
+				if other == player or (otherRoot and (otherRoot.Position - center).Magnitude <= radius) then
+					shieldService():GrantShield(player, other, shieldPercent, shieldSeconds)
+				end
+			end
+		end
 	end)
 end
 
@@ -511,17 +545,12 @@ function Earth.onMeleeSwing(
 	_origin: Vector3,
 	_look: Vector3,
 	_swingDamage: number,
-	_connected: boolean,
+	connected: boolean,
 	_weaponType: string?,
 	_startedAt: number?,
 	_comboStep: number?
 )
-	resolveGlovesSwing(player)
-end
-
--- One enemy hit by the swing in progress, for the Gloves.
-function Earth.onMeleeHit(player: Player, _model: Model, _damage: number)
-	glovesHits[player] = (glovesHits[player] or 0) + 1
+	resolveGlovesSwing(player, connected)
 end
 
 -- Every weapon or spell hit: damage dealt keeps a Golem owner in combat.
@@ -550,6 +579,13 @@ end
 -- empties the bank and stops the quakes), and the Golem watcher follows
 -- the character.
 function Earth.onTick(player: Player)
+	-- War Rocks' card shows what it is worth right now: the Player's
+	-- standing Defense (DamageService.GetStandingDefense), for everyone,
+	-- so an offer shows it before the relic is owned.
+	local standing = math.round(helpers.damageService():GetStandingDefense(player) * 1000) / 1000
+	if player:GetAttribute("StandingDefense") ~= standing then
+		player:SetAttribute("StandingDefense", standing)
+	end
 	if not helpers.owns(player, ORB_BANK) then
 		clearBank(player)
 	else
@@ -568,19 +604,14 @@ function Earth.onTick(player: Player)
 	end
 end
 
--- LELAND THE LOLTURTLE (2026-12-08; Space Sandwich's 2026-12-07): a takedown of a FRACTURED enemy gives back
--- healthFraction of max Health and manaFraction of max Mana. Read before
--- MobDeath spends the Fracture on its orb roll.
-function Earth.onTakedown(player: Player, model: Model, position: Vector3, _lastHitKind: string?)
-	if not helpers.owns(player, LELAND) then
-		return
+-- (Leland the Lolturtle's Fractured-takedown heal lived here until
+-- 2026-12-27; it is an orb relic now, DropService.RestoreOrb.)
+
+-- A fresh character: the Gloves' count starts over with its glow.
+function Earth.onWeaponStowed(player: Player, lane: string)
+	if lane == "Melee" then
+		glovesHits[player] = nil
 	end
-	if not helpers.statusService():IsStatusActive(model, StatusConditions.Fractured) then
-		return
-	end
-	helpers.restoreHealth(player, helpers.data(LELAND, "healthFraction", 0.01))
-	helpers.restoreMana(player, helpers.data(LELAND, "manaFraction", 0.01))
-	helpers.fx("SandwichFeast", position, nil, nil, nil, player)
 end
 
 function Earth.onPlayerRemoved(player: Player)
@@ -598,10 +629,10 @@ do
 	local drops = dropService()
 	drops.OrbBankIntercept = interceptOrb
 	drops.OnDropCollected:Connect(onOrbCollected)
-	shieldService().OnTaggedShieldEnded:Connect(function(holder: Player, applier: Player, tag: string)
-		if tag == TNT_SHIELD_TAG then
-			detonateTnt(applier, holder)
-		end
+	-- A TNT owner's whole Shield is gone, broken or expired (2026-12-26,
+	-- the user's call: stacked Shields are one Shield, one blast).
+	shieldService().OnShieldEnded:Connect(function(holder: Player)
+		detonateTnt(holder, holder)
 	end)
 end
 

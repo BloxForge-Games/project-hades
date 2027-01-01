@@ -70,6 +70,24 @@
 	storage can be tested end to end. Any of the ten enchantments, weapon
 	or armor; no tier rolls one at the scroll odds (60 / 30 / 10).
 
+	--- /artcards [1-3] and /arttray [clear] ---
+
+	For showing the UI to an ARTIST with no real relic on screen
+	(2026-12-23). They use the seven "Placeholder Relic" rows at the end of
+	RelicData: the default icon, filler text, one per tree across the tiers.
+	/artcards deals three of them as a relic offer that stays up for
+	ART_OFFER_SECONDS (a number picks another hand). /arttray swaps YOUR
+	relics for all seven (every tray box open) and fills the free Run Bag
+	slots with ordinary gear; "clear" takes the placeholders back out.
+
+	--- /tutorial ---
+
+	Restarts THIS run as the first-run tutorial (2026-12-23), whatever the
+	caller's profile says: the floor fades out and is torn down, and a fresh
+	one-floor Easy run of this dungeon is built as the tutorial's
+	(TutorialService:ForceRun, RunFlowService:RestartRun), everyone landing
+	on its start. Works in Studio, with no Lobby.
+
 	--- /wipedata ---
 
 	Resets the CALLER's own profile to the DataTemplate defaults
@@ -112,6 +130,8 @@ local RelicData = require(ReplicatedStorage.Submodules.Core.Shared.Data.RelicDat
 local ElementTrees = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ElementTrees)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
+local TutorialData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TutorialData)
+local Difficulty = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Difficulty)
 local BonusStatData = require(ReplicatedStorage.Submodules.Core.Shared.Data.BonusStatData)
 local rollBonusStats = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.rollBonusStats)
 local EnchantmentData = require(ReplicatedStorage.Submodules.Core.Shared.Data.EnchantmentData)
@@ -137,6 +157,10 @@ local ArcaneNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Arcan
 local arcaneIndex = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Arcane.arcaneIndex)
 local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneData)
 local FriendBonusData = require(ReplicatedStorage.Submodules.Core.Shared.Data.FriendBonusData)
+local ArmorPieceData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArmorPieceData)
+local GearTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.GearTypes)
+local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
+local rollGearEntry = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Inventory.rollGearEntry)
 
 -- /spell: the prototype spells it hands out, by alias, with the slot each
 -- goes to when none is given.
@@ -162,6 +186,8 @@ local SPELL_GRANTS: { [string]: { name: string, slot: number } } = {
 -- RunFlowService's Studio-only difficulty pick; /difficulty writes it so a
 -- Studio restart replays the chosen tier.
 local DEBUG_DIFFICULTY_ATTRIBUTE = "DebugDifficulty"
+-- /noattacks: mobs only chase (MobBase._runAttack, same name there).
+local DEBUG_NO_ATTACKS_ATTRIBUTE = "DebugMobsNoAttacks"
 
 -- A Difficulty id from the name PLAYERS see (Normal / Hard / Nightmare,
 -- DifficultyData.DisplayName), case-insensitive. The ids (Easy / Normal /
@@ -195,11 +221,68 @@ end
 -- /allcards: the gallery each player is watching ([player] = its token;
 -- a new /allcards or "/allcards stop" replaces it, ending the old one).
 local galleries: { [Player]: {} } = {}
-local GALLERY_TREE_ORDER = { "Blaze", "Frost", "Storm", "Venom", "Earth", "Neutral" }
+local GALLERY_TREE_ORDER = { "Blaze", "Frost", "Storm", "Venom", "Earth", "Balance" }
 local GALLERY_RARITY_ORDER = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Duo", "Cursed" }
 
 local function getRelicOfferService(): any
 	return (require :: any)(ServerScriptService.Services.RelicOfferService)
+end
+
+-- /artcards and /arttray: the dummy relics (RelicData, at the end), in
+-- tray order, and the hands /artcards deals from them (indices).
+local ART_RELICS: { string } = {
+	RelicNames["Placeholder Relic 1"],
+	RelicNames["Placeholder Relic 2"],
+	RelicNames["Placeholder Relic 3"],
+	RelicNames["Placeholder Relic 4"],
+	RelicNames["Placeholder Relic 5"],
+	RelicNames["Placeholder Relic 6"],
+	RelicNames["Placeholder Relic 7"],
+}
+-- Rare / Epic / Legendary; Common / Rare / Epic; Epic / Legendary / Cursed.
+local ART_HANDS: { { number } } = { { 2, 3, 4 }, { 1, 5, 6 }, { 3, 4, 7 } }
+-- How long an /artcards hand stays up before the auto-pick.
+local ART_OFFER_SECONDS = 600
+-- The ordinary gear /arttray puts in the Run Bag, cycled through these
+-- tiers (a weapon pinned to a rarity keeps its own).
+local ART_BAG_RARITIES = { ItemRarity.Common, ItemRarity.Rare, ItemRarity.Epic, ItemRarity.Legendary }
+
+-- Every weapon with a model and every armor piece, alternating, by name:
+-- what /arttray fills the bag from.
+local function artBagCatalogue(): { { name: string, gearType: string, armorSlot: string?, rarity: string? } }
+	local weapons, armor = {}, {}
+	local models = ReplicatedStorage.GameAssets:FindFirstChild("Weapons")
+	for _, catalogue in { MeleeWeaponData :: { [string]: any }, RangedWeaponData :: { [string]: any } } do
+		for name, data in catalogue do
+			if models and models:FindFirstChild(name) then
+				table.insert(weapons, {
+					name = name,
+					gearType = GearTypes.Weapon,
+					rarity = if type(data) == "table" and type(data.rarity) == "string" then data.rarity else nil,
+				})
+			end
+		end
+	end
+	for name, data in ArmorPieceData :: { [string]: any } do
+		if type(data) == "table" and type(data.slot) == "string" then
+			table.insert(armor, { name = name, gearType = GearTypes.Armor, armorSlot = data.slot })
+		end
+	end
+	local function byName(a: { name: string }, b: { name: string }): boolean
+		return a.name < b.name
+	end
+	table.sort(weapons, byName)
+	table.sort(armor, byName)
+	local list = {}
+	for index = 1, math.max(#weapons, #armor) do
+		if weapons[index] then
+			table.insert(list, weapons[index])
+		end
+		if armor[index] then
+			table.insert(list, armor[index])
+		end
+	end
+	return list
 end
 
 -- A relic name squashed for matching typed input: lower case, letters and
@@ -494,7 +577,10 @@ local function grantTree(player: Player, tree: string): string
 		end
 	end
 	if relicService:GetRelicSlots(player) < #names then
-		relicService:SetRelicSlots(player, #names)
+		-- Past the 8-slot cap: a tree is nine relics, and the command
+		-- always gives all of them (its Legendary sorted last and was
+		-- refused at the cap, 2026-12-25).
+		relicService:SetRelicSlots(player, #names, true)
 	end
 	local granted: { string } = {}
 	for _, name in names do
@@ -697,23 +783,35 @@ COMMANDS = {
 		end,
 	},
 	fightboss = {
-		usage = "/fightboss executioner | puppeteer | ninetails",
-		description = "Starts a fight against that layer boss in this floor's boss arena (this floor's scaling and music). Pair with /difficulty to test its harder moves.",
+		usage = "/fightboss executioner | redexecutioner | ninetails | puppeteer",
+		description = "Starts a fight against that layer boss in this floor's boss arena (this floor's scaling and music): 1 executioner, 2 redexecutioner (Layer 2's red one, red attacks), 3 ninetails. puppeteer is the unfinished old Layer 2 boss. Pair with /difficulty to test its harder moves.",
 		handler = function(_player: Player, args: { string }): string?
 			local bosses: { [string]: string } = {
 				executioner = MobNames["Runic Executioner"],
 				zabuza = MobNames["Runic Executioner"],
 				["1"] = MobNames["Runic Executioner"],
+				-- Layer 2's boss since 2026-12-25: the red-leaved Executioner
+				-- (the Puppeteer, unfinished, is by name only).
+				redexecutioner = MobNames["Runic Executioner"],
+				red = MobNames["Runic Executioner"],
+				["2"] = MobNames["Runic Executioner"],
 				puppeteer = MobNames["Runic Puppeteer"],
 				puppet = MobNames["Runic Puppeteer"],
-				["2"] = MobNames["Runic Puppeteer"],
 				ninetails = MobNames["Nine Tailed Beast"],
 				beast = MobNames["Nine Tailed Beast"],
 				["3"] = MobNames["Nine Tailed Beast"],
 			}
-			local mobName = bosses[string.lower(args[1] or "")]
+			local which = string.lower(args[1] or "")
+			local mobName = bosses[which]
 			if not mobName then
 				return ("Usage: %s"):format(COMMANDS.fightboss.usage)
+			end
+			-- The Executioner's look: Layer 2's red one or Layer 1's own,
+			-- whatever floor this is (MobSpawnService:SetDebugLook).
+			local MobSpawnService = require(ServerScriptService.Services.MobSpawnService) :: any
+			local redLook = which == "redexecutioner" or which == "red" or which == "2"
+			if mobName == MobNames["Runic Executioner"] then
+				MobSpawnService:SetDebugLook(mobName, if redLook then 2 else 1)
 			end
 			-- Required at call time, like /fight.
 			local EncounterService = require(ServerScriptService.Services.EncounterService) :: any
@@ -972,7 +1070,7 @@ COMMANDS = {
 
 	unlockrelics = {
 		usage = "/unlockrelics all | /unlockrelics reset",
-		description = "Relic unlocks (RelicUnlockService): 'all' unlocks every relic; 'reset' goes back to the 27 starting relics and clears every counter and the Codex's monsters.",
+		description = "Relic unlocks (RelicUnlockService): 'all' unlocks every relic; 'reset' goes back to the 38 starting relics and clears every counter and the Codex's monsters.",
 		handler = function(player: Player, args: { string }): string?
 			local unlocks = Blitz.OptionalService("RelicUnlockService")
 			if not unlocks then
@@ -1091,6 +1189,94 @@ COMMANDS = {
 				seconds,
 				pages
 			)
+		end,
+	},
+
+	artcards = {
+		usage = "/artcards [1-3]",
+		description = "For showing the UI to an artist: deals three PLACEHOLDER relic cards (default icon, filler text, no real relic), up for 10 minutes. A number picks another hand of tiers: 1 Rare / Epic / Legendary, 2 Common / Rare / Epic, 3 Epic / Legendary / Cursed. Taking a card puts that placeholder in your tray.",
+		handler = function(player: Player, args: { string }): string?
+			local hand = ART_HANDS[tonumber(args[1]) or 1]
+			if not hand then
+				return ("Usage: %s"):format(COMMANDS.artcards.usage)
+			end
+			local names: { string } = {}
+			for _, index in hand do
+				table.insert(names, ART_RELICS[index])
+			end
+			local offers = getRelicOfferService()
+			-- A showcase replaces whatever hand is up.
+			galleries[player] = nil
+			offers:Dismiss(player)
+			if not offers:Offer(player, names, "ChatCommand", ART_OFFER_SECONDS) then
+				return "Could not deal the cards."
+			end
+			return "Dealt three placeholder cards."
+		end,
+	},
+
+	arttray = {
+		usage = "/arttray | /arttray clear",
+		description = "For showing the UI to an artist: REPLACES your relics with the seven PLACEHOLDER relics (every tray box open) and fills the free Run Bag slots with ordinary gear. 'clear' removes the placeholders; drop the gear from the bag.",
+		handler = function(player: Player, args: { string }): string?
+			local relicService = getRelicService()
+			if args[1] == "clear" then
+				local removed = 0
+				for _, name in ART_RELICS do
+					local count = relicService:GetRelicsRegistry(player)[name] or 0
+					if count > 0 then
+						relicService:RemoveRelicsRegistry(player, name, count)
+						removed += 1
+					end
+				end
+				return ("Removed %d placeholder relic(s)."):format(removed)
+			end
+			if args[1] then
+				return ("Usage: %s"):format(COMMANDS.arttray.usage)
+			end
+
+			-- No real relic stays in the tray beside them.
+			-- (GetRelicsRegistry hands back a copy, safe to remove under.)
+			for name, count in relicService:GetRelicsRegistry(player) do
+				if count > 0 and not table.find(ART_RELICS, name) then
+					relicService:RemoveRelicsRegistry(player, name, count)
+				end
+			end
+			relicService:SetRelicSlots(player, #ART_RELICS)
+			local relics = 0
+			for _, name in ART_RELICS do
+				if
+					(relicService:GetRelicsRegistry(player)[name] or 0) > 0
+					or relicService:AddRelicsRegistry(player, name, 1)
+				then
+					relics += 1
+				end
+			end
+
+			-- Ordinary gear in what is free of the Run Bag (its size is the
+			-- floor's: DifficultyData.BagSlotsFor).
+			local dungeonService = Blitz.OptionalService("DungeonService")
+			local run = dungeonService and dungeonService:GetRun()
+			local floor = if run and dungeonService then dungeonService:GetFloor() else 1
+			local free = DifficultyData.BagSlotsFor(run and run.difficulty, floor)
+				- RunEscrowService:GetItemCount(player)
+			local items = 0
+			for index, piece in artBagCatalogue() do
+				if items >= free then
+					break
+				end
+				local rarity = piece.rarity or ART_BAG_RARITIES[(index - 1) % #ART_BAG_RARITIES + 1]
+				local added = RunEscrowService:AddItem(player, {
+					gearType = piece.gearType,
+					armorSlot = piece.armorSlot,
+					item = rollGearEntry(piece.name, piece.gearType, 1, rarity),
+				})
+				if not added then
+					break
+				end
+				items += 1
+			end
+			return ("Tray: %d placeholder relics. Bag: %d item(s) added."):format(relics, items)
 		end,
 	},
 
@@ -1504,6 +1690,18 @@ COMMANDS = {
 		end,
 	},
 
+	noattacks = {
+		usage = "/noattacks",
+		description = "Toggles every mob's attacks off (they only chase you), to watch a run animation.",
+		handler = function(_player: Player, _args: { string }): string?
+			-- MobBase._runAttack reads it (2026-12-22, the Runebark
+			-- Executioner's run).
+			local off = workspace:GetAttribute(DEBUG_NO_ATTACKS_ATTRIBUTE) ~= true
+			workspace:SetAttribute(DEBUG_NO_ATTACKS_ATTRIBUTE, off)
+			return if off then "Mob attacks OFF: they only chase." else "Mob attacks back ON."
+		end,
+	},
+
 	wipedata = {
 		usage = "/wipedata",
 		description = "Wipes YOUR player data back to defaults and kicks you so it reloads.",
@@ -1757,6 +1955,31 @@ COMMANDS = {
 			return afk:StartHopTest(player, minutes)
 		end,
 	},
+	tutorial = {
+		usage = "/tutorial",
+		description = "Restarts this run as the first-run tutorial (one Easy floor of this dungeon), whatever your profile says.",
+		handler = function(_player: Player, _args: { string }): string?
+			local tutorial = Blitz.OptionalService("TutorialService")
+			local runFlow = Blitz.OptionalService("RunFlowService")
+			local dungeonService = Blitz.OptionalService("DungeonService")
+			if not tutorial or not runFlow or not dungeonService then
+				return "The tutorial isn't available here."
+			end
+			if workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true then
+				return "This run is already the tutorial."
+			end
+			local run = dungeonService:GetRun()
+			if not run then
+				return "No run has started yet."
+			end
+			local restarted = runFlow:RestartRun({ run.sequence[1] }, Difficulty.Easy, function()
+				tutorial:ForceRun()
+			end)
+			return if restarted
+				then "Restarting this run as the tutorial..."
+				else "A floor change is under way; try again in a moment."
+		end,
+	},
 
 	help = {
 		usage = "/help",
@@ -1892,7 +2115,7 @@ end
 local PANEL_CATALOGUE_ATTRIBUTE = "AdminCommandCatalogue"
 local PANEL_PRESETS: { [string]: { string } } = {
 	fight = { "miniboss", "boss" },
-	fightboss = { "executioner", "puppeteer", "ninetails" },
+	fightboss = { "executioner", "redexecutioner", "ninetails", "puppeteer" },
 	difficulty = { "easy", "normal", "hard" },
 	event = { "wheel", "memory", "merchant", "shrine", "greater", "coffin", "forge", "fountain", "sword" },
 	give = { "gold 1000", "gems 100", "ore 50" },
@@ -1905,6 +2128,8 @@ local PANEL_PRESETS: { [string]: { string } } = {
 	relic = { "clear" },
 	unlockrelics = { "all", "reset" },
 	allcards = { "stop" },
+	artcards = { "1", "2", "3" },
+	arttray = { "clear" },
 	allspells = { "all" },
 	allgear = { "all" },
 	weapon = { "list" },

@@ -17,6 +17,12 @@
 	    leaver spills it where they stood. The Run Bag window
 	    (RunInventoryInterfaceController) shows it and can drop a piece.
 
+	  * ENCHANTMENT SCROLLS (2026-12-21) ride the bag too, outside its
+	    gear slots (no cap): banked into the profile's scrolls with the
+	    gear, spilled with it as PUBLIC scroll drops on a full death or a
+	    leave (EnchantmentScrollService.DropScroll). Replicated as
+	    `scrolls`, a list of { enchantment, tier }.
+
 	  * GEMS -- the run currency. Mobs drop them, the Merchant and the
 	    Relic Slot stand spend them, and they are DISCARDED when the run
 	    ends: spend or lose. Replicated as `gems` and mirrored onto the
@@ -78,10 +84,13 @@ local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.Dif
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 local FriendBonusData = require(ReplicatedStorage.Submodules.Core.Shared.Data.FriendBonusData)
 local NotificationColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.NotificationColors)
+local EnchantmentScrollData = require(ReplicatedStorage.Submodules.Core.Shared.Data.EnchantmentScrollData)
 local UserNotificationService = require(ServerScriptService.Submodules.Core.Source.Services.UserNotificationService)
 
 -- { gearType, armorSlot?, item = <inventory entry> }: GearDrop's pickup.
 type EscrowItem = { [string]: any }
+-- A carried enchantment scroll.
+type EscrowScroll = { enchantment: string, tier: number }
 
 local RunEscrowService = {
 	Name = "RunEscrowService",
@@ -93,7 +102,7 @@ local RunEscrowService = {
 RunEscrowService._escrowProperty = RemoteProperty.Server({
 	changed = PlayerNetwork.EscrowDataChanged,
 	get = PlayerNetwork.GetEscrowData,
-}, { items = {}, gems = 0, coins = 0, arcaneCrystals = 0 })
+}, { items = {}, scrolls = {}, gems = 0, coins = 0, arcaneCrystals = 0 })
 
 --[ Constants ]--
 
@@ -112,6 +121,7 @@ local DEATH_SPILL_ANGLE_JITTER = 0.6
 RunEscrowService._escrow = {} :: {
 	[number]: {
 		items: { EscrowItem },
+		scrolls: { EscrowScroll },
 		gems: number,
 		coins: number,
 		arcaneCrystals: number,
@@ -155,16 +165,30 @@ end
 function RunEscrowService._getOrCreate(self: typeof(RunEscrowService), player: Player)
 	local entry = self._escrow[player.UserId]
 	if not entry then
-		entry = { items = {}, gems = 0, coins = 0, arcaneCrystals = 0 }
+		entry = { items = {}, scrolls = {}, gems = 0, coins = 0, arcaneCrystals = 0 }
 		self._escrow[player.UserId] = entry
 	end
 	return entry
+end
+
+-- Nothing to bank: no gear, no scrolls, no Coins and no Crystals (Gems
+-- never bank; `withGems` counts them too).
+local function isEmpty(entry: any, withGems: boolean?): boolean
+	return entry == nil
+		or (
+			#entry.items == 0
+			and #entry.scrolls == 0
+			and entry.coins == 0
+			and (entry.arcaneCrystals or 0) == 0
+			and (not withGems or (entry.gems or 0) == 0)
+		)
 end
 
 function RunEscrowService._replicate(self: typeof(RunEscrowService), player: Player)
 	local entry = self:_getOrCreate(player)
 	self._escrowProperty:SetFor(player, {
 		items = entry.items,
+		scrolls = entry.scrolls,
 		capacity = bagSlots(),
 		gems = entry.gems or 0,
 		coins = entry.coins,
@@ -201,7 +225,7 @@ end
 -- the old one; the coin wipe then republishes through _commitCoins like
 -- any other coin change.
 function RunEscrowService._clearEscrow(self: typeof(RunEscrowService), player: Player)
-	self._escrow[player.UserId] = { items = {}, gems = 0, coins = 0, arcaneCrystals = 0 }
+	self._escrow[player.UserId] = { items = {}, scrolls = {}, gems = 0, coins = 0, arcaneCrystals = 0 }
 	self:_commitCoins(player, 0)
 end
 
@@ -290,6 +314,56 @@ function RunEscrowService.AddItem(self: typeof(RunEscrowService), player: Player
 	player:SetAttribute(Attributes.GearGained, ((player:GetAttribute(Attributes.GearGained) or 0) :: number) + 1)
 	self:_replicate(player)
 	return true
+end
+
+-- Puts a picked-up enchantment scroll into the Run Bag (2026-12-21; it
+-- banked at pickup before). No slot cap: scrolls sit beside the gear.
+-- False for a scroll that is not a real one.
+function RunEscrowService.AddScroll(
+	self: typeof(RunEscrowService),
+	player: Player,
+	enchantment: string,
+	tier: number
+): boolean
+	if not EnchantmentScrollData.IsScrollEnchantment(enchantment) then
+		return false
+	end
+	local entry = self:_getOrCreate(player)
+	table.insert(entry.scrolls, { enchantment = enchantment, tier = tier })
+	self:_replicate(player)
+	local character = player.Character
+	if TextIndicatorService and character then
+		TextIndicatorService:ShowIndicator(
+			player,
+			((character:FindFirstChild("Head") :: BasePart?) or character.PrimaryPart) :: BasePart,
+			"+" .. EnchantmentScrollData.DisplayName(enchantment, tier),
+			EnchantmentScrollData.Color(enchantment),
+			true
+		)
+	end
+	return true
+end
+
+-- Banks the carried scrolls into the profile and empties them.
+function RunEscrowService.BankScrolls(self: typeof(RunEscrowService), player: Player)
+	local entry = self._escrow[player.UserId]
+	if not entry or #entry.scrolls == 0 then
+		return
+	end
+	local scrollService = Blitz.OptionalService("EnchantmentScrollService")
+	if not scrollService then
+		warn(("[RunEscrowService] Scroll bank failed -- no EnchantmentScrollService for %s"):format(player.Name))
+		return
+	end
+	local banked = 0
+	for _, scroll in entry.scrolls do
+		if scrollService:Grant(player, scroll.enchantment, scroll.tier) then
+			banked += 1
+		end
+	end
+	entry.scrolls = {}
+	self:_replicate(player)
+	Log.debug(("[RunEscrowService] Banked %d scrolls for %s"):format(banked, player.Name))
 end
 
 -- How many pieces the player is carrying (the Run Bag).
@@ -388,12 +462,13 @@ end
 -- Crystals into the profile, the Gems discarded.
 function RunEscrowService.BankAll(self: typeof(RunEscrowService), player: Player)
 	local entry = self._escrow[player.UserId]
-	if not entry or (#entry.items == 0 and entry.coins == 0 and (entry.arcaneCrystals or 0) == 0) then
+	if isEmpty(entry) then
 		-- Gems alone are nothing to bank: they die with the run.
 		self:_clearEscrow(player)
 		return
 	end
 	self:BankItems(player)
+	self:BankScrolls(player)
 	self:BankCurrencies(player, 1)
 	Log.debug(("[RunEscrowService] Banked the run for %s (%d gems discarded)"):format(player.Name, entry.gems or 0))
 	self:_clearEscrow(player)
@@ -490,7 +565,7 @@ function RunEscrowService.ClaimRewards(self: typeof(RunEscrowService), player: P
 	end
 
 	local entry = self._escrow[player.UserId]
-	if not entry or (#entry.items == 0 and entry.coins == 0 and (entry.arcaneCrystals or 0) == 0) then
+	if isEmpty(entry) then
 		-- Nothing to bank; Gems (if any) die with the run.
 		self:_clearEscrow(player)
 		return false
@@ -508,15 +583,13 @@ end
 -- otherwise bring the player back with nothing to show for the run.
 function RunEscrowService.Discard(self: typeof(RunEscrowService), player: Player, reason: string?)
 	local entry = self._escrow[player.UserId]
-	if
-		not entry
-		or (#entry.items == 0 and entry.coins == 0 and (entry.arcaneCrystals or 0) == 0 and (entry.gems or 0) == 0)
-	then
+	if isEmpty(entry, true) then
 		return
 	end
 
 	if runIsCleared() then
 		self:BankItems(player)
+		self:BankScrolls(player)
 	end
 	self:BankCurrencies(player, if runIsCleared() then 1 else OUT_OF_RUN_KEEP)
 
@@ -599,7 +672,7 @@ end
 -- public drops. One pop for the burst: the rest are stamped silent.
 function RunEscrowService.SpillAll(self: typeof(RunEscrowService), player: Player, reason: string)
 	local entry = self._escrow[player.UserId]
-	if not entry or #entry.items == 0 then
+	if not entry or (#entry.items == 0 and #entry.scrolls == 0) then
 		return
 	end
 	local origin = self:_spillOrigin(player)
@@ -608,9 +681,23 @@ function RunEscrowService.SpillAll(self: typeof(RunEscrowService), player: Playe
 			("[RunEscrowService] %s %s with %d run items but no body or death spot: nothing spilled"):format(
 				player.Name,
 				reason,
-				#entry.items
+				#entry.items + #entry.scrolls
 			)
 		)
+		return
+	end
+	-- The scrolls first, as public drops scattered round the body (the
+	-- list is emptied before they spawn, so nothing spills twice).
+	local scrollService = Blitz.OptionalService("EnchantmentScrollService")
+	if scrollService and #entry.scrolls > 0 then
+		local scrolls = entry.scrolls
+		entry.scrolls = {}
+		self:_replicate(player)
+		for _, scroll in scrolls do
+			scrollService:DropScroll(player, origin, scroll.enchantment, scroll.tier, true)
+		end
+	end
+	if #entry.items == 0 then
 		return
 	end
 	local wedge = (2 * math.pi) / #entry.items

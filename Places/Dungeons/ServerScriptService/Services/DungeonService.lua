@@ -112,6 +112,7 @@ local DungeonService = {
 local EXIT_GATE_NAME = "ExitGate"
 
 local NEXT_GATE_MARKER_NAME = "NextGateMarker"
+local OBJECTIVE_MARKER_NAME = "ObjectiveMarker"
 local NEXT_GATE_MARKER_IMAGE = "rbxassetid://8239524757" -- urgent / objective icon
 local NEXT_GATE_MARKER_COLOR = Color3.fromRGB(255, 170, 0)
 local NEXT_GATE_MARKER_SIZE = 0.05
@@ -154,6 +155,11 @@ DungeonService._activeDungeon = nil :: Dungeon?
 DungeonService._run = nil :: Run?
 DungeonService._playerRoomCursor = {} :: { [Player]: number }
 DungeonService._nextGateMarker = nil :: Model?
+-- Who is keeping the next-gate marker off the screen, by reason
+-- (SetNextGateMarkerHidden), and the marker on an objective that is not a
+-- gate (SetObjectiveMarker), which stands in for it while it is up.
+DungeonService._nextGateMarkerHidden = {} :: { [string]: boolean }
+DungeonService._objectiveMarker = nil :: Model?
 
 --[ Private Functions ]--
 
@@ -212,16 +218,12 @@ end
 -- Lazily creates the next-gate marker model (an invisible Part with an
 -- "Indicator" Attachment) under workspace.IgnoreInstances.MapMarkers so the
 -- LocationMarkerSystem picks it up.
-function DungeonService._ensureNextGateMarker(self: typeof(DungeonService)): Model
-	if self._nextGateMarker and self._nextGateMarker.Parent then
-		return self._nextGateMarker
-	end
-
+local function newMapMarker(name: string): Model
 	local mapMarkers = workspace.IgnoreInstances:FindFirstChild("MapMarkers")
 	assert(mapMarkers, "[DungeonService] workspace.IgnoreInstances.MapMarkers is missing")
 
 	local model = Instance.new("Model")
-	model.Name = NEXT_GATE_MARKER_NAME
+	model.Name = name
 
 	local primary = Instance.new("Part")
 	primary.Name = "Marker"
@@ -243,8 +245,65 @@ function DungeonService._ensureNextGateMarker(self: typeof(DungeonService)): Mod
 	attachment.Parent = primary
 
 	model.Parent = mapMarkers
+	return model
+end
+
+function DungeonService._ensureNextGateMarker(self: typeof(DungeonService)): Model
+	if self._nextGateMarker and self._nextGateMarker.Parent then
+		return self._nextGateMarker
+	end
+	local model = newMapMarker(NEXT_GATE_MARKER_NAME)
 	self._nextGateMarker = model
 	return model
+end
+
+-- The next-gate marker is drawn only while nobody hides it and no
+-- objective marker stands in for it. It keeps its place either way (the
+-- tutorial reads it).
+function DungeonService._showNextGateMarker(self: typeof(DungeonService))
+	local marker = self._nextGateMarker
+	local primary = marker and marker.PrimaryPart
+	local indicator = primary and primary:FindFirstChild("Indicator")
+	if indicator then
+		local shown = next(self._nextGateMarkerHidden) == nil and self._objectiveMarker == nil
+		indicator:SetAttribute("Enabled", shown)
+	end
+end
+
+-- Keeps the next-gate marker off the screen for `reason` (the Start
+-- barricade's ward, GateService: no marker until the party is in), or
+-- lets it back.
+function DungeonService.SetNextGateMarkerHidden(self: typeof(DungeonService), reason: string, hidden: boolean)
+	if hidden then
+		self._nextGateMarkerHidden[reason] = true
+	else
+		self._nextGateMarkerHidden[reason] = nil
+	end
+	self:_showNextGateMarker()
+end
+
+-- A marker on an objective that is not a gate (the tutorial's vending
+-- machine and Arcane Crystal, TutorialService), in the next-gate marker's
+-- place while it is up. nil takes it away.
+function DungeonService.SetObjectiveMarker(self: typeof(DungeonService), position: Vector3?)
+	local marker = self._objectiveMarker
+	if not position then
+		if marker then
+			marker:Destroy()
+			self._objectiveMarker = nil
+			self:_showNextGateMarker()
+		end
+		return
+	end
+	if not (marker and marker.Parent) then
+		marker = newMapMarker(OBJECTIVE_MARKER_NAME)
+		self._objectiveMarker = marker
+		self:_showNextGateMarker()
+	end
+	local primary = (marker :: Model).PrimaryPart
+	if primary and primary.Position ~= position then
+		primary.Position = position
+	end
 end
 
 -- Snaps the marker to the next gate, or destroys it if there is no next gate.
@@ -266,6 +325,7 @@ function DungeonService.UpdateNextGateMarker(self: typeof(DungeonService))
 	if primary then
 		primary.Position = (gate.Position + gate.CFrame.LookVector) + Vector3.new(0, -2, 0)
 	end
+	self:_showNextGateMarker()
 end
 
 -- Removes the next-gate marker (a lobby or an arena intro has its own).

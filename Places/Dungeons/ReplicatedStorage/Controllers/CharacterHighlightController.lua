@@ -84,6 +84,7 @@ local TweenService = game:GetService("TweenService")
 local Janitor = require(ReplicatedStorage.Submodules.Core.Packages.Janitor)
 
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
+local EnemyTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.EnemyTypes)
 local PlayerEventController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.PlayerEventController)
 local OcclusionController = require(ReplicatedStorage.Controllers.OcclusionController)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
@@ -164,7 +165,13 @@ local LEGACY_LOCAL_HIGHLIGHT_NAMES = {
 
 -- Invulnerable: white fill while Attributes.Invulnerable is true, ramped
 -- in / out so it never pops. The fill is the old server highlight's.
-local INVULN_FILL_TRANSPARENCY = 0.35
+-- 0.15 since 2026-12-28 (0.35; the user's call: more obvious on the
+-- player). The local player's also PULSES: INVULN_PULSE_DEPTH clearer and
+-- back, INVULN_PULSE_RATE radians a second, so it reads as a state and
+-- not as a pale skin.
+local INVULN_FILL_TRANSPARENCY = 0.15
+local INVULN_PULSE_DEPTH = 0.3
+local INVULN_PULSE_RATE = 9
 local INVULN_COLOR = Color3.fromRGB(255, 255, 255)
 local INVULN_FADE_DURATION = 0.25
 -- The per-character highlight this client creates on OTHER players.
@@ -297,7 +304,14 @@ local function showMobLayer(
 			return
 		end
 	end
-	writeLayer(highlight, written, fillColor, fillTransparency, Enum.HighlightDepthMode.AlwaysOnTop)
+	-- A miniboss's or boss's is OCCLUDED (2026-12-22, the user's call):
+	-- drawn through the floor, it showed the Runebark Executioner's
+	-- cleaver buried in it. Every other mob's shows through walls.
+	local enemyType = mob:GetAttribute(Attributes.EnemyType)
+	local depthMode = if enemyType == EnemyTypes.Miniboss or enemyType == EnemyTypes.Boss
+		then Enum.HighlightDepthMode.Occluded
+		else Enum.HighlightDepthMode.AlwaysOnTop
+	writeLayer(highlight, written, fillColor, fillTransparency, depthMode)
 	if written.enabled ~= true then
 		highlight.Enabled = true
 		written.enabled = true
@@ -755,7 +769,11 @@ function CharacterHighlightController._resolvePlayerHighlight(
 			written,
 			character,
 			INVULN_COLOR,
-			1 - intensity * (1 - INVULN_FILL_TRANSPARENCY),
+			1
+				- intensity
+					* (1 - INVULN_FILL_TRANSPARENCY - INVULN_PULSE_DEPTH * (0.5 + 0.5 * math.sin(
+						now * INVULN_PULSE_RATE
+					))),
 			if occluded then Enum.HighlightDepthMode.AlwaysOnTop else Enum.HighlightDepthMode.Occluded
 		)
 		return
@@ -989,8 +1007,13 @@ function CharacterHighlightController._resolveMobHighlight(
 		data.damageFlashEndAt = nil
 	end
 
-	-- Priority 2: occlusion outline (white, 0.65, AlwaysOnTop).
-	local occluded = OcclusionController:IsOccluded(mob)
+	-- Priority 2: occlusion outline (white, 0.65, AlwaysOnTop). Never on
+	-- a miniboss or a boss (2026-12-22): theirs is drawn Occluded (see
+	-- showMobLayer), so it can only tint the body that is in view, and a
+	-- tall boss read as "behind something" left him tinted white for good.
+	local enemyType = mob:GetAttribute(Attributes.EnemyType)
+	local isBoss = enemyType == EnemyTypes.Miniboss or enemyType == EnemyTypes.Boss
+	local occluded = not isBoss and OcclusionController:IsOccluded(mob)
 	if occluded then
 		showMobLayer(mob, highlight, written, OUTLINE_COLOR, OUTLINE_TRANSPARENCY)
 		return

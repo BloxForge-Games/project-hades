@@ -86,6 +86,13 @@ function helpers.takeDamage(player: Player, humanoid: Humanoid, damage: number, 
 	end)
 end
 
+-- Whether `player`'s relics are held: they are down or dead, or a
+-- cutscene is playing (DamageService.CanDealDamage, which also refuses
+-- the damage itself). A held relic does not trigger, aim or fire.
+function helpers.held(player: Player): boolean
+	return not service("DamageService"):CanDealDamage(player)
+end
+
 function helpers.statusService(): any
 	return service("StatusConditionService")
 end

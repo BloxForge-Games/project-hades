@@ -253,7 +253,8 @@ local REVIVE_AIMING_ATTRIBUTE = "ReviveAiming"
 -- super armor refuses the push as always. Breakables in it break.
 local REVIVE_LANDING_RADIUS = 12
 local REVIVE_LANDING_DAMAGE = 90
-local REVIVE_LANDING_KNOCKBACK_SCALE = 2
+-- 3 since 2026-12-28 (2; the user's call: a bit more push).
+local REVIVE_LANDING_KNOCKBACK_SCALE = 3
 -- Studs per second (Water Dragon's slide speed).
 local REVIVE_LANDING_SLIDE_SPEED = 15
 local FADE_DURATION = 0.4

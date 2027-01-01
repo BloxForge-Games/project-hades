@@ -109,6 +109,17 @@ local MINIBOSS_WAVE_INTERVAL = 45
 -- scanned the whole Mobs folder and warned once per Heartbeat.
 local MINIBOSS_WAVE_POLL_SECONDS = 1
 
+-- Puts a mob's root at `rootCFrame` by moving the WHOLE model (2026-12-22:
+-- the skinned rigs hang their Head on a WeldConstraint, which keeps the
+-- gap it finds when the model enters the world; moving the root alone
+-- left the Head, and the damage numbers on it, a room away).
+local function placeRootAt(model: Model, rootCFrame: CFrame)
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then
+		model:PivotTo(rootCFrame * root.CFrame:Inverse() * model:GetPivot())
+	end
+end
+
 -- A Combat room's mob total is what TWO chunks of `perChunk` field,
 -- however many chunks it rolled (QUEUE_REFERENCE_CHUNKS). This is chunk
 -- `chunkIndex`'s share of that total: an even split, the remainder going
@@ -126,6 +137,7 @@ end
 
 local MobSpawnService = {
 	Name = "MobSpawnService",
+	_debugLook = nil :: { mobName: string, floor: number }?,
 
 	_mobPlan = LootPlan.new("single"), -- rebuilt per dungeon (BuildMobPlanForDungeon)
 	_mobPlanDungeonId = nil :: string?,
@@ -187,6 +199,23 @@ function MobSpawnService._floor(_self: typeof(MobSpawnService)): number
 	return if dungeonService then dungeonService:GetFloor() else 1
 end
 
+-- The floor whose LOOK `mobName` spawns with (its recoloured rig and its
+-- attack tint): this floor's, unless a debug command asked for another's
+-- (/fightboss redexecutioner on floor 1; SetDebugLook).
+function MobSpawnService._lookFloor(self: typeof(MobSpawnService), mobName: string): number
+	local look = self._debugLook
+	if look and look.mobName == mobName then
+		return look.floor
+	end
+	return self:_floor()
+end
+
+-- DEBUG: `mobName` spawns with `floor`'s look from now on (nil: its own
+-- floor's again).
+function MobSpawnService.SetDebugLook(self: typeof(MobSpawnService), mobName: string, floor: number?)
+	self._debugLook = if floor then { mobName = mobName, floor = floor } else nil
+end
+
 -- ReplicatedStorage.GameAssets.Mobs.<assetFolder>.Dungeon<floor> -- each
 -- dungeon has its own folder of mob templates, named by its DungeonData
 -- assetFolder, with one subfolder per floor (the floor's recolours). The
@@ -210,7 +239,7 @@ end
 function MobSpawnService._mobTemplate(self: typeof(MobSpawnService), mobName: string): Model?
 	local dungeonId = self:_activeDungeonId()
 	local data = MobData[mobName]
-	local template = self:_findRig(dungeonId, self:_floor(), mobName)
+	local template = self:_findRig(dungeonId, self:_lookFloor(mobName), mobName)
 	-- A BORROWED RIG (MobData `rigOf`, 2026-12-16: the Runic Puppeteer and
 	-- his puppets): a mob with no model of its own spawns another's,
 	-- renamed and recoloured by _dressClone.
@@ -262,7 +291,13 @@ end
 -- The tint takes the rig's textures off so the colour shows; it is a
 -- stand-in until the real model lands (the Runic Puppeteer on the old
 -- zombie rig, his puppets on a borrowed copy of it).
-function MobSpawnService._dressClone(_self: typeof(MobSpawnService), clone: Model, mobName: string)
+function MobSpawnService._dressClone(self: typeof(MobSpawnService), clone: Model, mobName: string)
+	-- This floor's colour for its attacks (DungeonData `attackTints`).
+	local content = dungeonContent.FloorContent(self:_activeDungeonId(), self:_lookFloor(mobName))
+	local attackTint = content and content.attackTints and content.attackTints[mobName]
+	if typeof(attackTint) == "Color3" then
+		clone:SetAttribute(Attributes.AttackTint, attackTint)
+	end
 	-- Spawned on the zombie rig in place of its old model (MobData
 	-- legacyRig): recoloured so it reads as itself.
 	local data = MobData[mobName] :: any
@@ -549,10 +584,7 @@ function MobSpawnService._spawnMobAt(
 		local clone = template:Clone()
 		self:_dressClone(clone, mobName)
 		clone:SetAttribute(ROOM_ATTRIBUTE, room.id)
-		local hrp = clone:FindFirstChild("HumanoidRootPart")
-		if hrp and hrp:IsA("BasePart") then
-			hrp.CFrame = CFrame.new(position)
-		end
+		placeRootAt(clone, CFrame.new(position))
 		clone.Parent = workspace.IgnoreInstances.Mobs
 		mob = clone
 	end
@@ -940,10 +972,7 @@ function MobSpawnService.SpawnMinibossInRoom(
 		miniboss:SetAttribute(Attributes.Corrupted, true)
 	end
 
-	local hrp = miniboss:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if hrp then
-		hrp.CFrame = CFrame.new(attachment.WorldPosition + Vector3.new(0, ROOM_SPAWN_HEIGHT_OFFSET, 0))
-	end
+	placeRootAt(miniboss, CFrame.new(attachment.WorldPosition + Vector3.new(0, ROOM_SPAWN_HEIGHT_OFFSET, 0)))
 
 	self._mobsByRoom[room.id] = self._mobsByRoom[room.id] or {}
 	table.insert(self._mobsByRoom[room.id], miniboss)
@@ -977,6 +1006,60 @@ function MobSpawnService._wavePartySize(_self: typeof(MobSpawnService)): number
 	local lifeService = Blitz.OptionalService("LifeService")
 	local active = if lifeService then lifeService:GetActivePlayerCount() else #Players:GetPlayers()
 	return math.clamp(active, 1, MINIBOSS_WAVE_MAX_PLAYERS)
+end
+
+-- `count` enemies from the dungeon's own pool at the room's regular
+-- SpawnPoints attachments (never the MinibossSpawnPoint), one after
+-- another like a combat room's queue, each registered to `room`. For the
+-- groups a boss fight sends in on its clock (MobService.StartBossAdds,
+-- 2026-12-26). Held while the room's spawns are paused (a boss cutscene).
+-- `stillWanted` is asked before EACH spawn (after any wait): false ends
+-- the group there, so none arrives once the boss is dead. Yields.
+-- Returns the mobs that spawned.
+function MobSpawnService.SpawnAddsAtSpawnPoints(
+	self: typeof(MobSpawnService),
+	room,
+	count: number,
+	stillWanted: (() -> boolean)?
+): { Model }
+	if not room or not room.model or not self._mobPlan then
+		return {}
+	end
+	local points = self:_getRoomRegularSpawnPoints(room.model)
+	if #points == 0 then
+		warn(("[MobSpawnService] Room %s has no regular SpawnPoints for its adds"):format(room.model.Name))
+		return {}
+	end
+	-- A different point each, while there are enough.
+	for index = #points, 2, -1 do
+		local other = math.random(index)
+		points[index], points[other] = points[other], points[index]
+	end
+	local spawned: { Model } = {}
+	for index = 1, math.max(math.floor(count), 0) do
+		while self._minibossWavesPaused[room.id] and room.model and room.model.Parent do
+			task.wait(MINIBOSS_WAVE_POLL_SECONDS)
+		end
+		if not room.model or not room.model.Parent then
+			break
+		end
+		if stillWanted and not stillWanted() then
+			break
+		end
+		if #workspace.IgnoreInstances.Mobs:GetChildren() >= MAX_ACTIVE_MOBS then
+			break
+		end
+		local mobName = self._mobPlan:GetRandomLoot(1)
+		local template = mobName and self:_mobTemplate(mobName)
+		if template then
+			local mob = self:_spawnMobAt(room, mobName, template, points[(index - 1) % #points + 1])
+			if mob then
+				table.insert(spawned, mob)
+			end
+		end
+		GameClock.Wait(SPAWN_DELAY)
+	end
+	return spawned
 end
 
 -- The encounter rooms whose fight has small mobs trickling in beside it

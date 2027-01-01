@@ -730,9 +730,17 @@ end
 -- DifficultyData.MaxRelicSlots]: a run can never fall below its tier nor
 -- open a box the tray does not draw. The chat command's lever. Per run
 -- only; nothing here touches the profile.
-function RelicService.SetRelicSlots(self: typeof(RelicService), player: Player, count: number): number
+function RelicService.SetRelicSlots(
+	self: typeof(RelicService),
+	player: Player,
+	count: number,
+	-- A test command's own count, past the game's cap (the element chat
+	-- commands hold a tree's nine relics, 2026-12-25).
+	pastCap: boolean?
+): number
 	local floor = self:_difficultySlots()
-	local clamped = math.clamp(math.floor(count), floor, math.max(floor, DifficultyData.MaxRelicSlots))
+	local ceiling = if pastCap then math.max(count, DifficultyData.MaxRelicSlots) else DifficultyData.MaxRelicSlots
+	local clamped = math.clamp(math.floor(count), floor, math.max(floor, ceiling))
 	self._relicSlots[player.UserId] = clamped
 	self:_publishRelicSlots(player)
 	return clamped
@@ -790,10 +798,10 @@ end
 --[ Element affinity ]--
 
 -- How many relics of `tree` the player already owns. Drives the affinity
--- weight below; Neutral is never counted because it is exempt.
+-- weight below; Balance is never counted because it is exempt.
 function RelicService.GetOwnedTreeCount(self: typeof(RelicService), player: Player, tree: string): number
 	local registry = self._relicRegistry[player.UserId]
-	if not registry or not tree or tree == ElementTrees.Neutral then
+	if not registry or not tree or tree == ElementTrees.Balance then
 		return 0
 	end
 	local count = 0
@@ -821,7 +829,7 @@ function RelicService.GetOwnedElementalCount(self: typeof(RelicService), player:
 	for relicName, owned in registry do
 		if typeof(owned) == "number" and owned > 0 then
 			local data = RelicData[relicName]
-			if data and data.tree and data.tree ~= ElementTrees.Neutral then
+			if data and data.tree and data.tree ~= ElementTrees.Balance then
 				count += 1
 			end
 		end
@@ -874,7 +882,7 @@ function RelicService.IsRelicRollEligible(
 	if data.combo == nil or data.combo == RelicCombo.NC then
 		return true
 	end
-	if not ownerPlayer or not data.tree or data.tree == ElementTrees.Neutral then
+	if not ownerPlayer or not data.tree or data.tree == ElementTrees.Balance then
 		return false
 	end
 	return self:GetOwnedTreeCount(ownerPlayer, data.tree) > 0
@@ -936,10 +944,24 @@ function RelicService.ApplyRelicFortune(
 		return weights
 	end
 	local armorEnchantments = Blitz.OptionalService("ArmorEnchantmentService")
-	if not armorEnchantments then
-		return weights
+	local epicPoints, legendaryPoints = 0, 0
+	if armorEnchantments then
+		epicPoints, legendaryPoints = armorEnchantments:GetRelicFortune(player)
 	end
-	local epicPoints, legendaryPoints = armorEnchantments:GetRelicFortune(player)
+	-- Blessed (the Balance skill tree, 2026-12-25): "+15% chance of rarer
+	-- relic offers" -- Epic and Legendary each gain that share of their
+	-- OWN chance, as points of the table's total.
+	local blessed = PlayerStatsService:GetGearStat(player, "RelicFortune")
+	if blessed > 0 then
+		local sum = 0
+		for _, weight in weights do
+			sum += weight
+		end
+		if sum > 0 then
+			epicPoints += blessed * 100 * (weights[ItemRarity.Epic] or 0) / sum
+			legendaryPoints += blessed * 100 * (weights[ItemRarity.Legendary] or 0) / sum
+		end
+	end
 	-- What the points are taken from: Common first, then Rare (2026-12-04,
 	-- with the Common relic tier; Rare alone before). `rare` is the two
 	-- together.
@@ -987,7 +1009,7 @@ end
 -- NO TREE IS DRAWN (2026-12-04, the user's call: "relics should be random
 -- at ALL times"). From 2026-10-31 a tree was drawn first, one ticket
 -- each, and the rarity rolled inside it: that made a card in a small tree
--- far likelier than one in a large tree (Neutral's seventeen shared one
+-- far likelier than one in a large tree (Balance's seventeen shared one
 -- ticket; an element tree's five had a ticket to themselves). Now a
 -- card's chance depends on its rarity alone. No pity, keystone, combo or
 -- tree weighting of any kind.

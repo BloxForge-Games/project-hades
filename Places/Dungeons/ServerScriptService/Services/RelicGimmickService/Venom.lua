@@ -264,6 +264,17 @@ local function spiderBurst(player: Player, position: Vector3, model: Model?, sho
 	-- The enemies this burst has hit (one arrow each).
 	local struck: { [Model]: boolean } = {}
 	helpers.fx("VenomBurst", if root then center else position, nil, nil, nil, player)
+	-- The enemy the shot struck takes one arrow's worth at once (2026-12-26:
+	-- the arrows start inside it and fly out past it, so a lone enemy or
+	-- a boss got nothing from the burst).
+	if model then
+		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		if humanoid and humanoid.Health > 0 then
+			struck[model] = true
+			helpers.takeDamage(player, humanoid, damage, false, false, nil, true)
+			helpers.statusService():ApplyStatus(player, model, StatusConditions.Poison)
+		end
+	end
 	for index = 1, darts do
 		local angle = startAngle + (index - 1) * 2 * math.pi / darts
 		local look = Vector3.new(math.sin(angle), 0, math.cos(angle))

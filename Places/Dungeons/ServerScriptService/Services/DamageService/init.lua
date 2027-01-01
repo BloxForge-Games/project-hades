@@ -25,6 +25,7 @@
 
 --[ Roblox Services ]--
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
@@ -42,7 +43,6 @@ local TextIndicatorService = require(ServerScriptService.Submodules.Core.Source.
 local LifeService = require(ServerScriptService.Services.LifeService)
 local ArmorEnchantmentService = require(ServerScriptService.Submodules.Core.Source.Services.ArmorEnchantmentService)
 local AuraService = require(ServerScriptService.Services.AuraService)
-local ArcaneService = require(ServerScriptService.Services.ArcaneService)
 local RelicNetwork = require(ServerScriptService.Submodules.Core.Source.Network.Relic)
 local RelicNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicNames)
 local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneData)
@@ -60,6 +60,7 @@ local getRelicLevel = require(ReplicatedStorage.Submodules.Core.Shared.Functions
 local getGunProcCoefficient = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.getGunProcCoefficient)
 local isEncounterEnemy = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Mob.isEncounterEnemy)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
+local safeShoveDistance = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Movement.safeShoveDistance)
 local getEquippedMeleeType = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Player.getEquippedMeleeType)
 local forEachEnemyInRadius = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.forEachEnemyInRadius)
 local snapToGround = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Combat.snapToGround)
@@ -149,6 +150,9 @@ type ForcedCrit = {
 	-- critting for certain (the Katana, 2026-11-28).
 	damageBonus: number?,
 	noCrit: boolean?,
+	-- An "Any" arm a spell's hit does not spend (the Katana since
+	-- 2026-12-25: weapon attacks only).
+	weaponOnly: boolean?,
 	expiresAt: number?,
 	onHit: ((targetModel: Model) -> ())?,
 	spreadSeconds: number?,
@@ -177,7 +181,6 @@ local DamageService = {
 	-- history's cause of death (GetLastHitCause).
 	_lastHitCause = {} :: { [Player]: string },
 	-- Shuriken fan-out latch: [userId] = os.clock() of the last proc.
-	_shurikenLastRefund = {} :: { [number]: number },
 	-- Lightning Horn's crit Stormcharged extension latch: [userId] = os.clock().
 	_stormExtendLast = {} :: { [number]: number },
 	-- Rolling per-player log of damage that actually reached HEALTH (post
@@ -195,6 +198,9 @@ local DamageService = {
 	-- The Last Stand crown (SkillTreeData, 2026-12-16): [userId] = true once
 	-- it has saved them this floor. Cleared on every OnFloorReady.
 	_lastStandSpent = {} :: { [number]: boolean },
+	-- [userId] = GameClock time of the last hit they dealt or took, for
+	-- the skill tree's Second Wind (out of combat regen).
+	_lastCombatAt = {} :: { [number]: number },
 }
 
 -- StatusConditionService requires this module at load (its DoT ticks land
@@ -222,6 +228,11 @@ local RESISTED_COLOR3 = DamageIndicatorColors.Resisted
 local MAGIC_COLOR3 = DamageIndicatorColors.Arcane
 local WEAPON_COLOR3 = DamageIndicatorColors.Weapon
 local RAGDOLL_VELOCITY = 25
+-- The knockback's shove lasts this long; sideways it pushes with this
+-- much acceleration at most, so a wall stops it (unlimited before
+-- 2026-12-22, and it forced players through).
+local RAGDOLL_PUSH_SECONDS = 0.15
+local RAGDOLL_SIDEWAYS_ACCELERATION = 1500
 
 -- Status attributes stamped on mob models by getStatusConditionService().
 -- Direct reads are fine for single statuses; the FAMILY questions ("is it
@@ -238,6 +249,13 @@ local GREATER_SHRINE_MAX_REDUCTION = 0.60
 -- Slateskin, Stonebound, the gear lines, the armor enchantments and the shrine
 -- multiply freely up to here, never to immunity.
 local MAX_TOTAL_DAMAGE_REDUCTION = 0.75
+-- The skill tree's conditional nodes (SkillTreeData, 2026-12-25): the
+-- shares of Health and Mana their lines name, and Second Wind's wait.
+local LOW_TARGET_SHARE = 0.5
+local HEALTHY_TARGET_SHARE = 0.75
+local HIGH_MANA_SHARE = 0.5
+local LOW_PLAYER_HEALTH_SHARE = 0.3
+local OUT_OF_COMBAT_SECONDS = 5
 
 -- Flaming Orb of Divine Pain (Cursed): +50% damage TAKEN while any of
 -- these auras is up -- the price of doubling their base effects. The
@@ -276,15 +294,12 @@ local invulnerableNoticeAt: { [Model]: { [string]: number } } = setmetatable({},
 -- Lightning Horn of the Heavens: each Lightning Strike of its thunder
 -- trail (damage per level from the relic callback) lands in this radius
 -- (see LightningHornStrike).
-local LIGHTNING_STRIKE_RADIUS = 11
+-- 13 since 2026-12-25 (11 before; the user's call: its shockwave a bit
+-- larger, and the hit with it).
+local LIGHTNING_STRIKE_RADIUS = 13
 
 -- Katana's crit-DAMAGE half (its callback carries the crit-chance half).
 -- Keep in sync with the relic's card.
-
--- Shuriken of the Crescent Moon: a critical ATTACK on a Shocked enemy
--- refunds its callback's fraction of Maximum Mana (2026-10-30), fan-out
--- latched so an AoE crit refunds once.
-local SHURIKEN_FANOUT_SECONDS = 0.1
 
 -- 0.25 -> 0.5 (2026-10-30): guns kept a quarter against the Sentinel,
 -- the one Elite, which read as a dead weapon class on floors 2+.
@@ -301,7 +316,6 @@ local REQUIRED_DAMAGE_MODULES = {
 	"TeddyTrap",
 	"Jail",
 	"FluffyUnicorn",
-	"MurderKnife",
 	"MoreDamage",
 	"FlatDamageRelics",
 	"MysticalSigil",
@@ -565,6 +579,18 @@ function DamageService.PlayerTakeDamage(
 		damage = damage * (1 - math.min(bulwark, GREATER_SHRINE_MAX_REDUCTION))
 	end
 
+	-- The skill tree (2026-12-25): Unbreakable takes its share off while
+	-- the player is under LOW_PLAYER_HEALTH_SHARE of their Health.
+	local unbreakable = PlayerStatsService:GetGearStat(player, "LowHealthDefense")
+	if
+		unbreakable > 0
+		and humanoid.MaxHealth > 0
+		and humanoid.Health / humanoid.MaxHealth < LOW_PLAYER_HEALTH_SHARE
+	then
+		damage = damage * (1 - unbreakable)
+	end
+	self._lastCombatAt[player.UserId] = GameClock.Now()
+
 	-- The total cap (MAX_TOTAL_DAMAGE_REDUCTION): whatever the chain above
 	-- multiplied down to, at least this share of the hit lands.
 	damage = math.max(damage, mitigationBase * (1 - MAX_TOTAL_DAMAGE_REDUCTION))
@@ -647,13 +673,24 @@ function DamageService.PlayerTakeDamage(
 
 			local direction = (attackerRoot.Position - characterRoot.Position).Unit
 
+			-- NEVER THROUGH A WALL OR OFF THE FLOOR (2026-12-22: the knockback
+			-- threw players out the side of the map). Its sideways speed is
+			-- cut to what fits before a wall or an edge, counting the flight
+			-- after the shove, and its sideways grip gives way to a wall.
+			local flight = RAGDOLL_PUSH_SECONDS + 2 * RAGDOLL_VELOCITY / math.max(workspace.Gravity, 1)
+			local reach = RAGDOLL_VELOCITY * flight
+			local allowed = safeShoveDistance(characterRoot, -direction, reach)
+			local sideways = RAGDOLL_VELOCITY * math.clamp(allowed / reach, 0, 1)
+			local flat = Vector3.new(-direction.X, 0, -direction.Z)
+			flat = if flat.Magnitude > 0.01 then flat.Unit else Vector3.zero
+
 			local bodyVelocity = Instance.new("BodyVelocity")
-			bodyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-			bodyVelocity.Velocity = (-(direction * RAGDOLL_VELOCITY) + Vector3.new(0, RAGDOLL_VELOCITY, 0))
-				* GameClock.Scale()
+			local grip = characterRoot.AssemblyMass * RAGDOLL_SIDEWAYS_ACCELERATION
+			bodyVelocity.MaxForce = Vector3.new(grip, math.huge, grip)
+			bodyVelocity.Velocity = (flat * sideways + Vector3.new(0, RAGDOLL_VELOCITY, 0)) * GameClock.Scale()
 			bodyVelocity.Parent = characterRoot
 
-			GameClock.Debris(bodyVelocity, 0.15)
+			GameClock.Debris(bodyVelocity, RAGDOLL_PUSH_SECONDS)
 
 			GameClock.Delay(1.5, function()
 				-- A downed or dead body is LifeService's from the
@@ -718,6 +755,7 @@ end
 function DamageService._tallyDealt(self: typeof(DamageService), player: Player?, amount: number)
 	if player and amount > 0 then
 		self._runDamageDealt[player.UserId] = (self._runDamageDealt[player.UserId] or 0) + amount
+		self._lastCombatAt[player.UserId] = GameClock.Now()
 	end
 end
 
@@ -725,6 +763,21 @@ end
 -- default): the revive landing's push is a multiple of it.
 function DamageService.GetMeleeKnockbackStuds(_self: typeof(DamageService), player: Player): number
 	return KNOCKBACK_MELEE_STUDS_BY_TYPE[getEquippedMeleeType(player) or ""] or KNOCKBACK_MELEE_STUDS
+end
+
+-- Pushes a regular sim mob `studs` away from `player` (Golden Steampunk
+-- Gloves' shockwave, 2026-12-25). Encounter enemies are never pushed, and
+-- MobSimService refuses a mob with super armor, as for any knockback.
+function DamageService.PushMob(_self: typeof(DamageService), player: Player, targetModel: Model, studs: number)
+	if studs <= 0 or isEncounterEnemy(targetModel) then
+		return
+	end
+	local mobSimService = Blitz.OptionalService("MobSimService")
+	local character = player.Character
+	local attackerRoot = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if mobSimService and attackerRoot then
+		mobSimService:ApplyKnockback(targetModel, attackerRoot.Position, studs, attackerRoot.Position)
+	end
 end
 
 -- The run's damage dealt and taken by `player` (RunSummaryService).
@@ -943,6 +996,9 @@ end
 -- arcane orbs) go through here, since their lanes would otherwise carry
 -- weapon / spell knockback.
 DamageService._relicPushDepth = 0
+-- True only while StatusConditionService deals a DoT tick that crit
+-- (Flaming Mace), so the tick's number shows as a Critical Hit.
+DamageService._statusTickCrit = false
 function DamageService.WithRelicKnockback(_self: typeof(DamageService), fn: () -> ())
 	DamageService._relicPushDepth += 1
 	local ok, err: any = pcall(fn :: any)
@@ -970,24 +1026,29 @@ end
 -- a target never takes it twice.
 -- Lane "Any" (2026-11-28, the Katana): the next weapon OR spell hit, a gun
 -- shot included; a Melee or Arcane arm on the same hit is spent first.
+-- Lane "Weapon" (2026-12-22, the Lightning Bolt Sword): the next melee or
+-- bow hit, never a spell. It is spent BEFORE a Melee arm, so the Sword's
+-- crit lands on the same hit that spends its chain.
 -- `damageBonus` makes the hits the arm takes deal that much more damage,
 -- and `noCrit` leaves their crit to its usual roll: the Katana's "next
 -- attack deals more damage" is an arm with both.
 function DamageService.ForceNextCrit(
 	self: typeof(DamageService),
 	player: Player,
-	lane: "Melee" | "Arcane" | "Any",
+	lane: "Melee" | "Arcane" | "Any" | "Weapon",
 	seconds: number?,
 	onHit: ((targetModel: Model) -> ())?,
 	spreadSeconds: number?,
 	damageBonus: number?,
-	noCrit: boolean?
+	noCrit: boolean?,
+	weaponOnly: boolean?
 )
 	local lanes = self._forcedCrits[player.UserId] or {}
 	self._forcedCrits[player.UserId] = lanes
 	lanes[lane] = {
 		damageBonus = damageBonus,
 		noCrit = noCrit,
+		weaponOnly = weaponOnly,
 		expiresAt = if seconds then GameClock.Now() + seconds else nil,
 		onHit = onHit,
 		spreadSeconds = spreadSeconds,
@@ -995,7 +1056,11 @@ function DamageService.ForceNextCrit(
 end
 
 -- Drops an unspent arm on `lane`.
-function DamageService.ClearForcedCrit(self: typeof(DamageService), player: Player, lane: "Melee" | "Arcane" | "Any")
+function DamageService.ClearForcedCrit(
+	self: typeof(DamageService),
+	player: Player,
+	lane: "Melee" | "Arcane" | "Any" | "Weapon"
+)
 	local lanes = self._forcedCrits[player.UserId]
 	if lanes then
 		lanes[lane] = nil
@@ -1030,7 +1095,7 @@ end
 function DamageService.HasForcedCrit(
 	self: typeof(DamageService),
 	player: Player,
-	lane: "Melee" | "Arcane" | "Any"
+	lane: "Melee" | "Arcane" | "Any" | "Weapon"
 ): boolean
 	local arm = self:_liveForcedCrit(player, lane)
 	return arm ~= nil and arm.spentAt == nil
@@ -1051,10 +1116,12 @@ function DamageService._consumeForcedCrit(
 	if not lanes then
 		return nil
 	end
-	local lane: string? = if isMelee and self:_liveForcedCrit(player, "Melee")
-		then "Melee"
+	local any = self:_liveForcedCrit(player, "Any")
+	local lane: string? = if not isMagic and self:_liveForcedCrit(player, "Weapon")
+		then "Weapon"
+		elseif isMelee and self:_liveForcedCrit(player, "Melee") then "Melee"
 		elseif isMagic and self:_liveForcedCrit(player, "Arcane") then "Arcane"
-		elseif self:_liveForcedCrit(player, "Any") then "Any"
+		elseif any and not (isMagic and any.weaponOnly) then "Any"
 		else nil
 	if not lane then
 		return nil
@@ -1184,10 +1251,6 @@ function DamageService._postDamage(
 	-- coefficient; everything else at 1.
 	local procCoefficient = if isGunShot then getGunProcCoefficient(player) else 1
 
-	-- Lightning Orb rolls on EVERY hit now, not just crits — `wasCrit` only
-	-- selects which of its two chances applies.
-	self:_tryLightningOrbStormcharge(player, wasCrit, procCoefficient)
-
 	-- Portable Justice: Weapon Damage only (2026-12-03). Arcane, relic
 	-- bursts and DoT ticks rolled it too until then.
 	if not isRelicSourced and isMagic ~= true then
@@ -1199,7 +1262,7 @@ function DamageService._postDamage(
 
 	if wasCrit then
 		self:_tryPinataBurst(player, humanoid)
-		self:_tryShurikenManaRefund(player, humanoid)
+		self:_tryLightningWandShock(player, humanoid)
 		self:_tryNinjaWhipShock(player, humanoid)
 		local targetModel = humanoid.Parent
 		local gimmicks = Blitz.OptionalService("RelicGimmickService")
@@ -1227,33 +1290,18 @@ function DamageService._postDamage(
 	end
 end
 
--- Lightning Orb (Storm Rare): ANY damage — weapon or arcane, per TARGET (an
--- AoE hitting three mobs rolls three times), relic procs included — has a
--- chance to grant Stormcharged. TWO TIERS: the callback's base normally,
--- and this when the hit CRIT. "increased to", so they replace each other
--- rather than stacking. Deliberately UNLATCHED, per the design call.
--- Routed through SetAura, so the Abyss lockout and duration bonuses apply
--- for free.
-
-function DamageService._tryLightningOrbStormcharge(
-	_self: typeof(DamageService),
-	player: Player,
-	wasCrit: boolean?,
-	procCoefficient: number?
-)
-	if not AuraService or RelicService:GetSpecificRelicRegistry(player, RelicNames["Lightning Orb"]) <= 0 then
+-- Lightning Wand (2026-12-25, a quiet Storm relic): its owner's Critical
+-- Hits Shock their target (Deluxe Coil Gun's redirect included, through
+-- ApplyStatus). Relic bursts and DoT ticks never crit, so only weapon and
+-- spell hits reach this.
+function DamageService._tryLightningWandShock(_self: typeof(DamageService), player: Player, humanoid: Humanoid)
+	if RelicService:GetSpecificRelicRegistry(player, RelicNames["Lightning Wand"]) <= 0 then
 		return
 	end
-	local character = player.Character
-	if not character then
-		return
-	end
-	local chance = if wasCrit
-		then relicData(RelicNames["Lightning Orb"], "critChance", 0.20)
-		else RelicService:GetRelicEffect(player, RelicNames["Lightning Orb"]) or 0
-	chance *= procCoefficient or 1
-	if chance > 0 and math.random() <= chance then
-		AuraService:SetAura(player, AuraNames.Stormcharged, character)
+	local targetModel = humanoid.Parent
+	local statusService = getStatusConditionService()
+	if targetModel and targetModel:IsA("Model") and statusService then
+		statusService:ApplyStatus(player, targetModel, StatusConditions.Shock)
 	end
 end
 
@@ -1367,40 +1415,10 @@ function DamageService._tryPinataBurst(_self: typeof(DamageService), player: Pla
 	)
 end
 
--- Shuriken of the Crescent Moon: refund 1% of Maximum Mana on a critical
--- ATTACK. Latched so one AoE crit refunds once.
-function DamageService._tryShurikenManaRefund(self: typeof(DamageService), player: Player, humanoid: Humanoid)
-	if RelicService:GetSpecificRelicRegistry(player, RelicNames["Shuriken of the Crescent Moon"]) <= 0 then
-		return
-	end
-	local targetModel = humanoid.Parent
-	local statusService = getStatusConditionService()
-	if not targetModel or not statusService or not statusService:IsShocked(targetModel :: Model) then
-		return
-	end
-
-	local now = GameClock.Now()
-	local lastRefund = self._shurikenLastRefund[player.UserId]
-	if lastRefund and (now - lastRefund) < SHURIKEN_FANOUT_SECONDS then
-		return
-	end
-	self._shurikenLastRefund[player.UserId] = now
-
-	local arcaneData = ArcaneService:GetPlayerArcaneData(player)
-	if not arcaneData or not arcaneData.maxMana or arcaneData.mana >= arcaneData.maxMana then
-		return
-	end
-
-	local fraction = RelicService:GetRelicEffect(player, RelicNames["Shuriken of the Crescent Moon"]) or 0
-	local restored = math.min(arcaneData.mana + arcaneData.maxMana * fraction, arcaneData.maxMana)
-	ArcaneService:SetPlayerArcaneData(player, restored, arcaneData.maxMana)
-end
-
 -- The player's crit CHANCE (0-100) and crit MULTIPLIER for one hit.
 -- Composition:
---   chance = 5 + Shuriken (+5) + Stormcharged (+15)
---            + Ninja Whip (+10 vs Shocked targets)
---   multiplier = 1.5 + Stormcharged (+0.15)
+--   chance = 5 + gear + Stormcharged + the relics below
+--   multiplier = 1.75 + gear + Shuriken of the Crescent Moon (vs Shocked)
 -- `targetModel` is optional — target-conditional rows skip without one.
 -- `snapshot` / `statuses` are the per-hit tables TakeDamage already holds;
 -- a caller without them gets them resolved here.
@@ -1430,12 +1448,6 @@ function DamageService.GetCritParameters(
 		critChance += DamageService.RelicEffect(relics, RelicNames["Silver Ninja Star"]) or 0
 	end
 
-	-- Shuriken of the Crescent Moon: flat +5 points, from `data` — its
-	-- callback slot carries the crit-mana-refund fraction instead.
-	if DamageService.RelicCount(relics, RelicNames["Shuriken of the Crescent Moon"]) > 0 then
-		critChance += relicData(RelicNames["Shuriken of the Crescent Moon"], "critChanceBonus", 5)
-	end
-
 	-- Stormcharged, the weapon enchantment (2026-11-01 rules): points on
 	-- every hit, both equipped weapons adding (PlayerStatsService).
 	critChance += PlayerStatsService:GetEnchantmentStat(player, "CritChance")
@@ -1457,6 +1469,16 @@ function DamageService.GetCritParameters(
 		critChance += DamageService.RelicEffect(relics, RelicNames["Throwing Bolts"]) or 0
 	end
 
+	-- Deluxe Coil Gun (2026-12-22): its OWNER crits more often against any
+	-- Coil Shocked enemy (points, from `data`).
+	if
+		targetModel
+		and DamageService.RelicCount(relics, RelicNames["Deluxe Coil Gun"]) > 0
+		and targetModel:GetAttribute(STATUS_ATTRIBUTE_PREFIX .. StatusConditions.CoilShocked) == true
+	then
+		critChance += relicData(RelicNames["Deluxe Coil Gun"], "critChanceBonus", 20)
+	end
+
 	local critMultiplier = DEFAULT_CRITICAL_MULTIPLIER
 
 	-- Greater Shrine "Ferocity". Crit DAMAGE is already a fraction, so
@@ -1465,12 +1487,23 @@ function DamageService.GetCritParameters(
 	-- Gear lines (BonusStatData "CritDamage"): the same additive fraction.
 	critMultiplier += PlayerStatsService:GetGearStat(player, "CritDamage")
 
-	-- Stormcharged itself is crit CHANCE only (AuraData); the crit-DAMAGE
-	-- on its window is the relic riders below.
-	if isStormcharged then
-		-- Lightning Wand: the Rare crit-damage rider on the same window.
-		if DamageService.RelicCount(relics, RelicNames["Lightning Wand"]) > 0 then
-			critMultiplier += DamageService.RelicEffect(relics, RelicNames["Lightning Wand"]) or 0
+	-- Shuriken of the Crescent Moon (2026-12-25, a quiet Storm relic):
+	-- Critical Hits on a Shocked enemy deal more Critical Damage.
+	if targetShocked and DamageService.RelicCount(relics, RelicNames["Shuriken of the Crescent Moon"]) > 0 then
+		critMultiplier += relicData(RelicNames["Shuriken of the Crescent Moon"], "critDamageBonus", 0.50)
+	end
+
+	-- Killer Instinct (skill tree, Storm): more Critical Damage against an
+	-- enemy above HEALTHY_TARGET_SHARE of its Health.
+	local healthyCrit = PlayerStatsService:GetGearStat(player, "HealthyCritDamage")
+	if healthyCrit > 0 and targetModel then
+		local targetHumanoid = targetModel:FindFirstChildOfClass("Humanoid")
+		if
+			targetHumanoid
+			and targetHumanoid.MaxHealth > 0
+			and targetHumanoid.Health / targetHumanoid.MaxHealth > HEALTHY_TARGET_SHARE
+		then
+			critMultiplier += healthyCrit
 		end
 	end
 
@@ -1502,7 +1535,8 @@ function DamageService._sumTargetConditionalBonuses(
 	_targetModel: Model,
 	statuses: TargetStatuses,
 	isMagic: boolean?,
-	skipTyped: boolean?
+	skipTyped: boolean?,
+	isMelee: boolean?
 ): number
 	local bonus = 0
 
@@ -1510,9 +1544,11 @@ function DamageService._sumTargetConditionalBonuses(
 	local isChilled = statuses.isChilled
 
 	-- Blaze payoffs (burning family — Black Flame counts).
-	-- Fire Breathing Dragon Friend is WEAPON-only per its card.
+	-- Fire Breathing Dragon Friend is MELEE-only per its card (2026-12-25;
+	-- any weapon hit before).
 	if
 		isBurning
+		and isMelee
 		and not isMagic
 		and not skipTyped
 		and DamageService.RelicCount(snapshot, RelicNames["Fire Breathing Dragon Friend"]) > 0
@@ -1566,6 +1602,53 @@ function DamageService._sumTargetConditionalBonuses(
 	return bonus
 end
 
+-- The additive bonuses that read the ATTACKER's own state (2026-12-25, the
+-- quiet Earth relics), as a summed FRACTION for the same pool. Unqualified
+-- "damage" on their cards, so they count on every lane, relic bursts too.
+function DamageService._sumOwnerConditionalBonuses(
+	self: typeof(DamageService),
+	player: Player,
+	snapshot: RelicSnapshot
+): number
+	local bonus = 0
+
+	-- Rolling Pin: while the owner holds any Shield.
+	if
+		DamageService.RelicCount(snapshot, RelicNames["Rolling Pin"]) > 0
+		and ShieldService:GetShieldValue(player) > 0
+	then
+		bonus += DamageService.RelicEffect(snapshot, RelicNames["Rolling Pin"]) or 0
+	end
+
+	-- War Rocks: a share of the owner's standing Defense.
+	if DamageService.RelicCount(snapshot, RelicNames["War Rocks"]) > 0 then
+		bonus += self:GetStandingDefense(player) * relicData(RelicNames["War Rocks"], "damagePerDefense", 0.5)
+	end
+
+	return bonus
+end
+
+-- The player's standing DEFENSE: the share of a hit their always-on
+-- reductions take off (Protection armor, Slateskin Potion, the Damage
+-- Reduction traits and skill tree, the Stonebound enchantment, the
+-- shrine's Bulwark), composed and capped exactly as PlayerTakeDamage
+-- does. War Rocks reads it; RelicGimmickService/Earth stamps it on the
+-- Player (StandingDefense) for the card's live bracket. Auras and
+-- Shields are not in it: they come and go.
+function DamageService.GetStandingDefense(_self: typeof(DamageService), player: Player): number
+	local taken = ArmorEnchantmentService:GetDamageTakenMultiplier(player)
+	if RelicService:GetSpecificRelicRegistry(player, RelicNames["Slateskin Potion"]) > 0 then
+		taken *= RelicService:GetRelicEffect(player, RelicNames["Slateskin Potion"]) or 1
+	end
+	taken *= 1 - PlayerStatsService:GetGearStat(player, "DamageReduction")
+	taken *= 1 - PlayerStatsService:GetEnchantmentStat(player, "DamageReduction")
+	local bulwark = PlayerStatsService:GetGreaterShrineEffect(player, "DamageReduction")
+	if bulwark > 0 then
+		taken *= 1 - math.min(bulwark, GREATER_SHRINE_MAX_REDUCTION)
+	end
+	return math.clamp(1 - taken, 0, MAX_TOTAL_DAMAGE_REDUCTION)
+end
+
 -- The multiplicative TARGET-VULNERABILITY factor: what the mob's statuses
 -- make it take extra, additively composed (+10% Shock +10% Coil Shocked
 -- +5% Throwing Bolts = x1.25, never compounding), with Painted on top,
@@ -1589,6 +1672,21 @@ function DamageService._targetVulnerabilityMultiplier(
 	end
 	if coilShocked then
 		vulnerability += (coilConfig.incomingDamageMultiplier or 1) - 1
+	end
+
+	-- Lightning Orb (2026-12-25, a quiet Storm relic): "Your Shock makes
+	-- enemies take 20% more damage". When the player who Shocked this
+	-- enemy owns it, its data.shockBonus adds once, for everyone hitting it.
+	if shocked or coilShocked then
+		local statusService = getStatusConditionService()
+		local source: Player? = nil
+		if statusService then
+			source = statusService:GetStatusSourcePlayer(targetModel, StatusConditions.Shock)
+				or statusService:GetStatusSourcePlayer(targetModel, StatusConditions.CoilShocked)
+		end
+		if source and RelicService:GetSpecificRelicRegistry(source, RelicNames["Lightning Orb"]) > 0 then
+			vulnerability += relicData(RelicNames["Lightning Orb"], "shockBonus", 0.10)
+		end
 	end
 
 	-- Throwing Bolts used to ride the TARGET here as "+5% from all
@@ -1667,6 +1765,49 @@ function DamageService._gearDamageBonus(
 	return damage * fraction
 end
 
+-- The skill tree's conditional damage nodes (SkillTreeData, 2026-12-25),
+-- in the same additive pool. Returns BONUS damage, like the modules.
+--   Coup de Grace (Blaze)   melee, the target below LOW_TARGET_SHARE Health
+--   Headhunter (Venom)      a ranged weapon hit on a CORRUPTED enemy
+--                           (2026-12-25: "an Elite" at first; there are
+--                           no Elites, the user's catch)
+--   Clear Focus (Frost)     Arcane, the caster above HIGH_MANA_SHARE Mana
+function DamageService._skillTreeConditionalBonus(
+	_self: typeof(DamageService),
+	player: Player,
+	damage: number,
+	humanoid: Humanoid,
+	isMagic: boolean,
+	isConvertedSpell: boolean,
+	isMelee: boolean
+): number
+	local fraction = 0
+	if isMagic then
+		local focus = PlayerStatsService:GetGearStat(player, "HighManaArcaneDamage")
+		if focus > 0 then
+			local arcaneService = Blitz.OptionalService("ArcaneService")
+			local arcane = arcaneService and arcaneService:GetPlayerArcaneData(player)
+			if arcane and arcane.maxMana > 0 and arcane.mana / arcane.maxMana > HIGH_MANA_SHARE then
+				fraction += focus
+			end
+		end
+	elseif isConvertedSpell then
+		return 0
+	elseif isMelee then
+		local coup = PlayerStatsService:GetGearStat(player, "LowHealthMeleeDamage")
+		if coup > 0 and humanoid.MaxHealth > 0 and humanoid.Health / humanoid.MaxHealth < LOW_TARGET_SHARE then
+			fraction += coup
+		end
+	else
+		local headhunter = PlayerStatsService:GetGearStat(player, "EliteRangedDamage")
+		local model = humanoid.Parent
+		if headhunter > 0 and model and model:GetAttribute(Attributes.Corrupted) == true then
+			fraction += headhunter
+		end
+	end
+	return damage * fraction
+end
+
 -- Boss Damage lines (BonusStatData, 2026-11-02): against the mob spawned
 -- as the floor's miniboss or boss (the spawn-side IsBoss / IsMiniboss
 -- flags, like the reward chest), in the same additive pool. Returns BONUS
@@ -1686,6 +1827,28 @@ function DamageService._bossDamageBonus(
 		return 0
 	end
 	return damage * PlayerStatsService:GetGearStat(player, "BossDamage")
+end
+
+-- A DEAD PLAYER DEALS NOTHING, AND NOBODY DOES IN A CUTSCENE (2026-12-24,
+-- the user's call: relics, the ones that find their own targets included,
+-- kept hitting for a player who was down or watching a boss's entrance).
+-- False while `player` is down or dead (LifeService's death state) and
+-- while an encounter's cinematic holds the players (EncounterService
+-- IsCutsceneActive). TakeDamage refuses every hit then, whatever dealt it
+-- (a relic, a zone left behind, a status still ticking), and
+-- RelicGimmickService holds its relics' own triggers on the same answer.
+function DamageService.CanDealDamage(_self: typeof(DamageService), player: Player?): boolean
+	if not player then
+		return true
+	end
+	if LifeService:IsDeathState(player) then
+		return false
+	end
+	local encounters = Blitz.OptionalService("EncounterService")
+	if encounters and encounters.IsCutsceneActive and encounters:IsCutsceneActive() then
+		return false
+	end
+	return true
 end
 
 function DamageService.TakeDamage(
@@ -1716,6 +1879,9 @@ function DamageService.TakeDamage(
 	end
 	local targetModel = humanoid.Parent
 	if not targetModel or not targetModel:IsA("Model") then
+		return
+	end
+	if not self:CanDealDamage(player) then
 		return
 	end
 	-- Cutscene / scripted invulnerability: NO damage of any kind lands.
@@ -1750,20 +1916,12 @@ function DamageService.TakeDamage(
 	if not isStatusConditionDamage and not isRelicSourced then
 		local hits = lastWeaponHit[targetModel] or {}
 		lastWeaponHit[targetModel] = hits
-		local first = hits[player.Name] == nil
 		hits[player.Name] = {
 			melee = isMelee == true and isMagic ~= true,
 			weapon = isMagic ~= true,
 			magic = isMagic == true,
 			at = GameClock.Now(),
 		}
-		-- The first hit on this enemy: the Codex lists its kind as met.
-		if first then
-			local unlocks = Blitz.OptionalService("RelicUnlockService")
-			if unlocks then
-				unlocks:MarkMonsterSeen(player, targetModel.Name)
-			end
-		end
 	end
 
 	-- Status condition damage (DoT) bypasses the whole pipeline: no
@@ -1774,14 +1932,17 @@ function DamageService.TakeDamage(
 		if type(tickScale) == "number" then
 			damage *= tickScale
 		end
+		-- A tick that crit (Flaming Mace: StatusConditionService sets
+		-- _statusTickCrit round its own call) shows as a Critical Hit.
+		local tickCrit = DamageService._statusTickCrit == true
 		if showHitVFX then
-			DamageIndicatorService:ShowIndicator(player, targetModel, damage, false, indicatorColor, nil, nil, true)
+			DamageIndicatorService:ShowIndicator(player, targetModel, damage, tickCrit, indicatorColor, nil, nil, true)
 		else
 			DamageIndicatorService:ShowIndicatorNoHitVFX(
 				player,
 				targetModel,
 				damage,
-				false,
+				tickCrit,
 				indicatorColor,
 				nil,
 				nil,
@@ -1855,7 +2016,6 @@ function DamageService.TakeDamage(
 	-- `damage x its fraction`, so the sum realizes base x (1 + Σ bonuses).
 	local totalDamage = damage
 		+ self._onDamageModules["FluffyUnicorn"](player, snapshot, humanoid, damage)
-		+ self._onDamageModules["MurderKnife"](player, snapshot, humanoid, damage, isMagic)
 		-- The TYPED modules below zero out on the untyped lane.
 		+ (if untypedOnly then 0 else self._onDamageModules["FlatDamageRelics"](player, snapshot, damage, isMagic))
 		+ (if untypedOnly then 0 else self._onDamageModules["MysticalSigil"](player, snapshot, damage, isMagic))
@@ -1864,7 +2024,14 @@ function DamageService.TakeDamage(
 		+ (
 			if untypedOnly
 				then 0
-				else self._onDamageModules["RangedRelics"](player, snapshot, damage, isGunShot, statuses)
+				else self._onDamageModules["RangedRelics"](
+					player,
+					snapshot,
+					damage,
+					isGunShot,
+					statuses,
+					targetModel
+				)
 		)
 
 	-- Gear: the weapon enchantments (Enflamed / Frostburst), the Weapon /
@@ -1873,6 +2040,14 @@ function DamageService.TakeDamage(
 	if not untypedOnly then
 		totalDamage += self:_gearDamageBonus(player, damage, isMagic == true, isConvertedSpell == true, isMelee == true)
 		totalDamage += self:_bossDamageBonus(player, damage, targetModel)
+		totalDamage += self:_skillTreeConditionalBonus(
+			player,
+			damage,
+			humanoid,
+			isMagic == true,
+			isConvertedSpell == true,
+			isMelee == true
+		)
 	end
 
 	do
@@ -1883,8 +2058,11 @@ function DamageService.TakeDamage(
 			targetModel,
 			statuses,
 			isMagic,
-			untypedOnly
+			untypedOnly,
+			isMelee
 		)
+		-- And the bonuses that read the ATTACKER's own state, on every lane.
+		totalDamage += damage * self:_sumOwnerConditionalBonuses(player, snapshot)
 
 		-- Then the mob's own vulnerability factor multiplies the total.
 		totalDamage *= self:_targetVulnerabilityMultiplier(player, targetModel, isMagic, statuses)
@@ -1904,6 +2082,15 @@ function DamageService.TakeDamage(
 	-- EVERY lane -- weapon, arcane and relic bursts alike (it sits after
 	-- the untyped-lane branches above on purpose). Run-scoped, stacks.
 	totalDamage *= 1 + PlayerStatsService:GetGreaterShrineEffect(player, "Damage")
+
+	-- The relic achievements' hit counts (2026-12-25): a spell's own hit
+	-- on a Chilled enemy now, a Critical Hit on a Shocked one below.
+	local unlocks: any = if statuses.isChilled or statuses.isShocked
+		then Blitz.OptionalService("RelicUnlockService")
+		else nil
+	if unlocks and isMagic and not relicSourced and statuses.isChilled then
+		unlocks:AddFeat(player, "ChilledSpellHits")
+	end
 
 	local critChance, critMultiplier = self:GetCritParameters(player, isMagic, isMelee, targetModel, snapshot, statuses)
 	if untypedOnly then
@@ -2007,6 +2194,9 @@ function DamageService.TakeDamage(
 	if isResistedHit then
 		if math.random() * 100 <= critChance then
 			local combinedDamage = math.round(totalDamage * critMultiplier)
+			if unlocks and statuses.isShocked then
+				unlocks:AddFeat(player, "ShockedCrits")
+			end
 			showIndicator(
 				player,
 				targetModel,
@@ -2059,6 +2249,9 @@ function DamageService.TakeDamage(
 	else
 		if math.random() * 100 <= critChance then
 			local combinedDamage = math.round(totalDamage * critMultiplier)
+			if unlocks and statuses.isShocked then
+				unlocks:AddFeat(player, "ShockedCrits")
+			end
 
 			showIndicator(player, targetModel, combinedDamage, true, hitColor, isMelee, resistKind)
 			self:_tallyDealt(player, combinedDamage)
@@ -2138,13 +2331,40 @@ function DamageService.Start(self: typeof(DamageService))
 	end
 
 	PlayerEventService.OnPlayerRemoved:Connect(function(player: Player)
-		self._shurikenLastRefund[player.UserId] = nil
 		self._stormExtendLast[player.UserId] = nil
 		self._recentDamageTaken[player.UserId] = nil
 		self._forcedCrits[player.UserId] = nil
 		self._runDamageDealt[player.UserId] = nil
 		self._runDamageTaken[player.UserId] = nil
 		self._lastStandSpent[player.UserId] = nil
+		self._lastCombatAt[player.UserId] = nil
+	end)
+
+	-- Second Wind (skill tree, Earth): once a second, a living player who
+	-- has neither dealt nor taken a hit for OUT_OF_COMBAT_SECONDS regains
+	-- their node's share of Max Health.
+	task.spawn(function()
+		while true do
+			GameClock.Wait(1)
+			local now = GameClock.Now()
+			for _, player in Players:GetPlayers() do
+				local share = PlayerStatsService:GetGearStat(player, "OutOfCombatRegen")
+				local character = player.Character
+				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+				if
+					share > 0
+					and character
+					and humanoid
+					and humanoid.Health > 0
+					and humanoid.Health < humanoid.MaxHealth
+					and character:GetAttribute(Attributes.Death) ~= true
+					and now - (self._lastCombatAt[player.UserId] or 0) >= OUT_OF_COMBAT_SECONDS
+				then
+					-- Quiet (the lifesteal flag): no heal flourish every second.
+					PlayerStatsService:ApplyHealing(player, humanoid.MaxHealth * share, nil, true)
+				end
+			end
+		end
 	end)
 
 	-- Last Stand comes back with every floor.

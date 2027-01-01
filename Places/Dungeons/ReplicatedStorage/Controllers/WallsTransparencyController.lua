@@ -86,6 +86,29 @@ local WallsTransparencyController = {
 }
 
 local FADE_TIME = 0.25
+
+-- NEVER FADED (2026-12-26, the user's call: a see-through sealed door
+-- looked wrong with its chains on it): a room's exit gate, and anything
+-- under one, and the boss room's exit portal. The character behind one is
+-- still lit by the through-wall highlight (CharacterHighlightController),
+-- which reads the same occlusion pass and does not need the fade.
+local EXIT_GATE_NAME = "ExitGate"
+local EXIT_PORTAL_NAME = "ExitPortal"
+
+local function isDoorPart(part: BasePart): boolean
+	local instance: Instance? = part
+	while instance and instance ~= workspace do
+		if
+			instance.Name == EXIT_GATE_NAME
+			or instance.Name == EXIT_PORTAL_NAME
+			or instance:HasTag(TagList.LockedExitGate)
+		then
+			return true
+		end
+		instance = instance.Parent
+	end
+	return false
+end
 -- The capture-once maps are keyed by wall parts and never released on the
 -- restore path (by design), so a floor's destroyed walls must fall out on
 -- their own: weak keys.
@@ -232,7 +255,7 @@ function WallsTransparencyController._onOcclusionPass(self: typeof(WallsTranspar
 
 	table.clear(currentPassParts)
 	for _, part in OcclusionController:GetPlayerHeadOccluders() do
-		if isPlayerPart(part) or isBuildingPart(part) or self:_isSpellProp(part) then
+		if isPlayerPart(part) or isBuildingPart(part) or self:_isSpellProp(part) or isDoorPart(part) then
 			continue
 		end
 		-- A part whose Transparency someone else is driving right now

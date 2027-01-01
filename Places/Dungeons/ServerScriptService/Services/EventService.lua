@@ -170,6 +170,14 @@ local FOUNTAIN_PRAY_COIN_SHARE_BY_LAYER = { 0.20, 0.30, 0.40 }
 -- How many pickups the prayer's coins split into (fewer for a small sum).
 local FOUNTAIN_PRAY_PICKUPS = 5
 local FOUNTAIN_PRAY_COINS_ATTRIBUTE = "PrayCoins"
+-- THE BLESSING SHRINE'S THIRD GIFT (2026-12-25, the user's call):
+-- Meditate pays this share of the Arcane Crystals a run of this difficulty
+-- pays from its chests (DifficultyData chestCrystals), by layer, as
+-- Crystal pickups only the player who took it sees. The shrine alone; the
+-- Healing Fountain keeps its two.
+local SHRINE_CRYSTAL_SHARE_BY_LAYER = { 0.20, 0.30, 0.40 }
+local SHRINE_CRYSTAL_PICKUPS = 4
+local SHRINE_CRYSTALS_ATTRIBUTE = "PrayCrystals"
 -- The heal's percent (a whole number), stamped beside PrayCoins for the
 -- option text.
 local FOUNTAIN_HEAL_PERCENT_ATTRIBUTE = "HealPercent"
@@ -876,6 +884,8 @@ function EventService._wireDungeon(self: typeof(EventService), dungeon)
 		local goldScale = if dungeonService then dungeonService:GetRewardScale("gold") else 1
 		local prayCoins: number = math.round(EventService:_fountainPrayCoins() * goldScale)
 		shrine:SetAttribute(FOUNTAIN_PRAY_COINS_ATTRIBUTE, prayCoins)
+		local crystalScale = if dungeonService then dungeonService:GetRewardScale("crystals") else 1
+		shrine:SetAttribute(SHRINE_CRYSTALS_ATTRIBUTE, math.round(EventService:_shrineCrystals() * crystalScale))
 		shrine:SetAttribute(FOUNTAIN_HEAL_PERCENT_ATTRIBUTE, math.round(byLayer(BLESSING_SHRINE_HEAL_BY_LAYER) * 100))
 		CollectionService:AddTag(shrine, TagList.NPC)
 		-- No room of its own: the Start room is not an Event room, so it
@@ -1036,7 +1046,7 @@ function EventService._onAttemptSwordPull(_self: typeof(EventService), player: P
 	-- SWORD_OFFER_COUNT distinct usable Legendaries dealt as cards, keep one
 	-- (design call 2026-10-25; was one Legendary popping out of the
 	-- stone). Usability-gated, so a C2 tree Legendary only appears for a
-	-- player who can actually use it (the Neutral Legendaries are always
+	-- player who can actually use it (the Balance Legendaries are always
 	-- eligible while unowned).
 	local rewards = EventService:_rollUsableRelics(player, ItemRarity.Legendary, SWORD_OFFER_COUNT)
 	-- Deferred to dialogue close — MarkEventInteracted releases it. The
@@ -1142,7 +1152,13 @@ function EventService._onDrinkFromFountain(
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if humanoid and humanoid.Health > 0 then
-		PlayerStatsService:ApplyHealing(player, humanoid.MaxHealth * healFraction)
+		local healed = PlayerStatsService:ApplyHealing(player, humanoid.MaxHealth * healFraction)
+		-- The heal flourish even at full Health (2026-12-25, the user's
+		-- call: a drink that restored nothing showed nothing; an orb picked
+		-- up at full shows it too). ApplyHealing has played it otherwise.
+		if healed <= 0 then
+			PlayerStatsService:PlayHealVFX(player)
+		end
 	end
 	return "ok"
 end
@@ -1214,6 +1230,74 @@ function EventService._onPrayAtFountain(self: typeof(EventService), player: Play
 		)
 	else
 		RunEscrowService:AddCoins(player, total)
+	end
+	return "ok"
+end
+
+-- The Arcane Crystals the Blessing Shrine's Meditate drops this run,
+-- before the pickup's own multipliers. At least 1.
+function EventService._shrineCrystals(_self: typeof(EventService)): number
+	local dungeonService = Blitz.OptionalService("DungeonService")
+	local tier = if dungeonService then dungeonService:GetDifficultyScale() else nil
+	local runCrystals = if tier then tier.chestCrystals or 0 else 0
+	return math.max(math.round(runCrystals * byLayer(SHRINE_CRYSTAL_SHARE_BY_LAYER)), 1)
+end
+
+-- Meditate (the Blessing Shrine alone): its Crystals burst out as pickups
+-- owned by `player`. Spends the shrine for this player, as its heal and
+-- its coins do. Returns "ok" | "done" | "invalid".
+-- DungeonNetwork.MeditateAtFountain handler.
+function EventService._onMeditateAtFountain(self: typeof(EventService), player: Player, shrineModel: Instance?): string
+	local entry = shrineModel and EventService._eventModels[shrineModel]
+	if not entry or entry.kind ~= BLESSING_SHRINE_KIND then
+		return "invalid"
+	end
+	if not EventService:_validate(player, shrineModel, entry.kind) then
+		return "invalid"
+	end
+	local done = EventService._fountainDone[player.UserId]
+	if done and done[shrineModel] then
+		return "done"
+	end
+	EventService._fountainDone[player.UserId] = EventService._fountainDone[player.UserId] or {}
+	EventService._fountainDone[player.UserId][shrineModel] = true
+
+	local model = shrineModel :: Instance
+	local origin = if model:IsA("Model")
+		then model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+		else model:FindFirstChildWhichIsA("BasePart", true)
+	local total = self:_shrineCrystals()
+	if origin then
+		-- Split into whole pickups that add up to `total` exactly.
+		local pickups = math.min(SHRINE_CRYSTAL_PICKUPS, total)
+		local each = total // pickups
+		local extra = total - each * pickups
+		if extra > 0 then
+			DropService.OnDropRequested:Fire(
+				origin,
+				DropTypes.ArcaneCrystals,
+				extra,
+				extra,
+				each + 1,
+				each + 1,
+				false,
+				player.UserId,
+				true
+			)
+		end
+		DropService.OnDropRequested:Fire(
+			origin,
+			DropTypes.ArcaneCrystals,
+			pickups - extra,
+			pickups - extra,
+			each,
+			each,
+			false,
+			player.UserId,
+			true
+		)
+	else
+		RunEscrowService:AddArcaneCrystals(player, total)
 	end
 	return "ok"
 end
@@ -1899,6 +1983,9 @@ function EventService.Start(self: typeof(EventService))
 	end)
 	DungeonNetwork.PrayAtFountain.On(function(player: Player, fountainModel: Instance?)
 		return self:_onPrayAtFountain(player, fountainModel)
+	end)
+	DungeonNetwork.MeditateAtFountain.On(function(player: Player, shrineModel: Instance?)
+		return self:_onMeditateAtFountain(player, shrineModel)
 	end)
 	DungeonNetwork.IsGreaterShrineSpent.On(function(player: Player, statueModel: Instance?)
 		return self:_onIsGreaterShrineSpent(player, statueModel)

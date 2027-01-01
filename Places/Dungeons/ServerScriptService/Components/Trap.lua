@@ -63,6 +63,47 @@ local TRAP_BOSS_MAX_HEALTH_FRACTION = 0.03
 
 --[ Private Functions ]--
 
+-- What stands in the zone: every mob and player character whose root is
+-- inside the trap's box, worked out HERE and not by ZonePlus.
+-- Zone:getItems is broken in ZonePlus 3.2.2 (found 2026-12-24): it passes
+-- `{ self = true }`, a table keyed by the STRING "self", and whenever the
+-- tracked mobs and players together take up more room than the one zone
+-- it walks that table as zones and throws "attempt to index nil with
+-- 'CFrame'". That was the error of 2026-12-23, which was caught and read
+-- as "nobody here": the spikes came up and hurt no one. ZonePlus still
+-- raises the trigger (itemEntered works); only this count is ours.
+function Trap:_itemsInZone(): { Instance }
+	local items: { Instance } = {}
+	if self._stopped or not self._zoneCFrame then
+		return items
+	end
+	local half = self._zoneSize / 2
+	local function inside(model: Instance)
+		local root: Instance? = model
+		if model:IsA("Model") then
+			root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+		end
+		if not (root and root:IsA("BasePart")) then
+			return
+		end
+		local offset = self._zoneCFrame:PointToObjectSpace(root.Position)
+		if math.abs(offset.X) <= half.X and math.abs(offset.Y) <= half.Y and math.abs(offset.Z) <= half.Z then
+			table.insert(items, model)
+		end
+	end
+	for _, mob in CollectionService:GetTagged(TagList.Zombie) do
+		if mob:IsDescendantOf(workspace) then
+			inside(mob)
+		end
+	end
+	for _, player in Players:GetPlayers() do
+		if player.Character then
+			inside(player.Character)
+		end
+	end
+	return items
+end
+
 --[ Public Functions ]--
 
 -- Triggered when ANY tracked entity (mob or player character)
@@ -83,11 +124,16 @@ function Trap:_onEntityEntered()
 	self._onCooldown = true
 
 	GameClock.Delay(TRAP_DELAY, function()
+		-- Gone in the delay (2026-12-23): its zone is destroyed, and
+		-- getItems on it threw ("attempt to index nil with 'CFrame'").
+		if self._stopped then
+			return
+		end
 		self._spikeSound:Play()
 
 		local entitiesInZone = 0
 
-		for _, model in self._zone:getItems() do
+		for _, model in self:_itemsInZone() do
 			if not model or not model.Parent then
 				continue
 			end
@@ -168,7 +214,7 @@ function Trap:_onEntityEntered()
 		GameClock.Delay(TRAP_COOLDOWN, function()
 			self._onCooldown = false
 
-			if #self._zone:getItems() > 0 then
+			if not self._stopped and #self:_itemsInZone() > 0 then
 				self:_onEntityEntered()
 			end
 		end)
@@ -180,6 +226,7 @@ end
 function Trap:Construct()
 	self._janitor = Janitor.new()
 	self._onCooldown = false
+	self._stopped = false
 	self._player = Players:GetPlayerByUserId(self.Instance:GetAttribute(Attributes.OwnerId) or -1)
 end
 
@@ -206,10 +253,10 @@ function Trap:Start()
 	self._spikeSound = ReplicatedStorage.GameAssets.Sounds.SpikeTrap:Clone()
 	self._spikeSound.Parent = self.Instance.PrimaryPart
 
-	self._zone = Zone.fromRegion(
-		boundCFrame * CFrame.new(0, DETECTION_HEIGHT / 2, 0),
-		boundSize + Vector3.new(0, DETECTION_HEIGHT, 0)
-	)
+	-- The same box _itemsInZone counts in.
+	self._zoneCFrame = boundCFrame * CFrame.new(0, DETECTION_HEIGHT / 2, 0)
+	self._zoneSize = boundSize + Vector3.new(0, DETECTION_HEIGHT, 0)
+	self._zone = Zone.fromRegion(self._zoneCFrame, self._zoneSize)
 
 	-- ── Mob tracking (existing) ─────────────────────────────
 	-- Only what the zone can track: a part, or a model with a Humanoid.
@@ -270,6 +317,7 @@ function Trap:Start()
 end
 
 function Trap:Stop()
+	self._stopped = true
 	self._janitor:Cleanup()
 end
 

@@ -509,6 +509,17 @@ function LandingService.RunReviveLanding(
 	return character:IsDescendantOf(game)
 end
 
+-- True once `player` has touched down in the active dungeon (the fall-in
+-- over, controls back). GateService's start-barricade ward counts these.
+function LandingService.HasLanded(self: typeof(LandingService), player: Player): boolean
+	local dungeon = DungeonService:GetActiveDungeon()
+	local character = player.Character
+	if not dungeon or self._landed[player] ~= dungeon or not character then
+		return false
+	end
+	return character:GetAttribute(Attributes.Landing) ~= true
+end
+
 function LandingService._onLandingImpact(_self: typeof(LandingService), player: Player)
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?

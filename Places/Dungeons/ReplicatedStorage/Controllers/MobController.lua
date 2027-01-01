@@ -72,6 +72,8 @@ local VFXController = require(ReplicatedStorage.Controllers.VFXController)
 local DungeonNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Dungeon)
 local Combat = require(ReplicatedStorage.Submodules.Core.Source.Network.Combat)
 local MobNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Mob)
+local RelicNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Relic)
+local craterDebris = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.craterDebris)
 local MobTelegraphVisibilityController = require(script.Parent.MobTelegraphVisibilityController)
 local ArcaneData = require(ReplicatedStorage.Submodules.Core.Shared.Data.ArcaneData)
 local ArcaneNames = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ArcaneNames)
@@ -85,6 +87,7 @@ local tweenGui = require(ReplicatedStorage.Submodules.Core.Shared.Functions.UI.t
 local fadeSubtree = require(ReplicatedStorage.Submodules.Core.Shared.Functions.VFX.fadeSubtree)
 local getRoot = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Character.getRoot)
 local GameClock = require(ReplicatedStorage.Submodules.Core.Shared.GameClock)
+local MobData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MobData)
 
 local MobController = {
 	Name = "MobController",
@@ -117,6 +120,7 @@ local HITBOX_PARENT = workspace.IgnoreInstances.ArcaneSpells
 -- Where live mobs are parented (a corpse moves to DeadMobs on death,
 -- keeping its connections until it is destroyed).
 local MOBS_FOLDER = workspace.IgnoreInstances.Mobs
+local DEAD_MOBS_FOLDER = workspace.IgnoreInstances:WaitForChild("DeadMobs")
 
 -- The overhead health bar: GameAssets.BillboardGuis.HealthInterface, cloned
 -- under the mob's Head by MobBase._buildHealthUI (regular mobs only;
@@ -227,6 +231,16 @@ local MOB_WORLD_SOUND_IDS = {
 	74818885604525,
 	74149238738530,
 	129132458685715,
+	-- His intro (2026-12-22, the Runebark rig): his laugh, its sword toss
+	-- and catch; his cleaver pulled from and driven into the floor; his
+	-- footsteps.
+	128846913190871,
+	113000389487934,
+	120830608643228,
+	118405531547893,
+	76180460427736,
+	85383897332935,
+	91926553559466,
 	-- The Walker's charge.
 	1251738497,
 	-- PotHead's pounce: the leap, and the bite.
@@ -256,6 +270,35 @@ task.spawn(function()
 	end
 	pcall(function()
 		game:GetService("ContentProvider"):PreloadAsync(sounds)
+	end)
+end)
+
+-- THE MOBS' ANIMATIONS, LOADED AHEAD (2026-12-22, the Runebark
+-- Executioner): an animation this client has never fetched plays nothing
+-- for its first frames, so the boss flashed his bind pose as a move began.
+-- Every Animation in MobData (idle, run, hit, intro, death, each attack's
+-- and preloadAnimations), fetched once at join.
+local function collectAnimations(value: any, found: { [Instance]: boolean }, seen: { [any]: boolean }, depth: number)
+	if typeof(value) == "Instance" then
+		if value:IsA("Animation") then
+			found[value] = true
+		end
+	elseif type(value) == "table" and depth > 0 and not seen[value] then
+		seen[value] = true
+		for _, child in value do
+			collectAnimations(child, found, seen, depth - 1)
+		end
+	end
+end
+task.spawn(function()
+	local found: { [Instance]: boolean } = {}
+	collectAnimations(MobData, found, {}, 5)
+	local animations: { Instance } = {}
+	for animation in found do
+		table.insert(animations, animation)
+	end
+	pcall(function()
+		game:GetService("ContentProvider"):PreloadAsync(animations)
 	end)
 end)
 
@@ -580,8 +623,8 @@ local function flyStripOrb(
 	end)
 end
 
--- THE MINIBOSS'S RED WATER DRAGON (2026-12-01): the player spell's dragon
--- (VFXController/WaterDragon, its strip mode), red, flown down a box
+-- THE MINIBOSS'S WATER DRAGON (2026-12-01): the player spell's dragon
+-- (VFXController/WaterDragon, its strip mode), in its own blue, flown down a box
 -- telegraph from the end its fill sweeps from to the other. THE DRAGON IS
 -- THE HIT, and a projectile: it is let go as the hit frame starts and runs
 -- the strip at the server's speed, hitting each player as its head reaches
@@ -589,10 +632,27 @@ end
 -- fades as for any attack and the mob moves on. Not let go by a mob that
 -- is dead or interrupted by then.
 local WATER_DRAGON_EFFECT = "WaterDragon"
-local STRIP_DRAGON_WATER = Color3.fromRGB(190, 25, 30)
-local STRIP_DRAGON_FOAM = Color3.fromRGB(255, 140, 130)
-local STRIP_DRAGON_EYE = Color3.fromRGB(255, 45, 45)
+-- (Red until 2026-12-22: his dragon is the player's blue now, the user's
+-- call, so the strip names no colours of its own.) A mob with an
+-- Attributes.AttackTint (the red-leaved Executioner of floor 2,
+-- 2026-12-25) flies it in that colour, with these beside it.
+local STRIP_DRAGON_TINT_FOAM = Color3.fromRGB(255, 140, 130)
+local STRIP_DRAGON_TINT_EYE = Color3.fromRGB(255, 45, 45)
 local STRIP_DRAGON_BLAST_STUDS = 6
+-- The strip width the dragon is authored for (the player spell's lane). A
+-- wider strip draws a bigger dragon by the same share (2026-12-25: the
+-- Executioner's is 15.6 wide, so 1.3 times the size); a narrower one (the
+-- Tidal Requiem's lanes) keeps it as authored.
+local STRIP_DRAGON_AUTHORED_WIDTH = 12
+-- A bigger dragon's burst at the strip's end (2026-12-25, the user's call:
+-- the Executioner's ending explosion a lot bigger; 6 for every strip before).
+-- 8 (14 at first, then 10): it HITS now, a circle this size on the lane's
+-- end (MobData endBlast, kept equal to this).
+-- 10 again later on 2026-12-25 (a bit larger).
+-- 7.5 that evening (a quarter smaller).
+-- 6.4 later still (15% smaller, the user's call; the hit circle is 9 now,
+-- MobData endBlast, the two no longer equal).
+local STRIP_DRAGON_BIG_BLAST_STUDS = 6.4
 -- The player's dragon roars from the cast, 0.75 s (the rise) before it
 -- comes down the lane, so the roar has swelled by the time it flies. His
 -- gets the same head start, during his wind-up (0.15 s at first: the roar
@@ -640,14 +700,19 @@ local function flyStripDragon(
 	-- once and fades 0.2 s after the dragon is let go, at the wind-up's
 	-- end; the roar leads the dragon (WaterDragon Strip.launchIn /
 	-- roarLead), and neither goes if he is dead or interrupted by then.
+	local dragonScale = math.max(size.X / STRIP_DRAGON_AUTHORED_WIDTH, 1)
+	local tintValue = if mobModel then mobModel:GetAttribute(Attributes.AttackTint) else nil
+	local tint: Color3? = if typeof(tintValue) == "Color3" then tintValue else nil
+	local tinted = tint ~= nil
 	playWaterDragon(Players.LocalPlayer, false, nil, {
+		water = tint,
+		foam = if tinted then STRIP_DRAGON_TINT_FOAM else nil,
+		eye = if tinted then STRIP_DRAGON_TINT_EYE else nil,
 		cframe = CFrame.lookAt(start, start + look),
 		length = length,
 		seconds = length / speed,
-		water = STRIP_DRAGON_WATER,
-		foam = STRIP_DRAGON_FOAM,
-		eye = STRIP_DRAGON_EYE,
-		blastRadius = STRIP_DRAGON_BLAST_STUDS,
+		blastRadius = if dragonScale > 1 then STRIP_DRAGON_BIG_BLAST_STUDS else STRIP_DRAGON_BLAST_STUDS,
+		scale = dragonScale,
 		roarLead = STRIP_DRAGON_ROAR_LEAD_SECONDS,
 		caster = mobModel,
 		launchIn = math.max(windUp, 0),
@@ -680,6 +745,525 @@ end
 -- swing on the same floor. Sub-visible offset (0-0.05 studs), but enough to
 -- give each telegraph a distinct Y so the depth test resolves consistently
 -- per-frame instead of flickering. See HITBOX_Y_JITTER_MAX comment for why.
+-- A MOB'S GROUND IMPACTS (2026-12-22, the Runebark Executioner; MobService
+-- GroundImpact, on RelicNetwork GimmickEffect): rock slabs, built like
+-- Lightning Shatter's ground fracture, debris and no dust (the user's
+-- call, 2026-12-22: none on the boss, so the attack itself reads). A CRATER (his Cleave's slam, his Pounce
+-- Stomp's landing) is a rim of slabs out to `radius` with an inner ring
+-- (craterDebris); a SHOCKWAVE is the rim alone. Both stay up for
+-- CRATER_LIFETIME_SECONDS.
+local GROUND_CRATER_EFFECT = "GroundCrater"
+local GROUND_SHOCKWAVE_EFFECT = "GroundShockwave"
+local CRATER_LIFETIME_SECONDS = 3
+
+local function groundCrater(center: Vector3, radius: number, inner: boolean)
+	-- On the map's floors as well as the terrain (a boss room's floor is
+	-- under IgnoreInstances.Map).
+	local ignore = workspace:FindFirstChild("IgnoreInstances")
+	local floors = {}
+	for _, name in { "Map", "Terrain" } do
+		local folder = ignore and ignore:FindFirstChild(name)
+		if folder then
+			table.insert(floors, folder)
+		end
+	end
+	-- A rim of slabs seated on the floor (craterDebris, 2026-12-22: Lightning
+	-- Shatter's scattered plates, some floating, looked bad).
+	craterDebris.Spawn(center, radius, CRATER_LIFETIME_SECONDS, floors, inner)
+end
+
+-- A SERVER MOB'S TURN, DRAWN HERE (2026-12-22, the Runic Executioner;
+-- MobBase._turnToTarget). The server announces it on the mob (MobTurn*
+-- attributes, MobTurnStart last, on the shared clock) and this eases the
+-- body round every render frame: his rotation replicated from the server
+-- arrives a few times a second and juddered. The root keeps its
+-- replicated position; only its yaw is drawn.
+-- A BOSS'S DEATH, PLAYED HERE (2026-12-22, the Runic Executioner): the
+-- server stamps "DeathPoseStart" (game time) as he dies, and each client
+-- plays MobData `deathAnimation` from that moment on its own clock and
+-- holds its last frame. Played and frozen on the server, the death's slow
+-- motion left every client a second behind, so the freeze snapped him.
+local DEATH_POSE_ATTRIBUTE = "DeathPoseStart"
+-- The clip eases to a stop: it slows to DEATH_SETTLE_SPEED over its last
+-- DEATH_SETTLE_SECONDS and halts DEATH_HOLD_LEAD_SECONDS short of its end
+-- (a clip that reaches its end stops, and his idle shows under it).
+local DEATH_SETTLE_SECONDS = 0.35
+local DEATH_SETTLE_SPEED = 0.2
+local DEATH_HOLD_LEAD_SECONDS = 0.05
+local DEATH_FADE_IN_SECONDS = 0.15
+
+local function playDeathPose(mob: Model)
+	local startedAt = mob:GetAttribute(DEATH_POSE_ATTRIBUTE)
+	local data = (MobData :: any)[mob.Name]
+	local animation = data and data.deathAnimation
+	local humanoid = mob:FindFirstChildOfClass("Humanoid")
+	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+	if type(startedAt) ~= "number" or not animation or not animator then
+		return
+	end
+	local track = animator:LoadAnimation(animation)
+	track.Priority = Enum.AnimationPriority.Action4
+	track.Looped = false
+	track:Play(DEATH_FADE_IN_SECONDS)
+	GameClock.SetAnimationSpeed(track, 1)
+	local caughtUp = false
+	local settled = false
+	local hold: RBXScriptConnection? = nil
+	hold = RunService.RenderStepped:Connect(function()
+		local length = track.Length
+		if not mob.Parent or not track.IsPlaying then
+			if hold then
+				hold:Disconnect()
+			end
+			return
+		end
+		if length <= 0 then
+			return
+		end
+		-- Joined late (the clip loads after the stamp): start where the
+		-- server's clock says he is, short of the settle.
+		if not caughtUp then
+			caughtUp = true
+			local behind = GameClock.Now() - startedAt
+			if behind > 0.1 then
+				track.TimePosition = math.min(behind, math.max(length - DEATH_SETTLE_SECONDS, 0))
+			end
+		end
+		local left = length - track.TimePosition
+		if not settled and left <= DEATH_SETTLE_SECONDS then
+			settled = true
+			GameClock.SetAnimationSpeed(track, DEATH_SETTLE_SPEED)
+		end
+		if left <= DEATH_HOLD_LEAD_SECONDS then
+			GameClock.SetAnimationSpeed(track, 0)
+			if hold then
+				hold:Disconnect()
+			end
+		end
+	end)
+end
+
+local function watchDeathPose(mob: Instance)
+	if not mob:IsA("Model") then
+		return
+	end
+	if mob:GetAttribute(DEATH_POSE_ATTRIBUTE) ~= nil then
+		playDeathPose(mob)
+		return
+	end
+	local connection: RBXScriptConnection? = nil
+	connection = mob:GetAttributeChangedSignal(DEATH_POSE_ATTRIBUTE):Connect(function()
+		if connection then
+			connection:Disconnect()
+		end
+		playDeathPose(mob)
+	end)
+end
+
+local function watchMobTurns(mob: Instance)
+	if not mob:IsA("Model") then
+		return
+	end
+	local connection: RBXScriptConnection? = nil
+	mob:GetAttributeChangedSignal("MobTurnStart"):Connect(function()
+		local startTime = mob:GetAttribute("MobTurnStart")
+		local fromYaw = mob:GetAttribute("MobTurnFromYaw")
+		local toYaw = mob:GetAttribute("MobTurnToYaw")
+		local seconds = mob:GetAttribute("MobTurnSeconds")
+		if
+			type(startTime) ~= "number"
+			or type(fromYaw) ~= "number"
+			or type(toYaw) ~= "number"
+			or type(seconds) ~= "number"
+			or seconds <= 0
+		then
+			return
+		end
+		local from = CFrame.fromEulerAnglesYXZ(0, fromYaw, 0)
+		local goal = CFrame.fromEulerAnglesYXZ(0, toYaw, 0)
+		if connection then
+			connection:Disconnect()
+		end
+		local thisConnection: RBXScriptConnection
+		thisConnection = RunService.RenderStepped:Connect(function()
+			local root = getRoot(mob)
+			if not root or not mob.Parent then
+				thisConnection:Disconnect()
+				return
+			end
+			local alpha = math.clamp((GameClock.Now() - startTime) / seconds, 0, 1)
+			local eased = alpha * alpha * (3 - 2 * alpha)
+			root.CFrame = CFrame.new(root.Position) * from:Lerp(goal, eased)
+			if alpha >= 1 then
+				thisConnection:Disconnect()
+			end
+		end)
+		connection = thisConnection
+	end)
+end
+
+-- A SERVER MOB'S RUN, RE-POSED (MobData runPose, 2026-12-22: the Runic
+-- Executioner's arms). After the Animator has posed the rig for the frame
+-- (PreSimulation, as MobRenderController's exaggeration), each named bone
+-- is turned a little more, in its own axes (or its own bend scaled, the
+-- `bends`), and the prop bone (his
+-- cleaver, a bone of the hips, not the hand) is carried with the hand so
+-- it stays in his grip. Weighted by the run track's weight, less whatever
+-- move plays over it. A bone the Animator did not pose this frame still
+-- holds what was drawn last frame: it is turned from the pose it had then,
+-- never twice.
+type RunPoseState = {
+	bones: { [string]: Bone },
+	drawn: { [Bone]: CFrame },
+	base: { [Bone]: CFrame },
+}
+local runPoseStates: { [Model]: RunPoseState } = setmetatable({}, { __mode = "k" }) :: any
+
+local function findBone(mob: Model, state: RunPoseState, name: string): Bone?
+	local cached = state.bones[name]
+	if cached and cached.Parent then
+		return cached
+	end
+	local found = mob:FindFirstChild(name, true)
+	if found and found:IsA("Bone") then
+		state.bones[name] = found
+		return found
+	end
+	return nil
+end
+
+-- The bone's pose from the Animator this frame (or the one under what was
+-- drawn last frame, if the Animator left it).
+local function animatedPose(state: RunPoseState, bone: Bone): CFrame
+	local pose = bone.Transform
+	if state.drawn[bone] == pose then
+		pose = state.base[bone] or pose
+	end
+	state.base[bone] = pose
+	return pose
+end
+
+local function writePose(state: RunPoseState, bone: Bone, transform: CFrame)
+	bone.Transform = transform
+	state.drawn[bone] = transform
+end
+
+local function boneWorld(bone: Instance): CFrame?
+	if bone:IsA("Bone") then
+		return bone.TransformedWorldCFrame
+	elseif bone:IsA("Attachment") then
+		return bone.WorldCFrame
+	elseif bone:IsA("BasePart") then
+		return bone.CFrame
+	end
+	return nil
+end
+
+local function runPoseWeight(mob: Model, runAnimation: Animation): number
+	local humanoid = mob:FindFirstChildOfClass("Humanoid")
+	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+	if not animator then
+		return 0
+	end
+	local run, cover = 0, 0
+	for _, track in animator:GetPlayingAnimationTracks() do
+		local animation = track.Animation
+		if animation and animation.AnimationId == runAnimation.AnimationId then
+			run = math.max(run, track.WeightCurrent)
+		elseif track.Priority.Value >= Enum.AnimationPriority.Action.Value then
+			cover = math.max(cover, track.WeightCurrent)
+		end
+	end
+	return math.clamp(run * (1 - math.min(cover, 1)), 0, 1)
+end
+
+-- A SERVER MOB'S FOOTSTEPS (MobData footsteps, 2026-12-22: the Runic
+-- Executioner). His run clip has no step markers, so each foot is watched
+-- here: a foot that has come down and starts back up has landed, and plays
+-- the next sound in turn where it is, once, at a pitch of its own. Only
+-- while the run is mostly what he is playing (FOOTSTEP_MIN_RUN_WEIGHT).
+local FOOTSTEP_MIN_RUN_WEIGHT = 0.5
+-- A foot has to drop this far, and turn back up this far, to count (in
+-- studs, against his root), so the clip's small jitters do not.
+local FOOTSTEP_DROP_STUDS = 0.15
+local FOOTSTEP_LIFT_STUDS = 0.05
+-- The same foot never steps twice inside this long.
+local FOOTSTEP_MIN_GAP_SECONDS = 0.2
+local FOOTSTEP_PITCH_MIN, FOOTSTEP_PITCH_MAX = 0.9, 1.12
+-- 0.6 at first: far too loud (2026-12-22, the user's call).
+local FOOTSTEP_VOLUME = 0.2
+type FootState = { bone: Bone?, lowest: number, highest: number, falling: boolean, lastAt: number }
+type FootstepState = { feet: { FootState }, next: number }
+local footstepStates: { [Model]: FootstepState } = setmetatable({}, { __mode = "k" }) :: any
+
+local function playFootstep(soundId: number, position: Vector3)
+	local holder = Instance.new("Attachment")
+	holder.WorldPosition = position
+	holder.Parent = workspace.Terrain
+	local sound = Instance.new("Sound")
+	sound.SoundId = "rbxassetid://" .. tostring(soundId)
+	sound.Volume = FOOTSTEP_VOLUME
+	sound.PlaybackSpeed = FOOTSTEP_PITCH_MIN + math.random() * (FOOTSTEP_PITCH_MAX - FOOTSTEP_PITCH_MIN)
+	sound.RollOffMode = Enum.RollOffMode.Linear
+	sound.RollOffMinDistance = 20
+	sound.RollOffMaxDistance = 140
+	sound.Looped = false
+	sound.Parent = holder
+	sound:Play()
+	GameClock.Debris(holder, 3)
+end
+
+local function trackFootsteps(mob: Model, data: any)
+	local spec = data.footsteps
+	local root = mob:FindFirstChild("HumanoidRootPart")
+	if not (spec and data.run and root and root:IsA("BasePart")) then
+		return
+	end
+	local state = footstepStates[mob]
+	if not state then
+		local feet: { FootState } = {}
+		for _, name in spec.feet do
+			local found = mob:FindFirstChild(name, true)
+			table.insert(feet, {
+				bone = if found and found:IsA("Bone") then found else nil,
+				lowest = math.huge,
+				highest = -math.huge,
+				falling = false,
+				lastAt = 0,
+			})
+		end
+		state = { feet = feet, next = 1 }
+		footstepStates[mob] = state
+	end
+	-- The run's own weight, under any move that covers it.
+	local run = runPoseWeight(mob, data.run)
+	local now = os.clock()
+	for _, foot in state.feet do
+		local bone = foot.bone
+		if bone then
+			local position = bone.TransformedWorldCFrame.Position
+			local height = position.Y - root.Position.Y
+			if foot.falling then
+				foot.lowest = math.min(foot.lowest, height)
+				if height > foot.lowest + FOOTSTEP_LIFT_STUDS then
+					-- Landed: it came down and is on its way back up.
+					foot.falling = false
+					foot.highest = height
+					if run >= FOOTSTEP_MIN_RUN_WEIGHT and now - foot.lastAt >= FOOTSTEP_MIN_GAP_SECONDS then
+						foot.lastAt = now
+						local ids = spec.soundIds
+						playFootstep(ids[(state.next - 1) % #ids + 1], position)
+						state.next += 1
+					end
+				end
+			else
+				foot.highest = math.max(foot.highest, height)
+				if height < foot.highest - FOOTSTEP_DROP_STUDS then
+					foot.falling = true
+					foot.lowest = height
+				end
+			end
+		end
+	end
+end
+
+local function smooth(x: number): number
+	x = math.clamp(x, 0, 1)
+	return x * x * (3 - 2 * x)
+end
+
+local function windowWeight(window: { number }, time: number): number
+	if time <= window[1] or time >= window[4] then
+		return 0
+	end
+	if time < window[2] then
+		return smooth((time - window[1]) / (window[2] - window[1]))
+	end
+	if time > window[3] then
+		return 1 - smooth((time - window[3]) / (window[4] - window[3]))
+	end
+	return 1
+end
+
+-- One pose layer at `weight` (0..1): the run's, or a move's (movePoses).
+-- `time`: the move clip's time, for a bone given its own window
+-- ({ turn = Vector3, window = {...} } in place of a bare Vector3).
+local function applyPoseLayer(mob: Model, state: RunPoseState, pose: any, weight: number, time: number?)
+	if weight < 0.01 then
+		-- Over: what was drawn goes back to the Animator's own pose.
+		for bone, drawn in state.drawn do
+			if bone.Transform == drawn then
+				bone.Transform = state.base[bone] or drawn
+			end
+		end
+		table.clear(state.drawn)
+		table.clear(state.base)
+		return
+	end
+	local root = getRoot(mob)
+	if not root then
+		return
+	end
+	-- Every bone it touches back on this frame's animated pose first, so
+	-- the hand and the prop are read where the clip puts them.
+	local propSpec = pose.prop
+	local prop = propSpec and findBone(mob, state, propSpec.bone)
+	local hand = propSpec and findBone(mob, state, propSpec.follows)
+	local wristSpec = pose.wristBack
+	local wrist = wristSpec and findBone(mob, state, wristSpec.bone)
+	local animated: { [Bone]: CFrame } = {}
+	local touched: { Bone } = {}
+	for name in pose.bones do
+		local bone = findBone(mob, state, name)
+		if bone then
+			table.insert(touched, bone)
+		end
+	end
+	for name in pose.bends or {} do
+		local bone = findBone(mob, state, name)
+		if bone then
+			table.insert(touched, bone)
+		end
+	end
+	for name in pose.set or {} do
+		local bone = findBone(mob, state, name)
+		if bone then
+			table.insert(touched, bone)
+		end
+	end
+	if wrist then
+		table.insert(touched, wrist)
+	end
+	if prop then
+		table.insert(touched, prop)
+	end
+	for _, bone in touched do
+		local base = animatedPose(state, bone)
+		animated[bone] = base
+		bone.Transform = base
+	end
+	-- The prop's place in the hand, before the arm moves.
+	local hand0 = if prop and hand then boneWorld(hand) else nil
+	local prop0 = if prop and hand then boneWorld(prop) else nil
+	for name, spec in pose.bones do
+		local bone = findBone(mob, state, name)
+		if bone and animated[bone] then
+			-- A bone with a window of its own fades in and out on it, inside
+			-- the layer (2026-12-22: two layers on the same cleaver cannot
+			-- overlap, each puts it back on the clip, so his wrist and his
+			-- recoil share one layer and cross-fade bone by bone).
+			local degrees: Vector3 = if typeof(spec) == "Vector3" then spec else spec.turn
+			local boneWeight = if typeof(spec) ~= "Vector3"
+					and spec.window
+					and time
+				then windowWeight(spec.window, time)
+				else 1
+			local w = math.rad(1) * weight * boneWeight
+			local turn = CFrame.Angles(degrees.X * w, degrees.Y * w, degrees.Z * w)
+			writePose(state, bone, animated[bone] * turn)
+		end
+	end
+	-- `set`: a bone put IN a pose rather than turned from the clip's
+	-- (2026-12-23, the Runic Executioner's kneel): its rotation, XYZ
+	-- degrees, blended in from the clip's by the weight (a bone given as
+	-- { rotation, window } on a window of its own).
+	for name, spec in pose.set or {} do
+		local bone = findBone(mob, state, name)
+		local base = bone and animated[bone]
+		if bone and base then
+			local degrees: Vector3 = if typeof(spec) == "Vector3" then spec else spec.rotation
+			local boneWeight = if typeof(spec) ~= "Vector3"
+					and spec.window
+					and time
+				then windowWeight(spec.window, time)
+				else 1
+			local r = math.rad(1)
+			local target = CFrame.new(base.Position) * CFrame.Angles(degrees.X * r, degrees.Y * r, degrees.Z * r)
+			writePose(state, bone, base:Lerp(target, math.clamp(weight * boneWeight, 0, 1)))
+		end
+	end
+	-- Bends: the clip's own bend on a bone, scaled (his fist, 2026-12-22:
+	-- the knuckles curled more, the middle joints less, so it closes round
+	-- instead of folding flat).
+	for name, factor in pose.bends or {} do
+		local bone = findBone(mob, state, name)
+		local base = bone and animated[bone]
+		if bone and base then
+			local axis, angle = base:ToAxisAngle()
+			if angle > 1e-4 then
+				local scale = 1 + (factor - 1) * weight
+				writePose(state, bone, CFrame.new(base.Position) * CFrame.fromAxisAngle(axis, angle * scale))
+			end
+		end
+	end
+	if wrist and animated[wrist] then
+		local transform = wrist.Transform
+		local world = wrist.TransformedWorldCFrame.Rotation
+		local back = CFrame.fromAxisAngle(root.CFrame.RightVector, math.rad(wristSpec.degrees * weight))
+		writePose(state, wrist, transform * (world:Inverse() * back * world))
+	end
+	if prop and hand and hand0 and prop0 then
+		local hand1 = boneWorld(hand)
+		local parentWorld = prop.Parent and boneWorld(prop.Parent)
+		if hand1 and parentWorld then
+			writePose(state, prop, (parentWorld * prop.CFrame):Inverse() * (hand1 * hand0:Inverse() * prop0))
+		end
+	end
+end
+
+local function newPoseState(): RunPoseState
+	return { bones = {}, drawn = {}, base = {} }
+end
+
+local function applyRunPose(mob: Model, data: any)
+	local state = runPoseStates[mob]
+	if not state then
+		state = newPoseState()
+		runPoseStates[mob] = state
+	end
+	applyPoseLayer(mob, state, data.runPose, if data.run then runPoseWeight(mob, data.run) else 0)
+end
+
+-- A MOVE RE-POSED FOR PART OF IT (MobData movePoses, 2026-12-22: the
+-- Runic Executioner's cleaver held higher before his Cleave's slam). Each
+-- entry names its animation and a window of the clip's time, { in, full,
+-- hold, out }: its turns ease in from `in` to `full`, hold until `hold`
+-- and ease out by `out`, times the track's own weight. Same layer as the
+-- run's (bones, prop).
+local movePoseStates: { [Model]: { RunPoseState } } = setmetatable({}, { __mode = "k" }) :: any
+
+local function applyMovePoses(mob: Model, data: any)
+	local states = movePoseStates[mob]
+	if not states then
+		states = {}
+		movePoseStates[mob] = states
+	end
+	local humanoid = mob:FindFirstChildOfClass("Humanoid")
+	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+	for index, pose in data.movePoses do
+		local state = states[index]
+		if not state then
+			state = newPoseState()
+			states[index] = state
+		end
+		local weight = 0
+		local time: number? = nil
+		if animator then
+			for _, track in animator:GetPlayingAnimationTracks() do
+				local animation = track.Animation
+				if animation and animation.AnimationId == pose.animation.AnimationId then
+					local trackWeight = track.WeightCurrent * windowWeight(pose.window, track.TimePosition)
+					if trackWeight >= weight then
+						weight = trackWeight
+						time = track.TimePosition
+					end
+				end
+			end
+		end
+		applyPoseLayer(mob, state, pose, math.clamp(weight, 0, 1), time)
+	end
+end
+
 local function jittered(hitboxCFrame: CFrame): CFrame
 	return hitboxCFrame + Vector3.new(0, math.random() * HITBOX_Y_JITTER_MAX, 0)
 end
@@ -1166,6 +1750,15 @@ function MobController.Start(self: typeof(MobController))
 
 	-- Data hitboxes (MobData `hitbox`): the same flash on a telegraph this
 	-- client builds from the shape the server is about to query.
+	-- A mob's craters and rings of dust (MobService GroundImpact).
+	RelicNetwork.GimmickEffect.On(function(payload)
+		if payload.Kind == GROUND_CRATER_EFFECT then
+			groundCrater(payload.From, payload.Radius, true)
+		elseif payload.Kind == GROUND_SHOCKWAVE_EFFECT then
+			groundCrater(payload.From, payload.Radius, false)
+		end
+	end)
+
 	MobNetwork.MobTelegraph.On(function(payload)
 		if hiddenBySetting(payload.Ranged) then
 			return
@@ -1317,10 +1910,42 @@ function MobController.Start(self: typeof(MobController))
 	for _, mob in MOBS_FOLDER:GetChildren() do
 		task.spawn(self._watchMobHealth, self, mob)
 		task.spawn(self._dressCorruption, self, mob)
+		watchMobTurns(mob)
+		watchDeathPose(mob)
 	end
 	MOBS_FOLDER.ChildAdded:Connect(function(mob: Instance)
 		task.spawn(self._watchMobHealth, self, mob)
 		task.spawn(self._dressCorruption, self, mob)
+		watchMobTurns(mob)
+		watchDeathPose(mob)
+	end)
+
+	-- MobData runPose: after the Animator, before physics (see applyRunPose).
+	RunService.PreSimulation:Connect(function()
+		for _, mob in MOBS_FOLDER:GetChildren() do
+			if mob:IsA("Model") and mob:GetAttribute(Attributes.MobSimId) == nil then
+				local data = (MobData :: any)[mob.Name]
+				if data and data.runPose then
+					applyRunPose(mob, data)
+				end
+				if data and data.movePoses then
+					applyMovePoses(mob, data)
+				end
+				if data and data.footsteps then
+					trackFootsteps(mob, data)
+				end
+			end
+		end
+		-- A body's poses too (his kneel over his death, 2026-12-23): a
+		-- corpse is moved to DeadMobs as it dies.
+		for _, mob in DEAD_MOBS_FOLDER:GetChildren() do
+			if mob:IsA("Model") and mob:GetAttribute(Attributes.MobSimId) == nil then
+				local data = (MobData :: any)[mob.Name]
+				if data and data.movePoses then
+					applyMovePoses(mob, data)
+				end
+			end
+		end
 	end)
 
 	-- Ranged projectile cast. Delegates to VFXController's
