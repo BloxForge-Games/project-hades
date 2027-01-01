@@ -13,8 +13,10 @@
 	    character's distance to the fountain.
 	  * Water: WATER_SOUND loops (not in 3D) at a level that follows how
 	    near the player is to the lake's open water: full within
-	    WATER_NEAR studs, silent past WATER_FAR. It is quiet as recorded,
-	    so its level is above the other ambience (WATER_VOLUME).
+	    WATER_NEAR studs, silent past WATER_FAR, rising evenly in between
+	    (2026-12-28: it was squared and ended at 45 studs, so it was only
+	    heard at the very tip of the dock). It is quiet as recorded, so
+	    its level is above the other ambience (WATER_VOLUME).
 
 	The lake's water is one wide mesh (WATER_NAME, under the whole town),
 	seen only where the ground opens over it; so at start, rays down on a
@@ -43,7 +45,7 @@ local GROUP_NAME = "Ambience"
 -- (studs, from the player) it is full within and silent past.
 local FOUNTAIN_AT = Vector3.new(524, 31, -115)
 local FOUNTAIN_SOUND = "rbxassetid://9120557577"
-local FOUNTAIN_VOLUME = 0.04
+local FOUNTAIN_VOLUME = 0.03
 local FOUNTAIN_NEAR = 10
 local FOUNTAIN_FAR = 45
 
@@ -54,7 +56,7 @@ local WATER_NAME = "WaterSurface"
 local WATER_SOUND = "rbxassetid://91093515881902"
 local WATER_VOLUME = 4.5
 local WATER_NEAR = 8
-local WATER_FAR = 45
+local WATER_FAR = 75
 -- The grid the open water is found on (studs), and rays a frame while
 -- finding it.
 local WATER_GRID = 8
@@ -216,7 +218,8 @@ function LobbyWaterSoundsController.Start(_self: typeof(LobbyWaterSoundsControll
 					end
 					-- Half a grid step: a point stands for the square round it.
 					nearest = math.max(0, nearest - WATER_GRID / 2)
-					wanted = share(nearest, WATER_NEAR, WATER_FAR) * WATER_VOLUME
+					-- The root of the eased share: an even rise.
+					wanted = math.sqrt(share(nearest, WATER_NEAR, WATER_FAR)) * WATER_VOLUME
 				end
 			end
 			level += (wanted - level) * (1 - math.exp(-LEVEL_EASE * deltaTime))

@@ -34,8 +34,17 @@
 	  * sit: rear down, front legs straight, looking about.
 	  * shake: a quick whole-body shake (after a sniff, sometimes).
 	  * zoom: zoomies, a few fast laps round a small circle.
-	  * bark: a few barks now and then (a hop and a toss of the head,
-	    BARK_SOUND pitched up).
+	  * bark: a few barks now and then (a hop and a toss of the head).
+	    BARK_SOUND is one bark (2026-12-23, the user's sound); a bout
+	    plays it 2 to 4 times in an uneven rhythm, quick pairs and short
+	    pauses, each bark a little higher or lower (BARK_SPEED_*) and
+	    louder or softer. The bark plays IN the dog (2026-12-23, the
+	    user's call), so it comes from where the dog is on screen. Roblox
+	    hears 3D sound at the camera, 66 studs off, so its own roll-off
+	    would measure from there: the engine's is pushed out of reach
+	    (ENGINE_NEAR) and each bark's level is set from the dog's distance
+	    to the PLAYER instead, Linear: full within BARK_NEAR, silent past
+	    BARK_FAR.
 	  * When the local player comes within NOTICE_DISTANCE it runs to
 	    them (a bounding gallop), barks, sometimes drops into a play bow,
 	    then watches them excitedly (wiggling, panting) while they stay;
@@ -57,6 +66,7 @@
 --[ Roblox Services ]--
 
 local ContentProvider = game:GetService("ContentProvider")
+local SoundService = game:GetService("SoundService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -77,6 +87,8 @@ type DogSpec = {
 	start: Vector3,
 	heading: number,
 	barkPitch: number,
+	-- Its texture's tint (SurfaceAppearance.Color); nil = as painted.
+	tint: Color3?,
 }
 local DOGS: { DogSpec } = {
 	{
@@ -85,7 +97,7 @@ local DOGS: { DogSpec } = {
 		radius = 20,
 		start = Vector3.new(602.03, 26, -180.74),
 		heading = 0,
-		barkPitch = 0.9,
+		barkPitch = 0.95,
 	},
 	{
 		model = "Pomeranian",
@@ -93,7 +105,10 @@ local DOGS: { DogSpec } = {
 		radius = 26,
 		start = Vector3.new(538, 26, -96),
 		heading = 2.4,
-		barkPitch = 1,
+		barkPitch = 1.04,
+		-- 2026-12-28: the 16:30 sun put its pale coat over the bloom
+		-- threshold. A grey tint darkens without shifting the colours.
+		tint = Color3.new(0.8, 0.8, 0.8),
 	},
 }
 -- Two dogs closer than this (studs) are nudged apart.
@@ -254,9 +269,17 @@ local TILT = 0.3
 
 -- Barks: how many in a bout, seconds each and between, and the toss.
 local BARKS_MIN = 2
-local BARKS_MAX = 3
-local BARK_SECONDS = 0.5
-local BARK_GAP = 0.28
+local BARKS_MAX = 4
+local BARK_SECONDS = 0.4
+-- The gap after each bark (seconds): usually short, sometimes a quick
+-- double ("ruff-ruff"), sometimes a breath before the next.
+local BARK_GAP_MIN = 0.12
+local BARK_GAP_MAX = 0.32
+local BARK_DOUBLE_CHANCE = 0.3
+local BARK_DOUBLE_GAP = 0.04
+local BARK_PAUSE_CHANCE = 0.25
+local BARK_PAUSE_MIN = 0.5
+local BARK_PAUSE_MAX = 0.85
 -- A bark opens in BARK_ATTACK s and eases shut over the rest. The
 -- head lifts only a little (BARK_HEAD; 2026-12-21: at 0.45 the muzzle
 -- pointed at the sky and the face sank into the ruff) and thrusts
@@ -266,12 +289,20 @@ local BARK_PITCH = 0.04
 local BARK_HEAD = 0.14
 local BARK_HOP = 0.045
 local BARK_THRUST = 0.06
--- The bark: a short Pro Sound Effects bark pitched up to a yap.
-local BARK_SOUND = "rbxassetid://9113955748"
-local BARK_VOLUME = 0.45
-local BARK_SPEED_MIN = 1.35
-local BARK_SPEED_MAX = 1.55
-local BARK_HEAR_DISTANCE = 55
+-- The bark (2026-12-23, the user's sound): its level and how much each
+-- bark's pitch and level wander (a little, never a squeak), and the
+-- distances (studs, from the player) it is full within and silent past.
+local BARK_SOUND = "rbxassetid://99723552215501"
+local BARK_VOLUME = 0.075
+local BARK_SPEED_MIN = 0.94
+local BARK_SPEED_MAX = 1.06
+local BARK_VOLUME_MIN = 0.8
+local BARK_NEAR = 10
+local BARK_FAR = 45
+-- The engine's own roll-off (from the camera), past anything in earshot.
+local ENGINE_NEAR = 150
+local ENGINE_FAR = 250
+local SOUND_GROUP_NAME = "Ambience"
 
 -- The player: noticed within NOTICE_DISTANCE (if within the dog's radius
 -- + NOTICE_LEASH of its home), run to until STOP_DISTANCE, watched for
@@ -424,6 +455,13 @@ local dogPositions: { [number]: Vector3 } = {}
 -- One dog: clones its model and runs it every frame.
 local function startDog(index: number, spec: DogSpec, source: Model, holder: Instance)
 	local model = source:Clone()
+	if spec.tint then
+		for _, descendant in model:GetDescendants() do
+			if descendant:IsA("SurfaceAppearance") then
+				descendant.Color = spec.tint
+			end
+		end
+	end
 	local found = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 	if not found then
 		model:Destroy()
@@ -509,12 +547,18 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 		entry.bone.Transform = frame
 	end
 
+	-- The bark each one is cloned from (played in the dog's body).
 	local bark = Instance.new("Sound")
 	bark.Name = "Bark"
 	bark.SoundId = BARK_SOUND
 	bark.Volume = BARK_VOLUME
-	bark.RollOffMaxDistance = BARK_HEAR_DISTANCE
-	bark.RollOffMinDistance = 6
+	bark.RollOffMode = Enum.RollOffMode.Linear
+	bark.RollOffMinDistance = ENGINE_NEAR
+	bark.RollOffMaxDistance = ENGINE_FAR
+	local group = SoundService:FindFirstChild(SOUND_GROUP_NAME)
+	if group and group:IsA("SoundGroup") then
+		bark.SoundGroup = group
+	end
 	bark.Parent = body
 	task.spawn(function()
 		ContentProvider:PreloadAsync({ bark })
@@ -538,6 +582,8 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 	-- and the state to go back to.
 	local barksLeft = 0
 	local barkAt = 0
+	-- The gap after the current bark.
+	local barkGap = 0
 	local afterBark: State = "idle"
 	-- Looking about and tilting (eased targets), and when to change them.
 	local lookTarget = 0
@@ -600,9 +646,40 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 		stateUntil = now + seconds
 	end
 
+	local function playerRoot(): BasePart?
+		local character = Players.LocalPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if root and root:IsA("BasePart") then
+			return root
+		end
+		return nil
+	end
+
+	-- One bark, on its own copy so a bark still ringing is not cut off,
+	-- and the gap before the next.
 	local function playBark()
-		bark.PlaybackSpeed = rng:NextNumber(BARK_SPEED_MIN, BARK_SPEED_MAX) * spec.barkPitch
-		bark:Play()
+		-- Linear from the player (see the header); out of earshot, silent.
+		local root = playerRoot()
+		local distance = if root then (root.Position - body.Position).Magnitude else math.huge
+		local level = math.clamp((BARK_FAR - distance) / (BARK_FAR - BARK_NEAR), 0, 1)
+		if level > 0 then
+			local one = bark:Clone()
+			one.PlaybackSpeed = rng:NextNumber(BARK_SPEED_MIN, BARK_SPEED_MAX) * spec.barkPitch
+			one.Volume = BARK_VOLUME * rng:NextNumber(BARK_VOLUME_MIN, 1) * level
+			one.Parent = body
+			one.Ended:Once(function()
+				one:Destroy()
+			end)
+			one:Play()
+		end
+		local roll = rng:NextNumber()
+		barkGap = if roll < BARK_DOUBLE_CHANCE
+			then BARK_DOUBLE_GAP
+			elseif roll < BARK_DOUBLE_CHANCE + BARK_PAUSE_CHANCE then rng:NextNumber(
+				BARK_PAUSE_MIN,
+				BARK_PAUSE_MAX
+			)
+			else rng:NextNumber(BARK_GAP_MIN, BARK_GAP_MAX)
 	end
 
 	local function startBarks(count: number, after: State, now: number)
@@ -685,15 +762,6 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 			return
 		end
 		show(if BLINK_FRAMES[blinkFrame].half then halfLook else blinkLook)
-	end
-
-	local function playerRoot(): BasePart?
-		local character = Players.LocalPlayer.Character
-		local root = character and character:FindFirstChild("HumanoidRootPart")
-		if root and root:IsA("BasePart") then
-			return root
-		end
-		return nil
 	end
 
 	RunService.RenderStepped:Connect(function(deltaTime: number)
@@ -880,7 +948,7 @@ local function startDog(index: number, spec: DogSpec, source: Model, holder: Ins
 		if state == "bark" then
 			barking = true
 			local t = now - barkAt
-			if t >= BARK_SECONDS + BARK_GAP then
+			if t >= BARK_SECONDS + barkGap then
 				barksLeft -= 1
 				if barksLeft <= 0 then
 					if afterBark == "attend" and rng:NextNumber() < BOW_CHANCE then

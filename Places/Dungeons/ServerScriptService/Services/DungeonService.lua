@@ -46,6 +46,7 @@ local Planner = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dunge
 local Difficulty = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Difficulty)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
+local TowerData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TowerData)
 
 -- A placed room (see _makeRoom). Everything stamped on it later --
 -- branch, combatSegmentIndex, exitPortal, buildings -- is optional here.
@@ -91,6 +92,15 @@ export type Run = {
 	-- won, and from here a death banks the escrow instead of losing it
 	-- (no extraction mechanic -- the portal is just the way home).
 	cleared: boolean?,
+	-- THE ENDLESS TOWER (TowerData, 2026-12-27): set for a tower run. The
+	-- run never ends on its own: `sequence` is the one dungeon id and
+	-- `index` stays 1, while `stage` counts the generated floors and
+	-- `difficulty` above follows the stage's rung. `contentFloor` is the
+	-- rung's floor (what GetFloor returns); `wave` is the tower floor
+	-- within the stage (0 before the first lever pull, FLOORS_PER_STAGE
+	-- for the boss). RunFlowService writes stage / contentFloor,
+	-- TowerService writes wave.
+	tower: { stage: number, wave: number, contentFloor: number }?,
 }
 
 local DungeonService = {
@@ -179,6 +189,12 @@ function DungeonService._getNextGate(self: typeof(DungeonService)): BasePart?
 				return gate
 			end
 		end
+		return nil
+	end
+
+	-- A tower stage is one arena: past the Start room there is no gate to
+	-- point at (the lever and the portal are the way on).
+	if self:IsTowerRun() then
 		return nil
 	end
 
@@ -352,7 +368,9 @@ function DungeonService.GetRewardScale(self: typeof(DungeonService), field: stri
 	local scale = DifficultyData.Resolve(run.difficulty)
 	local dungeon = self._activeDungeon
 	local config = dungeon and DungeonData[dungeon.id]
-	return ((scale and scale[field]) or 1) * ((config and config.rewardScale) or 1)
+	-- A tower stage past its ladder pays more (TowerData).
+	local depth = if run.tower then TowerData.RewardMultiplier(run.tower.stage) else 1
+	return ((scale and scale[field]) or 1) * ((config and config.rewardScale) or 1) * depth
 end
 
 function DungeonService.GetRunDungeonIndex(self: typeof(DungeonService)): number
@@ -361,7 +379,24 @@ end
 
 function DungeonService.IsFinalDungeon(self: typeof(DungeonService)): boolean
 	local run = self._run
-	return run ~= nil and run.index >= #run.sequence
+	-- A tower run has no last floor.
+	return run ~= nil and run.tower == nil and run.index >= #run.sequence
+end
+
+-- The Endless Tower (TowerData): whether the run is one, and the tower
+-- floor it is on (nil outside a tower run).
+function DungeonService.IsTowerRun(self: typeof(DungeonService)): boolean
+	local run = self._run
+	return run ~= nil and run.tower ~= nil
+end
+
+function DungeonService.GetTowerFloor(self: typeof(DungeonService)): number?
+	local run = self._run
+	local tower = run and run.tower
+	if not tower then
+		return nil
+	end
+	return TowerData.FloorNumber(tower.stage, tower.wave)
 end
 
 -- The FLOOR of the current dungeon the run is on (1-based): how many
@@ -372,6 +407,10 @@ function DungeonService.GetFloor(self: typeof(DungeonService)): number
 	local run = self._run
 	if not run then
 		return 1
+	end
+	-- A tower stage plays its rung's floor (TowerData.StepFor).
+	if run.tower then
+		return run.tower.contentFloor
 	end
 	local id = run.sequence[run.index]
 	local floor = 0
@@ -390,6 +429,9 @@ function DungeonService.GetFloorCount(self: typeof(DungeonService)): number
 	if not run then
 		return 1
 	end
+	if run.tower then
+		return TowerData.CONTENT_FLOORS
+	end
 	local id = run.sequence[run.index]
 	local count = 0
 	for _, entry in run.sequence do
@@ -404,7 +446,12 @@ end
 -- by the run's difficulty (its FLOOR_RAMP, 2026-12-15).
 function DungeonService.GetFloorMultiplier(self: typeof(DungeonService), stat: "health" | "damage"): number
 	local run = self._run
-	return DifficultyData.FloorMultiplier(self:GetFloor(), stat, run and run.difficulty)
+	local multiplier = DifficultyData.FloorMultiplier(self:GetFloor(), stat, run and run.difficulty)
+	-- A tower stage past its ladder grows on top of the rung (TowerData).
+	if run and run.tower then
+		multiplier *= TowerData.DepthMultiplier(run.tower.stage, stat)
+	end
+	return multiplier
 end
 
 function DungeonService.IsRunCleared(self: typeof(DungeonService)): boolean

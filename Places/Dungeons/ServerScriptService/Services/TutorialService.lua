@@ -242,6 +242,9 @@ function TutorialService._objectiveFor(self: typeof(TutorialService), player: Pl
 	return "gate", markers and markers:FindFirstChild(NEXT_GATE_MARKER_NAME), nil
 end
 
+-- The tutorial's funnel on the Analytics dashboard (AnalyticsService).
+local FUNNEL_NAME = "Tutorial"
+
 function TutorialService._combatRoomOf(_self: typeof(TutorialService), player: Player): number
 	local room = DungeonService:GetPlayerRoom(player)
 	if not room then
@@ -270,7 +273,13 @@ function TutorialService._step(self: typeof(TutorialService), player: Player, st
 			player:SetAttribute(TutorialData.OBJECTIVE_ATTRIBUTE, id)
 			if id ~= "" and not state.seen[id] then
 				state.seen[id] = true
-				AnalyticsService:Custom(player, "TutorialStep", table.find(TutorialData.STEP_ORDER, id) or 0, { id })
+				local order = table.find(TutorialData.STEP_ORDER, id) or 0
+				AnalyticsService:Custom(player, "TutorialStep", order, { id })
+				-- Step 1 is Started (_addPlayer), so an objective is its
+				-- place in the order plus one.
+				if order > 0 then
+					AnalyticsService:Funnel(player, FUNNEL_NAME, tostring(player.UserId), order + 1, id)
+				end
 			end
 		end
 	else
@@ -298,6 +307,17 @@ function TutorialService._finish(self: typeof(TutorialService), player: Player, 
 	player:SetAttribute(TutorialData.COMBAT_ROOM_ATTRIBUTE, 0)
 	DataService:SetProfileValue(player, TutorialData.DONE_KEY, true)
 	AnalyticsService:Custom(player, "TutorialStep", #TutorialData.STEP_ORDER, { how })
+	-- The funnel's last step is the extraction; a skip logs none, so the
+	-- funnel shows where the player gave up.
+	if how == "extracted" then
+		AnalyticsService:Funnel(
+			player,
+			FUNNEL_NAME,
+			tostring(player.UserId),
+			#TutorialData.STEP_ORDER + 1,
+			TutorialData.STEP_ORDER[#TutorialData.STEP_ORDER]
+		)
+	end
 	if self._frozen then
 		self:_setFrozen(false)
 	end
@@ -319,6 +339,7 @@ function TutorialService._addPlayer(self: typeof(TutorialService), player: Playe
 		done = false,
 	}
 	self._states[player] = state
+	AnalyticsService:Funnel(player, FUNNEL_NAME, tostring(player.UserId), 1, "Started")
 	player:SetAttribute(TutorialData.SAVED_ATTRIBUTE, 0)
 	LifeService:SetUndying(player, true)
 end

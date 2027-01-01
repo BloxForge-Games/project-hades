@@ -611,6 +611,8 @@ function DungeonGenerator.Generate(self: typeof(DungeonGenerator), descriptor: G
 	-- before the run generates).
 	local plan = Planner.Plan(dungeonId, difficulty, resolvedSeed, DungeonService:GetFloor(), {
 		tutorial = workspace:GetAttribute(TutorialData.RUN_ATTRIBUTE) == true,
+		-- An Endless Tower stage: the boss arena alone.
+		tower = DungeonService:IsTowerRun(),
 	})
 	local rng = Random.new(resolvedSeed)
 	local runtimeFolder = self:_ensureRuntimeFolder()

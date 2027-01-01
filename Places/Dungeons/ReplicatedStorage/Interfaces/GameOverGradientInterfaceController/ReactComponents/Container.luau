@@ -111,7 +111,22 @@ local REVIVE_BUTTON_FONT = Font.new("rbxasset://fonts/families/Montserrat.json",
 -- so it reads on the death screen (playtest 2026-10-24).
 -- The plate is inset inside the CanvasGroup: a CanvasGroup clips whatever
 -- draws past its bounds, and the border and ring both sit OUTSIDE the plate.
-local REVIVE_PLATE_SIZE = UDim2.fromScale(0.9, 0.8)
+-- THE GROUP HOLDS THE PLATE AND A NOTE UNDER IT (2026-12-29): twice the
+-- old width and a note's height taller, so the note ("once per run") has
+-- room and fades with the button. The plate keeps the size and the place
+-- on screen it had: the group is anchored on the plate's centre.
+local REVIVE_NOTE_HEIGHT = 0.028
+local REVIVE_GROUP_HEIGHT = REVIVE_BUTTON_SIZE.Y.Scale + REVIVE_NOTE_HEIGHT
+local REVIVE_GROUP_SIZE = UDim2.fromScale(REVIVE_BUTTON_SIZE.X.Scale * 2, REVIVE_GROUP_HEIGHT)
+local REVIVE_PLATE_CENTRE_Y = REVIVE_BUTTON_SIZE.Y.Scale / 2 / REVIVE_GROUP_HEIGHT
+local REVIVE_GROUP_ANCHOR = Vector2.new(0.5, REVIVE_PLATE_CENTRE_Y)
+local REVIVE_PLATE_POSITION = UDim2.fromScale(0.5, REVIVE_PLATE_CENTRE_Y)
+local REVIVE_PLATE_SIZE = UDim2.fromScale(0.45, 0.8 * REVIVE_BUTTON_SIZE.Y.Scale / REVIVE_GROUP_HEIGHT)
+local REVIVE_NOTE_POSITION = UDim2.fromScale(0.5, REVIVE_BUTTON_SIZE.Y.Scale / REVIVE_GROUP_HEIGHT)
+local REVIVE_NOTE_SIZE = UDim2.fromScale(1, REVIVE_NOTE_HEIGHT / REVIVE_GROUP_HEIGHT)
+local REVIVE_NOTE_TEXT = "You can only revive once per run"
+local REVIVE_NOTE_COLOR = Color3.fromRGB(200, 208, 216)
+local REVIVE_NOTE_MAX_TEXT_SIZE = 14
 local REVIVE_PLATE_COLOR = Color3.fromRGB(43, 65, 85)
 local REVIVE_BORDER_COLOR = Color3.fromRGB(0, 0, 0)
 local REVIVE_BORDER_THICKNESS = 0.06
@@ -690,9 +705,9 @@ local function Container(props: any)
 		-- so a click cannot land on an invisible button mid-fade.
 		ReviveGroup = React.createElement("CanvasGroup", {
 			ref = reviveGroupRef,
-			AnchorPoint = Vector2.new(0.5, 0.5),
+			AnchorPoint = REVIVE_GROUP_ANCHOR,
 			Position = REVIVE_BUTTON_START_POSITION,
-			Size = REVIVE_BUTTON_SIZE,
+			Size = REVIVE_GROUP_SIZE,
 			BackgroundTransparency = 1,
 			GroupTransparency = 1,
 			BorderSizePixel = 0,
@@ -700,7 +715,7 @@ local function Container(props: any)
 		}, {
 			ReviveButton = React.createElement("TextButton", {
 				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromScale(0.5, 0.5),
+				Position = REVIVE_PLATE_POSITION,
 				Size = REVIVE_PLATE_SIZE,
 				BackgroundColor3 = if reviveEnabled then REVIVE_PLATE_COLOR else REVIVE_PLATE_DISABLED_COLOR,
 				Text = if revivePrice then string.format("Revive  \u{E002}%d", revivePrice) else "Revive",
@@ -750,13 +765,29 @@ local function Container(props: any)
 			ReviveRingAnchor = React.createElement("Frame", {
 				ref = reviveRingAnchorRef,
 				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromScale(0.5, 0.5),
+				Position = REVIVE_PLATE_POSITION,
 				Size = REVIVE_PLATE_SIZE,
 				BackgroundTransparency = 1,
 				Active = false,
 				ZIndex = 2,
 			}, {
 				UICorner = React.createElement("UICorner", { CornerRadius = REVIVE_CORNER }),
+			}),
+			-- The paid revive is once per run (LifeService): said here, small.
+			ReviveNote = React.createElement("TextLabel", {
+				AnchorPoint = Vector2.new(0.5, 0),
+				Position = REVIVE_NOTE_POSITION,
+				Size = REVIVE_NOTE_SIZE,
+				BackgroundTransparency = 1,
+				Text = REVIVE_NOTE_TEXT,
+				TextColor3 = REVIVE_NOTE_COLOR,
+				TextScaled = true,
+				FontFace = REVIVE_BUTTON_FONT,
+				ZIndex = 1,
+			}, {
+				UITextSizeConstraint = React.createElement("UITextSizeConstraint", {
+					MaxTextSize = REVIVE_NOTE_MAX_TEXT_SIZE,
+				}),
 			}),
 		}),
 	})

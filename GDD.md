@@ -435,6 +435,33 @@ The list is `RelicUnlockData.ByLevel`; the Codex shows "Unlocks at Lv X" on a lo
 announces each one on the level up, and the run summary lists it. Relics earned under the old rules
 stay unlocked.
 
+## Endless Tower (game mode, 2026-12-27)
+
+A mode of a dungeon, picked on the Play screen and at a queue pad under
+its difficulties. It opens at Level 15 (the queue's leader; everyone on a
+pad). Built and statically checked, not yet play-tested; every number is
+a placeholder in `TowerData`.
+
+- **Stage.** One small generated floor: the Start room and the boss
+  arena. A stage is five tower floors: four waves, then the boss.
+- **Lever.** Nothing spawns until someone pulls the lever in the arena.
+  Each pull starts the next floor; the fifth starts the boss. (The lever
+  is built from parts; it needs art.)
+- **Relics.** Every cleared wave drops a relic machine for each living
+  player. The relic cap is lifted for the run.
+- **Banking.** Beating a stage's boss raises the exit portal and the
+  Descend pad as usual. Descending banks everything found so far, so a
+  wipe loses only what was found since the last boss. Extracting ends
+  the run with everything.
+- **Scaling.** Stages climb the dungeon's own ladder: Hard floors 1 to 3
+  (as players see it), then Nightmare floors 1 to 3, so the enemy curve,
+  drop pool, item levels, rarity and boss follow the stage. Floors 26 to
+  30 are Nightmare's last floor (Mythics can drop). Past floor 30 that
+  rung repeats with enemies +15% health and +10% damage a stage and
+  pickups +10% a stage.
+- **Record.** The deepest floor beaten is saved (`TowerBestFloor`) and
+  shown on the Play screen. No leaderboard yet.
+
 ## Roguelite mode (future)
 
 The 2026-10-31 relic cut shelved 57 relics to make the gear-first game. They are not deleted: every
@@ -568,8 +595,15 @@ beats a Level 2 one of the same quality.
     drops Mithiril Sword, Bluesteel Quickblades, Bluesteel Greatsword, Hunters Bow and Spiked Iron
     Bow; Normal adds Blacksteel Blade, Platinum Reavers, Gutrender Edge, Willowbark Bow and Feral
     Greenwood Bow; Hard and Nightmare drop all ten plus the uniques. Weapons of one type share that
-    type's timings and step up in damage (2026-11-14): swords 30 Steel / 34 Mithiril / 38
-    Blacksteel, daggers 30 Quickblades / 34 Platinum, greatswords 40 Bluesteel / 44 Gutrender, bows
+    type's stars, and each leans a little inside them (2026-12-26: under a star on any row, paid
+    for on another, damage moved with swing speed so DPS is unchanged; outliers a whole star off
+    their type are backlog; the detailed stats show half stars). **One medium, one light, one
+    heavy a difficulty, each 15% more DPS than the one below (2026-12-26, superseding the tier
+    list above):** the first difficulty (shown as Normal) drops 33 Mithiril (nimble), 35 Platinum
+    (reach), 47 Gutrender (brute); the second (Hard) 42 Blacksteel (weighty), 38 Quickblades
+    (quickest), 51 Bluesteel Greatsword (long blade); the third (Nightmare) is to be made (about
+    45 sword / 45 daggers / 58 greatsword) and borrows the second's three until then. Steel is
+    the 30 starter; bows
     35 Travelers / 37 Hunters / 39 Spiked Iron / 41 Willowbark / 43 Feral; the uniques are 55
     Runestorm (110 DPS), 47 Runeshade (100), 72 Runeforge (120). **The guns left the game the same day** (a saved gun
     becomes a Travelers Bow; the bag's tab reads "Bows"). Every weapon a tier drops is equally likely: they share

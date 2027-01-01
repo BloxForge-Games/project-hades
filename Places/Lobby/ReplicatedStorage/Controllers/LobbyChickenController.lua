@@ -39,12 +39,30 @@
 	anchored, not collidable, queryable or touchable, and move in one
 	BulkMoveTo a frame. A chicken farther than SLEEP_DISTANCE from the
 	camera is not updated.
+
+	CLUCKS (2026-12-23, the user's sounds): each chicken clucks now and
+	then on its own, a short run of 1 to 4 single clucks in an uneven
+	rhythm (CLUCK_*), each one either of CLUCK_SOUNDS at random, a little
+	higher or lower (every hen has her own pitch too) and louder or
+	softer; a fleeing hen clucks faster, a touch higher. Each cluck plays
+	IN the hen (2026-12-23, the user's call), so it comes from where she
+	is on screen. Roblox hears 3D sound at the camera, 66 studs off, so
+	its own roll-off would measure from there: the engine's is pushed out
+	of reach (ENGINE_NEAR) and each cluck's level is set from her
+	distance to the PLAYER instead, Linear: full within CLUCK_NEAR,
+	silent past CLUCK_FAR.
+	A flock is not a choir (2026-12-23, the user's call): among the hens
+	the player can hear, only one runs of clucks at a time, with at
+	least CLUCK_SPACING between runs (CLUCK_FLEE_SPACING while some
+	flee); a hen whose turn it is not waits a moment and tries again.
 ]]
 
 --[ Roblox Services ]--
 
+local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
 
 --[ Constants ]--
 
@@ -102,6 +120,10 @@ local SPOTS: { Spot } = {
 }
 -- The most chickens in town.
 local MAX_CHICKENS = 32
+-- Their texture's tint (SurfaceAppearance.Color; 1 = as painted). Under
+-- white since 2026-12-28: the 16:30 sun put the white feathers over the
+-- bloom threshold. A grey tint darkens without shifting the colours.
+local TEXTURE_TINT = Color3.new(0.8, 0.8, 0.8)
 -- The pivot's height over the ground when the template's ground cannot
 -- be found (the template's pivot is ~0.98 over its ground).
 local DEFAULT_PIVOT_LIFT = 0.98
@@ -214,6 +236,52 @@ local GROUND_SMOOTH = 10
 -- Chickens farther than this from the camera are not updated.
 local SLEEP_DISTANCE = 150
 
+-- Clucks (see the header): the two single clucks, picked at random.
+local CLUCK_SOUNDS = { "rbxassetid://88279026957024", "rbxassetid://77584650945481" }
+local CLUCK_VOLUME = 0.045
+local CLUCK_VOLUME_MIN = 0.7
+-- Each hen's own pitch, and how far each cluck wanders from it.
+local CLUCK_HEN_PITCH_MIN = 0.95
+local CLUCK_HEN_PITCH_MAX = 1.06
+local CLUCK_SPEED_MIN = 0.95
+local CLUCK_SPEED_MAX = 1.05
+-- A run: how many clucks, the gaps between them (seconds), sometimes a
+-- longer breath; and the quiet between runs.
+local CLUCK_RUN_MIN = 1
+local CLUCK_RUN_MAX = 3
+local CLUCK_GAP_MIN = 0.16
+local CLUCK_GAP_MAX = 0.42
+local CLUCK_BREATH_CHANCE = 0.2
+local CLUCK_BREATH_MIN = 0.6
+local CLUCK_BREATH_MAX = 1
+local CLUCK_QUIET_MIN = 8
+local CLUCK_QUIET_MAX = 20
+-- Fleeing: longer runs, quicker, a little higher, and soon again.
+local CLUCK_FLEE_RUN_MIN = 2
+local CLUCK_FLEE_RUN_MAX = 3
+local CLUCK_FLEE_GAP_MIN = 0.08
+local CLUCK_FLEE_GAP_MAX = 0.18
+local CLUCK_FLEE_PITCH = 1.08
+local CLUCK_FLEE_QUIET_MIN = 3
+local CLUCK_FLEE_QUIET_MAX = 6
+-- Full within CLUCK_NEAR studs of the player, silent past CLUCK_FAR.
+local CLUCK_NEAR = 8
+local CLUCK_FAR = 40
+-- The engine's own roll-off (from the camera), past anything in earshot.
+local ENGINE_NEAR = 150
+local ENGINE_FAR = 250
+local SOUND_GROUP_NAME = "Ambience"
+-- Among the hens in earshot: runs at once (calm, and with some fleeing),
+-- the quiet between one run's end and the next's start, and how long a
+-- hen kept waiting puts off her run.
+local CLUCK_RUNS_AT_ONCE = 1
+local CLUCK_FLEE_RUNS_AT_ONCE = 1
+local CLUCK_SPACING = 6
+-- The spacing while some flee (a scare is a little chattier).
+local CLUCK_FLEE_SPACING = 2.5
+local CLUCK_WAIT_MIN = 0.6
+local CLUCK_WAIT_MAX = 4
+
 -- Terrain is drawn a little above where rays meet it: a chicken on
 -- terrain stands TERRAIN_LIFT higher (2026-12-21: feet sank into it).
 local TERRAIN_LIFT = 0.3
@@ -286,6 +354,13 @@ type Chicken = {
 	phase: number,
 	-- When it next feels ahead.
 	nextFeelAt: number,
+	-- Clucking: the part she clucks from (her body), her pitch, the
+	-- clucks left in this run, and when the next one is due.
+	voice: BasePart,
+	pitch: number,
+	clucksLeft: number,
+	nextCluckAt: number,
+	wasFleeing: boolean,
 }
 
 --[ Controller ]--
@@ -441,6 +516,11 @@ end
 -- the head, its hip hinge between the thighs.
 local function buildRig(template: Model, parent: Instance): (Model, { RigPart }, Vector3, Vector3)
 	local model = template:Clone()
+	for _, descendant in model:GetDescendants() do
+		if descendant:IsA("SurfaceAppearance") then
+			descendant.Color = TEXTURE_TINT
+		end
+	end
 	local pivot = model:GetPivot()
 	local rig: { RigPart } = {}
 	local headSum, headCount = Vector3.zero, 0
@@ -510,6 +590,13 @@ local function newChicken(template: Model, spot: Spot, parent: Instance): Chicke
 	local _, rig, neck, hip = buildRig(template, parent)
 	local start = startPoint(spot)
 	local now = os.clock()
+	local voice = rig[1].part
+	for _, entry in rig do
+		if entry.kind == "body" then
+			voice = entry.part
+			break
+		end
+	end
 	local neckCFrame = CFrame.new(neck)
 	local hipCFrame = CFrame.new(hip)
 	return {
@@ -546,7 +633,107 @@ local function newChicken(template: Model, spot: Spot, parent: Instance): Chicke
 		nextBurstAt = 0,
 		phase = rng:NextNumber(0, 100),
 		nextFeelAt = 0,
+		voice = voice,
+		pitch = rng:NextNumber(CLUCK_HEN_PITCH_MIN, CLUCK_HEN_PITCH_MAX),
+		clucksLeft = 0,
+		nextCluckAt = now + rng:NextNumber(1, CLUCK_QUIET_MAX),
+		wasFleeing = false,
 	}
+end
+
+-- The two clucks, made once (each cluck plays a copy of one).
+local cluckTemplates: { Sound } = {}
+
+local function makeCluckTemplates()
+	local group = SoundService:FindFirstChild(SOUND_GROUP_NAME)
+	for _, id in CLUCK_SOUNDS do
+		local sound = Instance.new("Sound")
+		sound.SoundId = id
+		sound.Volume = CLUCK_VOLUME
+		sound.RollOffMode = Enum.RollOffMode.Linear
+		sound.RollOffMinDistance = ENGINE_NEAR
+		sound.RollOffMaxDistance = ENGINE_FAR
+		if group and group:IsA("SoundGroup") then
+			sound.SoundGroup = group
+		end
+		table.insert(cluckTemplates, sound)
+	end
+	task.spawn(function()
+		ContentProvider:PreloadAsync(cluckTemplates :: { any })
+	end)
+end
+
+-- One cluck from `chicken`, on its own copy so one still ringing is not
+-- cut off, at her level for `distance` (studs from the player).
+local function cluck(chicken: Chicken, fleeing: boolean, distance: number)
+	local template = cluckTemplates[rng:NextInteger(1, #cluckTemplates)]
+	local level = math.clamp((CLUCK_FAR - distance) / (CLUCK_FAR - CLUCK_NEAR), 0, 1)
+	if not template or level <= 0 then
+		return
+	end
+	local one = template:Clone()
+	one.PlaybackSpeed = chicken.pitch
+		* rng:NextNumber(CLUCK_SPEED_MIN, CLUCK_SPEED_MAX)
+		* (if fleeing then CLUCK_FLEE_PITCH else 1)
+	one.Volume = CLUCK_VOLUME * rng:NextNumber(CLUCK_VOLUME_MIN, 1) * level
+	one.Parent = chicken.voice
+	one.Ended:Once(function()
+		one:Destroy()
+	end)
+	one:Play()
+end
+
+-- The runs going on among the hens in earshot (counted each frame),
+-- whether any of those hens flee, and when the last run ended.
+local runsHeard = 0
+local fleeHeard = false
+local lastRunEnded = 0
+
+-- Clucks when one is due: runs of clucks with quiet between (see CLUCK_*).
+-- `distance`: hers from the player (studs).
+local function stepClucks(chicken: Chicken, now: number, distance: number)
+	local heard = distance <= CLUCK_FAR
+	local fleeing = chicken.state == "flee"
+	-- A scare starts a run as soon as she may.
+	if fleeing and not chicken.wasFleeing and chicken.clucksLeft <= 0 then
+		chicken.nextCluckAt = now
+	end
+	chicken.wasFleeing = fleeing
+	if now < chicken.nextCluckAt then
+		return
+	end
+	if chicken.clucksLeft <= 0 then
+		-- A new run: only if it is her turn among the hens in earshot.
+		if heard then
+			local allowed = if fleeHeard then CLUCK_FLEE_RUNS_AT_ONCE else CLUCK_RUNS_AT_ONCE
+			local spacing = if fleeHeard then CLUCK_FLEE_SPACING else CLUCK_SPACING
+			if runsHeard >= allowed or now - lastRunEnded < spacing then
+				chicken.nextCluckAt = now + rng:NextNumber(CLUCK_WAIT_MIN, CLUCK_WAIT_MAX)
+				return
+			end
+			runsHeard += 1
+		end
+		chicken.clucksLeft = if fleeing
+			then rng:NextInteger(CLUCK_FLEE_RUN_MIN, CLUCK_FLEE_RUN_MAX)
+			else rng:NextInteger(CLUCK_RUN_MIN, CLUCK_RUN_MAX)
+	end
+	cluck(chicken, fleeing, distance)
+	chicken.clucksLeft -= 1
+	if chicken.clucksLeft > 0 then
+		local gap = if fleeing
+			then rng:NextNumber(CLUCK_FLEE_GAP_MIN, CLUCK_FLEE_GAP_MAX)
+			elseif rng:NextNumber() < CLUCK_BREATH_CHANCE then rng:NextNumber(CLUCK_BREATH_MIN, CLUCK_BREATH_MAX)
+			else rng:NextNumber(CLUCK_GAP_MIN, CLUCK_GAP_MAX)
+		chicken.nextCluckAt = now + gap
+	else
+		if heard then
+			lastRunEnded = now
+		end
+		chicken.nextCluckAt = now
+			+ if fleeing
+				then rng:NextNumber(CLUCK_FLEE_QUIET_MIN, CLUCK_FLEE_QUIET_MAX)
+				else rng:NextNumber(CLUCK_QUIET_MIN, CLUCK_QUIET_MAX)
+	end
 end
 
 -- Picks the next calm spell: a walk, a pecking bout or an idle.
@@ -881,6 +1068,7 @@ function LobbyChickenController.Start(_self: typeof(LobbyChickenController))
 		end
 
 		template.Archivable = true
+		makeCluckTemplates()
 		for _, spot in SPOTS do
 			for _ = 1, rng:NextInteger(spot.least, spot.most) do
 				if #chickens >= MAX_CHICKENS then
@@ -936,11 +1124,28 @@ function LobbyChickenController.Start(_self: typeof(LobbyChickenController))
 			local threat = if root and root.Parent then root.Position else nil
 			table.clear(parts)
 			table.clear(frames)
+			-- The runs going on in earshot, before anyone starts a new one.
+			runsHeard = 0
+			fleeHeard = false
+			for _, chicken in chickens do
+				if threat then
+					local offset = Vector3.new(chicken.x, chicken.ground, chicken.z) - threat
+					if offset.Magnitude <= CLUCK_FAR then
+						if chicken.clucksLeft > 0 then
+							runsHeard += 1
+						end
+						if chicken.state == "flee" then
+							fleeHeard = true
+						end
+					end
+				end
+			end
 			for _, chicken in chickens do
 				local here = Vector3.new(chicken.x, chicken.ground, chicken.z)
 				if (here - eye).Magnitude <= SLEEP_DISTANCE then
 					think(chicken, now, dt, threat)
 					pose(chicken, now, parts, frames)
+					stepClucks(chicken, now, if threat then (here - threat).Magnitude else math.huge)
 				end
 			end
 			if #parts > 0 then

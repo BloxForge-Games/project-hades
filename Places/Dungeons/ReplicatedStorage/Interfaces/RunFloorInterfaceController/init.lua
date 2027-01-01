@@ -21,6 +21,7 @@ local React = require(ReplicatedStorage.Submodules.Core.Packages.React)
 local ReactRoblox = require(ReplicatedStorage.Submodules.Core.Packages["React-Roblox"])
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
+local TowerData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TowerData)
 
 -- The relic offer header's look (RelicOfferInterfaceController Container:
 -- TITLE_*, COUNTDOWN_*, HEADER_*): white title, grey line under it, a black
@@ -82,7 +83,15 @@ local function bindAlpha(label: TextLabel, alpha: NumberValue): RBXScriptConnect
 	return alpha.Changed:Connect(apply)
 end
 
-local function TitleCard(props: { floor: number, count: number })
+-- The Endless Tower's floor (Attributes.TowerFloor, the Dungeons
+-- TowerService), nil outside a tower run.
+local function readTowerFloor(): number?
+	return tonumber(Workspace:GetAttribute(Attributes.TowerFloor))
+end
+
+-- `title` and `subtitle` replace the layer's own (the Endless Tower's
+-- "Floor N" card).
+local function TitleCard(props: { floor: number, count: number, title: string?, subtitle: string? })
 	local titleRef = React.useRef(nil :: TextLabel?)
 	local subRef = React.useRef(nil :: TextLabel?)
 	React.useEffect(function()
@@ -155,7 +164,8 @@ local function TitleCard(props: { floor: number, count: number })
 		end
 	end, { props.floor })
 
-	local subtitle = (PLACE_FLOOR_NAMES and PLACE_FLOOR_NAMES[props.floor])
+	local subtitle = props.subtitle
+		or (PLACE_FLOOR_NAMES and PLACE_FLOOR_NAMES[props.floor])
 		or (if props.floor == props.count then "The Final Layer" else FLOOR_TITLES[props.floor] or "")
 	local function label(ref: any, position: Vector2, size: UDim2, text: string, color: Color3, maxSize: number)
 		return React.createElement("TextLabel", {
@@ -181,7 +191,7 @@ local function TitleCard(props: { floor: number, count: number })
 			titleRef,
 			TITLE_POSITION,
 			TITLE_SIZE,
-			string.format("Layer %d", props.floor),
+			props.title or string.format("Layer %d", props.floor),
 			TITLE_COLOR,
 			TITLE_MAX_TEXT_SIZE
 		),
@@ -195,6 +205,17 @@ local function Root()
 	local count, setCount = React.useState(initialCount)
 	-- The floor whose card is showing: set only once the landing is over.
 	local cardFloor, setCardFloor = React.useState(nil :: number?)
+	-- The Endless Tower: its floor changes with every lever pull, with no
+	-- landing to wait for, so its card shows at once.
+	local towerFloor, setTowerFloor = React.useState(readTowerFloor())
+	React.useEffect(function()
+		local connection = Workspace:GetAttributeChangedSignal(Attributes.TowerFloor):Connect(function()
+			setTowerFloor(readTowerFloor())
+		end)
+		return function()
+			connection:Disconnect()
+		end
+	end, {})
 
 	React.useEffect(function()
 		local function refresh()
@@ -264,6 +285,24 @@ local function Root()
 		end
 	end, { floor })
 
+	if towerFloor then
+		return React.createElement("ScreenGui", {
+			Name = "RunFloorInterface",
+			IgnoreGuiInset = true,
+			ResetOnSpawn = false,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			ClipToDeviceSafeArea = true,
+		}, {
+			Card = React.createElement(TitleCard, {
+				floor = towerFloor,
+				count = 0,
+				title = string.format("Floor %d", towerFloor),
+				subtitle = if towerFloor % TowerData.FLOORS_PER_STAGE == 0
+					then "Boss Floor"
+					else TowerData.DISPLAY_NAME,
+			}),
+		})
+	end
 	if not cardFloor or not count then
 		return nil
 	end
