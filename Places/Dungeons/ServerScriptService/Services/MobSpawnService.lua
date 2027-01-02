@@ -794,11 +794,14 @@ end
 -- combat queue, and a re-run just replaces the queue — and it does no
 -- anti-kite placement: the room is sealed, everyone is inside. Returns
 -- the total it will spawn, or nil when the room has no SpawnPoints.
+-- `totalOverride` (the Endless Tower's waves, TowerService) fields exactly
+-- that many, whatever the room's SpawnPoints count.
 function MobSpawnService.StartChallengeQueue(
 	self: typeof(MobSpawnService),
 	room,
 	waves: number,
-	concurrentCap: number
+	concurrentCap: number,
+	totalOverride: number?
 ): number?
 	if not room or not room.model then
 		warn("[MobSpawnService] StartChallengeQueue called with nil room or no model")
@@ -816,7 +819,9 @@ function MobSpawnService.StartChallengeQueue(
 		return nil
 	end
 
-	local total = math.max(math.floor(waves), 0) * #spawnPoints
+	local total = if totalOverride
+		then math.max(math.floor(totalOverride), 0)
+		else math.max(math.floor(waves), 0) * #spawnPoints
 	local queue = {
 		remaining = total,
 		concurrentCap = math.max(math.floor(concurrentCap), 1),

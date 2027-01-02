@@ -35,6 +35,7 @@ local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
 local Difficulty = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Difficulty)
+local TowerData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TowerData)
 local getPlaceDungeonId = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dungeon.getPlaceDungeonId)
 local Log = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Log)
 local RoomTypes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RoomTypes)
@@ -111,6 +112,9 @@ local LEADER_PROFILE_WAIT_SECONDS = 15
 -- Studio only: workspace attributes that pick the difficulty (and skip the
 -- unlock clamp, since Studio profiles are fresh).
 local DEBUG_DIFFICULTY_ATTRIBUTE = "DebugDifficulty"
+-- Studio only: a true boolean on workspace starts the Endless Tower
+-- (TowerData) whatever the teleport data says.
+local DEBUG_TOWER_ATTRIBUTE = "DebugTower"
 
 -- RUN LOOP (see StartRun / AdvanceRun). After a boss: outro + rewards
 -- (EncounterService) -> EXIT_PROMPT_DELAY -> on EVERY floor the Boss
@@ -195,8 +199,14 @@ function RunFlowService.GenerateDungeon(
 	for _, player in Players:GetPlayers() do
 		player:SetAttribute(Attributes.CrossroadsChoice, nil)
 	end
-	workspace:SetAttribute(Attributes.RunFloor, if run then DungeonService:GetFloor() else 1)
-	workspace:SetAttribute(Attributes.RunFloorCount, if run then DungeonService:GetFloorCount() else 1)
+	-- A tower run shows its own floor (Attributes.TowerFloor, TowerService),
+	-- so the layer card stays down.
+	local tower = run ~= nil and run.tower ~= nil
+	workspace:SetAttribute(Attributes.RunFloor, if tower then nil elseif run then DungeonService:GetFloor() else 1)
+	workspace:SetAttribute(
+		Attributes.RunFloorCount,
+		if tower then nil elseif run then DungeonService:GetFloorCount() else 1
+	)
 	workspace:SetAttribute(Attributes.RunNextFloorLevel, nil)
 
 	DungeonService:ResetPlayerCursors()
@@ -256,6 +266,25 @@ function RunFlowService.StartRun(
 	return self:GenerateDungeon(sequence[1], difficulty, nil, originCFrame)
 end
 
+-- Starts an ENDLESS TOWER run of `dungeonId` (TowerData, 2026-12-27): its
+-- first stage, at the first rung of the tower's ladder. AdvanceRun
+-- generates every stage after it; TowerService runs the floors inside one.
+function RunFlowService.StartTowerRun(self: typeof(RunFlowService), dungeonId: string, originCFrame: CFrame?): Dungeon
+	local step = TowerData.StepFor(1)
+	local run: Run = {
+		sequence = { dungeonId },
+		index = 1,
+		difficulty = step.difficulty,
+		exited = {},
+		extracted = {},
+		originCFrame = originCFrame,
+		tower = { stage = 1, wave = 0, contentFloor = step.floor },
+	}
+	DungeonService:SetRun(run)
+	DungeonService.Signals.OnRunStarted:Fire(run)
+	return self:GenerateDungeon(dungeonId, step.difficulty, nil, originCFrame)
+end
+
 -- Destroys everything the current dungeon put in the world so the next one
 -- can generate into a clean map. Order matters: encounters / lobbies first
 -- (their pads + HUD), mobs + queues (room-id-keyed state MUST go before
@@ -307,13 +336,15 @@ function RunFlowService.AdvanceRun(self: typeof(RunFlowService))
 	if not run or self._transitioning then
 		return
 	end
-	if run.index >= #run.sequence then
+	-- A tower run always has a next stage: the same dungeon again.
+	local tower = run.tower
+	if not tower and run.index >= #run.sequence then
 		return -- final dungeon: nothing to advance to
 	end
 	self._transitioning = true
 
 	local fromDungeon = DungeonService:GetActiveDungeon()
-	local nextId = run.sequence[run.index + 1]
+	local nextId = if tower then run.sequence[run.index] else run.sequence[run.index + 1]
 	DungeonService.Signals.OnRunAdvancing:Fire(fromDungeon, nextId)
 
 	task.spawn(function()
@@ -339,7 +370,16 @@ function RunFlowService.AdvanceRun(self: typeof(RunFlowService))
 		end
 
 		self:_teardownDungeon()
-		run.index += 1
+		if tower then
+			-- The next stage and its rung (the tier may change with it).
+			tower.stage += 1
+			tower.wave = 0
+			local step = TowerData.StepFor(tower.stage)
+			tower.contentFloor = step.floor
+			run.difficulty = step.difficulty
+		else
+			run.index += 1
+		end
 
 		local ok, err = pcall(function()
 			self:GenerateDungeon(nextId, run.difficulty, nil, run.originCFrame)
@@ -799,6 +839,13 @@ end
 -- levelRange over the tier's). The crossroads countdown shows it.
 function RunFlowService._nextFloorLevel(_self: typeof(RunFlowService), dungeon: any, run: any): number
 	local difficulty = dungeon.difficulty or run.difficulty
+	local nextFloor = DungeonService:GetFloor() + 1
+	-- A tower stage: the next stage's rung.
+	if run.tower then
+		local step = TowerData.StepFor(run.tower.stage + 1)
+		difficulty = step.difficulty
+		nextFloor = step.floor
+	end
 	local tier = DifficultyData.Tiers[difficulty]
 	local config = DungeonData[dungeon.id]
 	local difficultyConfig = config and config.difficulties and config.difficulties[difficulty]
@@ -807,7 +854,7 @@ function RunFlowService._nextFloorLevel(_self: typeof(RunFlowService), dungeon: 
 			and difficultyConfig.levelRange
 		then difficultyConfig.levelRange.min - tier.levelRange.min
 		else 0
-	return DifficultyData.RecommendedFor(difficulty, DungeonService:GetFloor() + 1, offset).level
+	return DifficultyData.RecommendedFor(difficulty, nextFloor, offset).level
 end
 
 --[ Run request ]--
@@ -817,16 +864,21 @@ end
 -- to arrive (yields until someone does). Returns the request and the
 -- leader whose unlocks bound it (the first arrival when the leader is not
 -- here yet or none was named).
-function RunFlowService._readRunRequest(_self: typeof(RunFlowService)): (string, Player, boolean)
+function RunFlowService._readRunRequest(_self: typeof(RunFlowService)): (string, Player, boolean, boolean)
 	local first = Players:GetPlayers()[1] or Players.PlayerAdded:Wait()
 	local difficulty = DEFAULT_DIFFICULTY
 	local leader = first
 	local unclamped = false
+	-- The Endless Tower rides the Difficulty field as its own key
+	-- (TowerData.KEY).
+	local tower = false
 	local joinData = first:GetJoinData()
 	local data = if type(joinData) == "table" then joinData.TeleportData else nil
 	if type(data) == "table" then
 		if DifficultyData.IsValid(data.Difficulty) then
 			difficulty = data.Difficulty
+		elseif TowerData.IsKey(data.Difficulty) then
+			tower = true
 		end
 		if type(data.partyLeaderUserId) == "number" then
 			leader = Players:GetPlayerByUserId(data.partyLeaderUserId) or leader
@@ -834,7 +886,36 @@ function RunFlowService._readRunRequest(_self: typeof(RunFlowService)): (string,
 		-- The lobby's /tp asks for its difficulty as-is (see below).
 		unclamped = data.Unclamped == true
 	end
-	return difficulty, leader, unclamped
+	return difficulty, leader, unclamped, tower
+end
+
+-- Whether this server runs the ENDLESS TOWER (TowerData): the arriving
+-- party asked for it and its leader has the Level. TeleportData is
+-- client-settable, so the Level is checked again here; a leader whose
+-- Level cannot be read in time is let in (the lobby checked it). Studio:
+-- the DebugTower workspace attribute alone decides.
+function RunFlowService._resolveTower(self: typeof(RunFlowService)): boolean
+	if RunService:IsStudio() then
+		return workspace:GetAttribute(DEBUG_TOWER_ATTRIBUTE) == true
+	end
+	local _, leader, _, tower = self:_readRunRequest()
+	if not tower then
+		return false
+	end
+	local progressService = Blitz.OptionalService("DungeonProgressService")
+	local profile = progressService and progressService:WaitForProfile(leader, LEADER_PROFILE_WAIT_SECONDS)
+	local playerLevel = profile and tonumber(profile.Level)
+	if playerLevel and playerLevel < TowerData.MIN_PLAYER_LEVEL then
+		warn(
+			("[RunFlowService] %s asked for the tower at Level %d (needs %d) -- starting a normal run"):format(
+				leader.Name,
+				playerLevel,
+				TowerData.MIN_PLAYER_LEVEL
+			)
+		)
+		return false
+	end
+	return true
 end
 
 -- The difficulty this run plays: the request, clamped DOWN to the highest
@@ -920,6 +1001,31 @@ function RunFlowService._clampToLeader(
 	return DifficultyData.FromRank(rank)
 end
 
+-- Starts the run this server was opened for: the Endless Tower when the
+-- party asked for it, otherwise the place's dungeon at their difficulty.
+-- Yields (the first arrival, the leader's profile, the generation).
+function RunFlowService._autoStart(self: typeof(RunFlowService))
+	local dungeonId = getPlaceDungeonId()
+	local origin = workspace.IgnoreInstances.DungeonSpawnPoint.CFrame
+	-- The Endless Tower (TowerData): its own run, no difficulty.
+	if self:_resolveTower() then
+		Log.debug(("[RunFlowService] Starting the Endless Tower in %s"):format(dungeonId))
+		self:StartTowerRun(dungeonId, origin)
+		return
+	end
+	local difficulty = self:_resolveRunDifficulty(dungeonId)
+	local floors = DifficultyData.Resolve(difficulty).floors or 1
+	-- The first-run tutorial is one floor: its boss's way on stays
+	-- sealed and Extract is the way out (TutorialService).
+	local tutorial = Blitz.OptionalService("TutorialService")
+	if tutorial and tutorial:ResolveRun() then
+		floors = 1
+	end
+	local sequence = table.create(floors, dungeonId)
+	Log.debug(("[RunFlowService] Starting %s on %s, %d floor(s)"):format(dungeonId, difficulty, floors))
+	self:StartRun(sequence, difficulty, origin)
+end
+
 --[ Initializers ]--
 
 function RunFlowService.Start(self: typeof(RunFlowService))
@@ -945,18 +1051,7 @@ function RunFlowService.Start(self: typeof(RunFlowService))
 	-- so a missing prefab folder doesn't crash boot.
 	task.delay(AUTO_GENERATE_DELAY, function()
 		local ok, err = pcall(function()
-			local dungeonId = getPlaceDungeonId()
-			local difficulty = self:_resolveRunDifficulty(dungeonId)
-			local floors = DifficultyData.Resolve(difficulty).floors or 1
-			-- The first-run tutorial is one floor: its boss's way on stays
-			-- sealed and Extract is the way out (TutorialService).
-			local tutorial = Blitz.OptionalService("TutorialService")
-			if tutorial and tutorial:ResolveRun() then
-				floors = 1
-			end
-			local sequence = table.create(floors, dungeonId)
-			Log.debug(("[RunFlowService] Starting %s on %s, %d floor(s)"):format(dungeonId, difficulty, floors))
-			self:StartRun(sequence, difficulty, workspace.IgnoreInstances.DungeonSpawnPoint.CFrame)
+			self:_autoStart()
 		end)
 		if not ok then
 			warn("[RunFlowService] Auto-generation failed: " .. tostring(err))

@@ -81,6 +81,7 @@ local UserNotificationService = require(ServerScriptService.Submodules.Core.Sour
 local AnalyticsService = require(ServerScriptService.Submodules.Core.Source.Services.AnalyticsService)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
+local TowerData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TowerData)
 local MatchmakingData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MatchmakingData)
 local getPlayerLevel = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Player.getPlayerLevel)
 local dungeonProgress = require(ReplicatedStorage.Submodules.Core.Shared.Functions.Dungeon.dungeonProgress)
@@ -179,6 +180,13 @@ local function notify(player: Player, title: string, text: string, color: Color3
 		titleTextColor3 = color or NotificationColors.Error,
 		text = text,
 	})
+end
+
+-- What a queue's `difficulty` may be: a DifficultyData tier, or the
+-- Endless Tower's key (TowerData.KEY, 2026-12-27), a game mode that
+-- queues, matches and teleports exactly like one.
+local function isQueueable(difficulty: any): boolean
+	return DifficultyData.IsValid(difficulty) or (TowerData.ENABLED and TowerData.IsKey(difficulty))
 end
 
 local function queueKey(dungeonId: string, difficulty: string, squad: number): string
@@ -321,6 +329,17 @@ local function refusal(players: { Player }, leader: Player, dungeonId: string, d
 			return ("%s needs Level %d for %s."):format(player.DisplayName, dungeon.unlockLevel, dungeon.displayName)
 		end
 	end
+	-- The Endless Tower opens at a Level, the leader's (TowerData).
+	if TowerData.IsKey(difficulty) then
+		if getPlayerLevel(leader) < TowerData.MIN_PLAYER_LEVEL then
+			return ("%s needs Level %d for the %s."):format(
+				leader.DisplayName,
+				TowerData.MIN_PLAYER_LEVEL,
+				TowerData.DISPLAY_NAME
+			)
+		end
+		return nil
+	end
 	local profile = DataService:GetProfileData(leader)
 	local progress = if profile and type(profile.DungeonProgress) == "table" then profile.DungeonProgress else nil
 	local playable = dungeonProgress.getPlayableRank(progress, dungeonId, getPlayerLevel(leader))
@@ -345,7 +364,7 @@ function MatchmakingService.StartQueue(
 	allowShort: boolean
 )
 	local dungeon = DungeonData[dungeonId]
-	if not dungeon or type(dungeon.placeId) ~= "number" or not DifficultyData.IsValid(difficulty) then
+	if not dungeon or type(dungeon.placeId) ~= "number" or not isQueueable(difficulty) then
 		return
 	end
 	if squad < MatchmakingData.MIN_SQUAD or squad > MatchmakingData.MAX_SQUAD then
@@ -470,7 +489,7 @@ function MatchmakingService.Refusal(
 	difficulty: string
 ): string?
 	local leader = players[1]
-	if not leader or not DungeonData[dungeonId] or not DifficultyData.IsValid(difficulty) then
+	if not leader or not DungeonData[dungeonId] or not isQueueable(difficulty) then
 		return "That dungeon can't be played."
 	end
 	-- The first player leads (the difficulty is the leader's, see refusal).
@@ -489,7 +508,7 @@ function MatchmakingService.LaunchGroup(
 	mode: string?
 ): boolean
 	local dungeon = DungeonData[dungeonId]
-	if not dungeon or type(dungeon.placeId) ~= "number" or not DifficultyData.IsValid(difficulty) then
+	if not dungeon or type(dungeon.placeId) ~= "number" or not isQueueable(difficulty) then
 		return false
 	end
 	for _, member in players do

@@ -22,9 +22,10 @@
 
 	HAZE: the hub's Lighting.Atmosphere.Density range is lighter than the
 	dungeons' (2026-12-19): the camera's zoom->haze defaults (0.55 out,
-	0.65 in, 0.75 paused) each less HAZE_REDUCTION (0.375 out, 0.475
-	in, 0.575 paused since 2026-12-21; 0.4 out before), set once at Start
-	through IsometricCameraController.SetAtmosphereDensityRange.
+	0.65 in, 0.75 paused) each less HAZE_REDUCTION (0.4 out, 0.5 in,
+	0.6 paused since 2026-12-28; 0.375 out from 2026-12-21, 0.4 out
+	before that), set once at Start through
+	IsometricCameraController.SetAtmosphereDensityRange.
 ]]
 
 --[ Roblox Services ]--
@@ -54,7 +55,7 @@ local SFX_SETTING = "SfxVolume"
 local GROUP_WAIT_SECONDS = 15
 local FADE_IN_SECONDS = 4
 -- Taken off every level of the camera's default haze range in the hub.
-local HAZE_REDUCTION = 0.175
+local HAZE_REDUCTION = 0.15
 
 --[ Controller ]--
 

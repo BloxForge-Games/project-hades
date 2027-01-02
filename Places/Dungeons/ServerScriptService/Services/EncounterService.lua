@@ -1723,6 +1723,31 @@ function EncounterService.DebugStartEncounter(
 	return ("Starting the %s fight."):format(kind)
 end
 
+-- Starts `room`'s fight NOW, with no pre-fight pad (the Endless Tower's
+-- boss floor, TowerService: the lever was the ready-up). `gateCFrame` is
+-- the door the party came in by, facing out of the arena.
+function EncounterService.StartFightNow(
+	self: typeof(EncounterService),
+	kind: EncounterKind,
+	room: Room,
+	gateCFrame: CFrame
+)
+	if kind ~= ROOM_TYPES.Miniboss and kind ~= ROOM_TYPES.Boss then
+		warn(("[EncounterService] Unknown encounter kind: %s"):format(tostring(kind)))
+		return
+	end
+	if self._activeEncounter then
+		return
+	end
+	if self._activeLobby then
+		self:_cleanupLobby()
+	end
+	for _, player in Players:GetPlayers() do
+		DungeonService:SetPlayerRoom(player, room.id)
+	end
+	self:_startFight(kind, room, gateCFrame)
+end
+
 -- True while a pre-fight lobby (or the next-dungeon vote) is running.
 -- Holds the lobby countdown where it stands (2026-12-23: the tutorial's
 -- pause cards; the boss room started under the card before).

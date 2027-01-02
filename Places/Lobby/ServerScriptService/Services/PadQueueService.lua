@@ -24,6 +24,12 @@
 	            whoever is in (MatchmakingService:LaunchGroup); a full
 	            lobby launches on its own. The cards come down when the
 	            lobby fills, starts or closes.
+	            COUNTDOWN (2026-12-23, the user's call): a lobby lives
+	            LOBBY_SECONDS at most, so nobody camps on a pad. When it
+	            runs out the run starts with whoever is in (the board
+	            shows "Starting in: N"). A start refused then (someone
+	            busy, the matchmaker's refusal) tries again after
+	            RETRY_SECONDS.
 
 	WALLS (2026-12-20, the user's call): each pad has a ring of invisible
 	wall segments just outside PAD_RADIUS (a hollow cylinder, PadWalls),
@@ -56,6 +62,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
+local TowerData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TowerData)
 local MatchmakingData = require(ReplicatedStorage.Submodules.Core.Shared.Data.MatchmakingData)
 local NotificationColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.NotificationColors)
 local TradeData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TradeData)
@@ -91,6 +98,10 @@ local NUDGE_RADIUS = PAD_RADIUS + 3
 local ARRIVE_RADIUS = 4
 -- Seconds the host has to pick a run.
 local CHOOSE_SECONDS = 25
+-- Seconds an open lobby waits before it starts on its own, and the wait
+-- before trying again when that start is refused.
+local LOBBY_SECONDS = 30
+local RETRY_SECONDS = 10
 -- How often the rings are checked.
 local CHECK_SECONDS = 0.2
 -- A refused player is told why at most this often (per player).
@@ -229,6 +240,10 @@ end
 
 local function minLevelOf(dungeonId: string, difficulty: string): number
 	local dungeon = DungeonData[dungeonId]
+	-- The Endless Tower (TowerData) has its own Level, not a tier's.
+	if TowerData.IsKey(difficulty) then
+		return math.max(dungeon and dungeon.unlockLevel or 1, TowerData.MIN_PLAYER_LEVEL)
+	end
 	local tier = DifficultyData.Tiers[difficulty]
 	return math.max(dungeon and dungeon.unlockLevel or 1, tier and tier.minPlayerLevel or 1)
 end
@@ -387,6 +402,9 @@ function PadQueueService._launch(self: typeof(PadQueueService), pad: Pad)
 	local started = MatchmakingService:LaunchGroup(pad.host, members, pad.dungeonId, pad.difficulty)
 	if not started then
 		pad.launching = false
+		-- The countdown (if it got here) waits a little before trying again.
+		pad.endsAt = math.max(pad.endsAt, now() + RETRY_SECONDS)
+		self:_broadcast()
 		if #pad.members < pad.squad then
 			self:_sendInvites(pad)
 		end
@@ -433,7 +451,10 @@ function PadQueueService._onCreateLobby(self: typeof(PadQueueService), player: P
 		return
 	end
 	local dungeon = DungeonData[request.DungeonId]
-	if not dungeon or type(dungeon.placeId) ~= "number" or not DifficultyData.IsValid(request.Difficulty) then
+	-- A tier, or the Endless Tower's key (a mode that queues like one).
+	local queueable = DifficultyData.IsValid(request.Difficulty)
+		or (TowerData.ENABLED and TowerData.IsKey(request.Difficulty))
+	if not dungeon or type(dungeon.placeId) ~= "number" or not queueable then
 		return
 	end
 	local squad = math.floor(request.Squad)
@@ -455,7 +476,7 @@ function PadQueueService._onCreateLobby(self: typeof(PadQueueService), player: P
 	pad.squad = squad
 	pad.minLevel = minLevelOf(request.DungeonId, request.Difficulty)
 	pad.members = { player }
-	pad.endsAt = 0
+	pad.endsAt = now() + LOBBY_SECONDS
 	self:_broadcast()
 	if #pad.members >= pad.squad then
 		self:_launch(pad)
@@ -523,6 +544,11 @@ function PadQueueService._check(self: typeof(PadQueueService))
 				notify(host, "Time's Up", "Step on a pad again to set up a lobby.", NotificationColors.System)
 			end
 			self:_reset(pad, true)
+		elseif pad.phase == "Lobby" and not pad.launching and pad.endsAt > 0 and time >= pad.endsAt then
+			-- (The launch yields; the rings keep being checked meanwhile.)
+			task.spawn(function()
+				self:_launch(pad)
+			end)
 		end
 	end
 	for _, player in Players:GetPlayers() do

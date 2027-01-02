@@ -48,7 +48,20 @@ local NpcMarkerController = {
 	Name = "NpcMarkerController",
 
 	_markers = {} :: { [Model]: Marker },
+	-- Sources hiding every marker (a staged scene, 2026-12-23).
+	_hidden = {} :: { [string]: true },
 }
+
+-- Hides every marker while any source holds it (the forge scene's camera
+-- is under the map, so every NPC reads as off screen).
+function NpcMarkerController.SetHidden(self: typeof(NpcMarkerController), source: string, hidden: boolean)
+	if hidden then
+		self._hidden[source] = true
+	else
+		self._hidden[source] = nil
+	end
+	self:_update()
+end
 
 local function npcFolder(): Instance?
 	local ignore = workspace:FindFirstChild("IgnoreInstances")
@@ -147,7 +160,7 @@ function NpcMarkerController._update(self: typeof(NpcMarkerController))
 		if marker.part.Position ~= position then
 			marker.part.CFrame = CFrame.new(position)
 		end
-		local fade = if onScreen(position) then 1 else 0
+		local fade = if next(self._hidden) ~= nil or onScreen(position) then 1 else 0
 		if marker.indicator:GetAttribute("Fade") ~= fade then
 			marker.indicator:SetAttribute("Fade", fade)
 		end

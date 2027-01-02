@@ -153,6 +153,11 @@ end
 local function bagSlots(): number
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	local run = dungeonService and dungeonService:GetRun()
+	-- The Endless Tower: the biggest bag from the start (a stage's rung
+	-- can step back to floor 1, and the bag never shrinks).
+	if run and run.tower then
+		return DifficultyData.MaxBagSlots
+	end
 	local floor = if run and dungeonService then dungeonService:GetFloor() else 1
 	return DifficultyData.BagSlotsFor(run and run.difficulty, floor)
 end

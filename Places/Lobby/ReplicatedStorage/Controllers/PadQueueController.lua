@@ -6,10 +6,11 @@
 	(PadQueueService) and sends every pad's state (PadsUpdated); this:
 
 	  * Draws a billboard over each pad: "Play Dungeons" when
-	    free; the host's name and a countdown while they pick a run; the
-	    run and its level, "Runegrove Forest (Lvl. 1+)" in white (no
-	    difficulty, 2026-12-21), "(2/3 players)" under it, once the lobby
-	    is open.
+	    free; the host's name and a countdown while they pick a run. Once
+	    the lobby is open (2026-12-23, after the user's reference): the
+	    difficulty in its colour, the dungeon big in white, "Starting in:
+	    N" in orange (the server starts the run when that runs out,
+	    PadQueueService LOBBY_SECONDS) and the players, "1/2".
 	  * Tints each pad's baked ring (LobbyNpcAuraController bakes it
 	    blue, 2026-12-21): blue while free, orange while the host picks a
 	    run (only the host can set it up: the server turns others away),
@@ -38,6 +39,7 @@ local RunService = game:GetService("RunService")
 
 --[ Imports ]--
 
+local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
 local DungeonData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DungeonData)
 local PartyNetwork = require(ReplicatedStorage.Submodules.Core.Source.Network.Party)
 local NameplateController = require(ReplicatedStorage.Submodules.Core.Source.Controllers.NameplateController)
@@ -54,8 +56,13 @@ local FIND_TIMEOUT_SECONDS = 30
 -- (2026-12-21: taller and wider for a bigger title, was 12 x 3.6, and
 -- lower, was 5.5: the title sits 0.35 studs lower than before.)
 -- (Wider again, 18 from 14, for the level in the title, 2026-12-21.)
-local BILLBOARD_SIZE = UDim2.new(18, 0, 4, 0)
-local BILLBOARD_LIFT = 5.15
+-- (Taller, 6.4 from 4, for the lobby's four lines, 2026-12-23: the
+-- extra height is on top, so the free and picking boards sit where they
+-- did.)
+local BOARD_HEIGHT = 6.4
+local OLD_BOARD_HEIGHT = 4
+local BILLBOARD_SIZE = UDim2.new(18, 0, BOARD_HEIGHT, 0)
+local BILLBOARD_LIFT = 5.15 + (BOARD_HEIGHT - OLD_BOARD_HEIGHT) / 2
 local BILLBOARD_MAX_DISTANCE = 140
 -- The quick-join card's life (the server takes it down sooner when the
 -- lobby fills, starts or closes).
@@ -76,9 +83,28 @@ local SUB_GREY = 0.45
 -- The line's height, as a share of the board: one size on every pad
 -- (2026-12-21, a little under the 0.27 it was), sitting just under the
 -- title's text (a long title is fitted to the width and so sits shorter).
-local SUB_HEIGHT = 0.22
-local SUB_GAP = 0.02
-local TITLE_HEIGHT = 0.6
+-- (Shares of the old 4-stud board, scaled to the taller one.)
+local SCALE = OLD_BOARD_HEIGHT / BOARD_HEIGHT
+local SUB_HEIGHT = 0.22 * SCALE
+local SUB_GAP = 0.02 * SCALE
+local TITLE_HEIGHT = 0.6 * SCALE
+-- Where the title starts: the free and picking boards keep the old
+-- board's spot (its bottom 4 studs); the lobby's title sits higher to
+-- leave room for two lines under it and the difficulty over it.
+local TITLE_TOP = 1 - OLD_BOARD_HEIGHT / BOARD_HEIGHT
+local LOBBY_TITLE_TOP = 0.17
+local LOBBY_TOP_HEIGHT = 0.15
+local LOBBY_COUNT_HEIGHT = 0.17
+-- The lobby board's colours (the reference): the dungeon white, the
+-- countdown orange, the count white, the difficulty in its own colour.
+local STARTING_COLOR = Color3.fromRGB(255, 170, 0)
+local DIFFICULTY_COLORS: { [string]: Color3 } = {
+	Easy = Color3.fromRGB(40, 150, 255),
+	Normal = Color3.fromRGB(255, 120, 40),
+	Hard = Color3.fromRGB(200, 60, 255),
+	-- The Endless Tower (TowerData.KEY): gold.
+	Tower = Color3.fromRGB(255, 200, 60),
+}
 -- The pad rings (baked by LobbyNpcAuraController under
 -- IgnoreInstances.AuraRings, named PAD_RING_NAME, all PAD_IDLE_TINT).
 -- The rest of a ring's look copies the aura controller's numbers.
@@ -112,6 +138,11 @@ type PadState = {
 type Board = {
 	title: TextLabel,
 	sub: TextLabel,
+	-- The lobby's difficulty (over the title) and player count (under
+	-- the countdown); blank otherwise.
+	top: TextLabel,
+	count: TextLabel,
+	fit: () -> (),
 }
 
 -- A pad's ring, and its colour fading from `from` to `to`.
@@ -151,7 +182,9 @@ end
 
 local function runName(state: PadState): string
 	local dungeon = DungeonData[state.DungeonId]
-	return (if dungeon then dungeon.displayName else state.DungeonId) .. " · " .. state.Difficulty
+	return (if dungeon then dungeon.displayName else state.DungeonId)
+		.. " · "
+		.. DifficultyData.DisplayName(state.Difficulty)
 end
 
 local function inviteKey(padId: number): string
@@ -199,21 +232,28 @@ local function buildBoard(model: Model): Board
 	gui.ResetOnSpawn = false
 	gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
 	-- Title 2.4 studs tall (was 2), the line under it 1.08 as before.
-	local title = label("Title", UDim2.fromScale(0, 0), UDim2.fromScale(1, TITLE_HEIGHT), TITLE_COLOR, gui)
-	local sub = label("Sub", UDim2.fromScale(0, TITLE_HEIGHT + SUB_GAP), UDim2.fromScale(1, SUB_HEIGHT), SUB_COLOR, gui)
-	-- The line sits just under the title's text.
+	local title = label("Title", UDim2.fromScale(0, TITLE_TOP), UDim2.fromScale(1, TITLE_HEIGHT), TITLE_COLOR, gui)
+	local sub = label("Sub", UDim2.fromScale(0, 0), UDim2.fromScale(1, SUB_HEIGHT), SUB_COLOR, gui)
+	local top = label("Top", UDim2.fromScale(0, 0), UDim2.fromScale(1, LOBBY_TOP_HEIGHT), TITLE_COLOR, gui)
+	local count = label("Count", UDim2.fromScale(0, 0), UDim2.fromScale(1, LOBBY_COUNT_HEIGHT), TITLE_COLOR, gui)
+	-- The lines hug the title's text: the difficulty just over it, the
+	-- line and the count just under it.
 	local function fit()
 		local labelHeight = title.AbsoluteSize.Y
 		if labelHeight <= 0 then
 			return
 		end
 		local fill = math.clamp(title.TextBounds.Y / labelHeight, 0, 1)
-		local textBottom = TITLE_HEIGHT / 2 * (1 + fill)
+		local titleTop = title.Position.Y.Scale
+		local textTop = titleTop + TITLE_HEIGHT / 2 * (1 - fill)
+		local textBottom = titleTop + TITLE_HEIGHT / 2 * (1 + fill)
+		top.Position = UDim2.fromScale(0, textTop - LOBBY_TOP_HEIGHT)
 		sub.Position = UDim2.fromScale(0, textBottom + SUB_GAP)
+		count.Position = UDim2.fromScale(0, textBottom + SUB_GAP + SUB_HEIGHT + SUB_GAP)
 	end
 	title:GetPropertyChangedSignal("TextBounds"):Connect(fit)
 	title:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
-	return { title = title, sub = sub }
+	return { title = title, sub = sub, top = top, count = count, fit = fit }
 end
 
 -- The ring baked round `model` (the AuraRings ring nearest its centre).
@@ -301,6 +341,16 @@ end
 
 -- What `state`'s board says now.
 local function drawBoard(board: Board, state: PadState?)
+	local lobby = state ~= nil and state.Phase == "Lobby"
+	local titleTop = if lobby then LOBBY_TITLE_TOP else TITLE_TOP
+	if board.title.Position.Y.Scale ~= titleTop then
+		board.title.Position = UDim2.fromScale(0, titleTop)
+		board.fit()
+	end
+	if not lobby then
+		board.top.Text = ""
+		board.count.Text = ""
+	end
 	if not state or state.Phase == "Idle" then
 		board.title.Text = "Play Dungeons"
 		board.title.TextColor3 = TITLE_COLOR
@@ -313,13 +363,17 @@ local function drawBoard(board: Board, state: PadState?)
 		board.sub.TextColor3 = PAD_CHOOSING_TINT:Lerp(SUB_COLOR, SUB_GREY)
 		board.sub.Text = displayName(state.HostUserId) .. " is setting up a lobby"
 	else
-		-- "Runegrove Forest (Lvl. 1+)" over "(1/2 players)".
+		-- "Normal" / "Runegrove Forest" / "Starting in: 16" / "1/2".
 		local dungeon = DungeonData[state.DungeonId]
-		board.title.Text = (if dungeon then dungeon.displayName else state.DungeonId)
-			.. string.format(" (Lvl. %d+)", state.MinLevel)
-		board.title.TextColor3 = PAD_LOBBY_TINT
-		board.sub.TextColor3 = PAD_LOBBY_TINT:Lerp(SUB_COLOR, SUB_GREY)
-		board.sub.Text = string.format("(%d/%d players)", #state.Members, state.Squad)
+		local left = math.max(0, math.ceil(state.EndsAt - workspace:GetServerTimeNow()))
+		board.top.Text = DifficultyData.DisplayName(state.Difficulty)
+		board.top.TextColor3 = DIFFICULTY_COLORS[state.Difficulty] or TITLE_COLOR
+		board.title.Text = if dungeon then dungeon.displayName else state.DungeonId
+		board.title.TextColor3 = TITLE_COLOR
+		board.sub.TextColor3 = STARTING_COLOR
+		board.sub.Text = if left > 0 then string.format("Starting in: %d", left) else "Starting..."
+		board.count.TextColor3 = TITLE_COLOR
+		board.count.Text = string.format("%d/%d", #state.Members, state.Squad)
 	end
 end
 
@@ -459,7 +513,7 @@ function PadQueueController.Start(_self: typeof(PadQueueController))
 			updatePlates()
 			for padId, state in states do
 				local board = boards[padId]
-				if board and state.Phase == "Choosing" then
+				if board and state.Phase ~= "Idle" then
 					drawBoard(board, state)
 				end
 			end

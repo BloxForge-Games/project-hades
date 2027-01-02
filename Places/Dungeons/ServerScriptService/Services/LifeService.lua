@@ -47,6 +47,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 local NotificationColors = require(ReplicatedStorage.Submodules.Core.Shared.Data.NotificationColors)
 local PlayerEventService = require(ServerScriptService.Submodules.Core.Source.Services.PlayerEventService)
+local AnalyticsService = require(ServerScriptService.Submodules.Core.Source.Services.AnalyticsService)
 local TextIndicatorService = require(ServerScriptService.Submodules.Core.Source.Services.TextIndicatorService)
 local InvulnerabilityService = require(ServerScriptService.Services.InvulnerabilityService)
 local UserNotificationService = require(ServerScriptService.Submodules.Core.Source.Services.UserNotificationService)
@@ -258,6 +259,9 @@ local REVIVE_LANDING_KNOCKBACK_SCALE = 3
 local REVIVE_LANDING_SLIDE_SPEED = 15
 local FADE_DURATION = 0.4
 local REVIVE_PRODUCT_ID = 3598188186
+-- The paid revive's funnel on the Analytics dashboard (AnalyticsService),
+-- one pass per downing: Downed, Opened Prompt, Bought.
+local REVIVE_FUNNEL_NAME = "PaidRevive"
 -- A HELD PROMPT (2026-12-10, the user's call). Roblox cannot close a
 -- purchase prompt for the player, so one held open past the end of the
 -- bar could still be bought after the wipe, the results screen and the
@@ -294,6 +298,8 @@ type ReviveAim = {
 	confirmed: boolean,
 }
 LifeService._reviveAims = {} :: { [Player]: ReviveAim }
+-- [userId] = the PaidRevive funnel's session for the current downing.
+LifeService._reviveFunnelSessions = {} :: { [number]: string }
 -- The bodies lying anchored (see THE DOWNED BODY): where each stood, and
 -- what is posing it. Weak: an entry goes with its character.
 LifeService._downedBodies = (setmetatable({}, { __mode = "k" }) :: any) :: { [Model]: DownedBody }
@@ -979,6 +985,14 @@ function LifeService.LoseLife(self: typeof(LifeService), player: Player, _fromPo
 	-- revive-then-down-again inside one window cannot close the new one.
 	local windowToken = {}
 	self._deathWindowTokens[userId] = windowToken
+	-- The paid revive is on offer for this downing: the funnel's first step.
+	if player:GetAttribute(Attributes.PaidReviveUsed) ~= true then
+		local funnelSession = string.format("%d:%d", userId, os.time())
+		self._reviveFunnelSessions[userId] = funnelSession
+		AnalyticsService:Funnel(player, REVIVE_FUNNEL_NAME, funnelSession, 1, "Downed")
+	else
+		self._reviveFunnelSessions[userId] = nil
+	end
 	-- Lead + window: the timer must land on the same beat the replicated
 	-- windowEndsAtServerTime names, or the server closes the window while
 	-- the client's bar still shows time left.
@@ -1421,6 +1435,7 @@ function LifeService.Start(self: typeof(LifeService))
 	end)
 	Players.PlayerRemoving:Connect(function(player: Player)
 		self._reviveAims[player] = nil
+		self._reviveFunnelSessions[player.UserId] = nil
 	end)
 
 	local dungeonService = Blitz.OptionalService("DungeonService")
@@ -1526,6 +1541,19 @@ function LifeService.Start(self: typeof(LifeService))
 		self:Revive(player)
 		-- ONCE PER RUN (2026-12-14): the paid revive is spent.
 		player:SetAttribute(Attributes.PaidReviveUsed, true)
+		-- This receipt never reaches PurchaseService, so its Robux and
+		-- the funnel's last step are logged here.
+		AnalyticsService:Custom(
+			player,
+			"RobuxSpent",
+			tonumber(receiptInfo.CurrencySpent) or 0,
+			{ tostring(receiptInfo.ProductId) }
+		)
+		local funnelSession = self._reviveFunnelSessions[player.UserId]
+		if funnelSession then
+			AnalyticsService:Funnel(player, REVIVE_FUNNEL_NAME, funnelSession, 3, "Bought")
+			self._reviveFunnelSessions[player.UserId] = nil
+		end
 		return Enum.ProductPurchaseDecision.PurchaseGranted
 	end
 end
@@ -1564,6 +1592,10 @@ function LifeService._onPromptRevivePurchase(self: typeof(LifeService), player: 
 		return
 	end
 	self._revivePromptOpenSince[player.UserId] = os.clock()
+	local funnelSession = self._reviveFunnelSessions[player.UserId]
+	if funnelSession then
+		AnalyticsService:Funnel(player, REVIVE_FUNNEL_NAME, funnelSession, 2, "Opened Prompt")
+	end
 	MarketplaceService:PromptProductPurchase(player, REVIVE_PRODUCT_ID)
 end
 

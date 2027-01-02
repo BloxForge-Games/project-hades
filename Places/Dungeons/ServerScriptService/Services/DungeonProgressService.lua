@@ -269,6 +269,12 @@ local function activeRun(): (string?, string?)
 	if not dungeon or not run then
 		return nil, nil
 	end
+	-- An Endless Tower run (TowerData) is not a run of a difficulty: it
+	-- writes no history row and no per-tier death (TowerService keeps its
+	-- own record, the best floor).
+	if run.tower then
+		return nil, nil
+	end
 	return dungeon.id, run.difficulty
 end
 
@@ -326,6 +332,12 @@ function DungeonProgressService.Start(self: typeof(DungeonProgressService))
 	dungeonService.Signals.OnPlayerExtracted:Connect(function(player: Player, dungeon)
 		local run = dungeonService:GetRun()
 		if not dungeon or not run then
+			return
+		end
+		-- The Endless Tower: no clear, no first-extraction prize and no
+		-- history row (see activeRun); only the funnel event.
+		if run.tower then
+			AnalyticsService:Custom(player, "TowerExtracted", dungeonService:GetTowerFloor() or 0, { dungeon.id })
 			return
 		end
 		local floor = dungeonService:GetFloor()

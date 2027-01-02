@@ -31,6 +31,7 @@ local LootPlan = require(ReplicatedStorage.Submodules.Core.Libraries.LootPlan)
 local Attributes = require(ReplicatedStorage.Submodules.Core.Shared.Enums.Attributes)
 local Blitz = require(ReplicatedStorage.Submodules.Core.Shared.Blitz)
 local DifficultyData = require(ReplicatedStorage.Submodules.Core.Shared.Data.DifficultyData)
+local TowerData = require(ReplicatedStorage.Submodules.Core.Shared.Data.TowerData)
 local ElementTrees = require(ReplicatedStorage.Submodules.Core.Shared.Enums.ElementTrees)
 local RelicCombo = require(ReplicatedStorage.Submodules.Core.Shared.Enums.RelicCombo)
 local HumanoidProperties = require(ReplicatedStorage.Submodules.Core.Shared.Data.HumanoidProperties)
@@ -709,6 +710,11 @@ end
 function RelicService._difficultySlots(_self: typeof(RelicService)): number
 	local dungeonService = Blitz.OptionalService("DungeonService")
 	local run = dungeonService and dungeonService:GetRun()
+	-- The Endless Tower lifts the cap (TowerData.RELIC_SLOTS): a relic
+	-- every floor, as many as the run lasts.
+	if run and run.tower then
+		return TowerData.RELIC_SLOTS
+	end
 	local floor = if run and dungeonService then dungeonService:GetFloor() else 1
 	return DifficultyData.RelicSlotsFor(run and run.difficulty, floor)
 end
